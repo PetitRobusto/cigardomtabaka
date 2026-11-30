@@ -7,6 +7,7 @@ import AccountingDashboardPage from './AccountingDashboardPage';
 import { moscowBusinessMonth } from '../utils/businessDate';
 
 const api = vi.hoisted(() => ({
+  fetchAccountingActivity: vi.fn().mockResolvedValue({ transactions: [], next_page: null }),
   fetchAccountingDashboard: vi.fn(), fetchAccountingAccounts: vi.fn(), fetchAccountingActions: vi.fn(),
   fetchAccountingSummary: vi.fn(), fetchMonthlyProfit: vi.fn(), fetchMonthlyBusinessReport: vi.fn(), fetchReconciliations: vi.fn(),
   fetchOtherIncomes: vi.fn(), fetchAccountingExpenses: vi.fn(), fetchAccountingExchangeTransactions: vi.fn(), recordExpense: vi.fn(),
@@ -35,6 +36,7 @@ function GuideNavigation() {
 describe('财务默认动作及刷新', () => {
   it('默认费用；成功更新相关查询不重置月份和输入；同页换汇引导仍能打开', async () => {
     vi.clearAllMocks();
+    vi.stubGlobal('localStorage', { getItem: () => null });
     const accounts = [{ id: 1, name: '公司人民币', currency: 'CNY', custodian_id: null, is_active: true }];
     api.fetchAccountingDashboard.mockResolvedValue({ day1_status: 'completed', requires_day1: false, accounts,
       stats: { total_funds_cny: '100.00', net_assets_cny: '65.00', operating_assets_cny: '70.00', customer_prepayments_cny: '30.00', dividend_payable_cny: '5.00', rub_exchange_rate: '13.0000', inventory_book_cost_cny: '0.00', month_net_profit_cny: '-25.00', accounts_receivable_cny: '0.00', pending_collection_cny: '45.00', pending_collection_order_count: 2 } });

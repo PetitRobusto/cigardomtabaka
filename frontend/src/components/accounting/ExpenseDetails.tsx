@@ -10,6 +10,7 @@ import { formatDecimalAmount } from '../../utils/decimalDisplay';
 import ExpenseCategoryBadge from './ExpenseCategoryBadge';
 
 interface ExpenseDetailsProps {
+  loanInterest?: import('../../types').AccountingExpensesResponse['loan_interest'];
   month: string;
   expenses?: AccountingExpense[];
   refunds?: AccountingExpenseRefund[];
@@ -96,7 +97,7 @@ function ExpenseMore({ expense, onSelect, canRefund, canReverse }: {
   </details>;
 }
 
-export default function ExpenseDetails({ month, expenses = [], refunds = [], summary, accounts = [], loading = false, error,
+export default function ExpenseDetails({ month, expenses = [], refunds = [], loanInterest = [], summary, accounts = [], loading = false, error,
   page = 1, nextPage, onPageChange, onLoadExpense, onRefund, onReverse }: ExpenseDetailsProps) {
   const [selected, setSelected] = useState<{ id: number; initial?: AccountingExpense; mode: Mode } | null>(null);
   const [notice, setNotice] = useState('');
@@ -141,7 +142,8 @@ export default function ExpenseDetails({ month, expenses = [], refunds = [], sum
             <div className="expense-row-actions">{expense ? <ExpenseMore expense={expense} canRefund={!!onRefund} canReverse={!!onReverse} onSelect={mode => { setNotice(''); setSelected({ id: expense.id, initial: expense, mode }); }} /> : <button type="button" className="expense-icon-button" aria-label="查看原费用" title="查看原费用" onClick={() => setSelected({ id: refund!.expense_id, mode: 'detail' })}><ReceiptText aria-hidden="true" size={16} strokeWidth={1.8} /></button>}</div>
           </li>;
         })}</ul>
-        {!rows.length && <div className="expense-empty"><span className="expense-empty-icon"><ReceiptText aria-hidden="true" size={20} strokeWidth={1.5} /></span><h3 className="font-display font-semibold">本月还没有已入账费用或退回记录</h3><p className="expense-caption">切换明细月份可查看历史费用。</p></div>}
+        {loanInterest.map(e => <p key={e.ledger_id} className="border-t border-border px-4 py-2 text-sm">{e.date} · 借款利息 · {e.creditor} · {e.payer} · {money(e.amount)} · 凭证 #{e.ledger_id}</p>)}
+        {!rows.length && !loanInterest.length && <div className="expense-empty"><span className="expense-empty-icon"><ReceiptText aria-hidden="true" size={20} strokeWidth={1.5} /></span><h3 className="font-display font-semibold">本月还没有已入账费用或退回记录</h3><p className="expense-caption">切换明细月份可查看历史费用。</p></div>}
         {onPageChange && (page > 1 || nextPage != null) && <div className="expense-pagination"><button type="button" className={buttonClass} disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ArrowLeft aria-hidden="true" size={14} />上一页</button><span className="text-xs text-muted">第 {page} 页</span><button type="button" className={buttonClass} disabled={nextPage == null} onClick={() => nextPage && onPageChange(nextPage)}>下一页<ArrowRight aria-hidden="true" size={14} /></button></div>}
       </>}
     </div>

@@ -38,7 +38,8 @@ export default function OtherIncomeDetails({ month, data, loading, error, page, 
           <p className="expense-row-account">{row.fund_account_name}</p>
           <div className="expense-row-actions"><button className="expense-icon-button" onClick={() => setSelected(row.incomeId)} aria-label={`${row.reversed ? '冲正' : '收入'} ${row.id} 详情`} title="查看收入详情"><ReceiptText size={16} /></button></div>
         </li>)}</ul>
-        {!rows.length && <p className="expense-empty text-sm text-muted">本月暂无其他收入或冲正记录</p>}
+        {data?.income_offsets?.map(item => <p key={item.ledger_transaction_id} className="border-t border-border px-4 py-2 text-sm">{item.business_date} · {item.recipient_name}代收 · {money(item.amount_cny)} · 抵扣第 {item.round_id} 轮分红 · 凭证 #{item.ledger_transaction_id} · {item.note}</p>)}
+        {!rows.length && !data?.income_offsets?.length && <p className="expense-empty text-sm text-muted">本月暂无其他收入或冲正记录</p>}
         {(page > 1 || data?.next_page) && <div className="expense-pagination"><button className="expense-button" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>上一页</button><span className="text-xs text-muted">第 {page} 页</span><button className="expense-button" disabled={!data?.next_page} onClick={() => data?.next_page && onPageChange(data.next_page)}>下一页</button></div>}
       </>}
     </div>

@@ -832,6 +832,7 @@ export interface OtherIncome extends OtherIncomePayload {
 }
 
 export interface OtherIncomesResponse {
+  income_offsets?: { business_date: string; recipient_name: string; amount_cny: string; round_id: number; ledger_transaction_id: number; note: string }[];
   incomes: OtherIncome[];
   reversals: (OtherIncomeReversal & Pick<OtherIncome, 'category_label' | 'income_group_label' | 'subcategory_label' | 'fund_account_name' | 'currency' | 'amount' | 'amount_cny'> & { income_business_date: string })[];
   count: number;
@@ -1247,7 +1248,8 @@ export interface DividendPayoutPayload {
   agent_source?: string;
 }
 
-export interface DividendPayout extends DividendPayoutPayload {
+export interface DividendPayout extends Omit<DividendPayoutPayload, 'fund_account_id'> {
+  fund_account_id: number | null;
   id: number;
   recipient_name: string;
   fund_account_name: string;
@@ -1346,6 +1348,7 @@ export interface AccountingExpense {
 }
 
 export interface AccountingExpensesResponse {
+  loan_interest?: { ledger_id: number; date: string; amount: string; creditor: string; payer: string }[];
   expenses: AccountingExpense[];
   refunds?: AccountingExpenseRefund[];
   summary?: ExpensePeriodSummary;
@@ -1381,6 +1384,20 @@ export interface AccountingTransaction {
 
 export interface AccountingTransactionsResponse {
   transactions: AccountingTransaction[];
+}
+
+export interface OperatingLoan {
+  id: number; handler_id: number; handler: string; creditor: string; registration_date: string;
+  borrowed: string; outstanding: string; advanced: string;
+  events: { id: number; label: string; date: string; principal: string; interest: string; note: string;
+    ledger_id: number; original_ledger_id: number | null; refundable: string }[];
+}
+
+export interface LoanRegister {
+  initialized: boolean;
+  loans: OperatingLoan[];
+  handlers: { id: number; name: string }[];
+  receipts: { id: number; contributor_id: number; business_date: string; amount_cny: string; ledger_transaction_id: number }[];
 }
 
 

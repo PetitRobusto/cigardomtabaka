@@ -11,6 +11,8 @@ import OtherIncomeDetails from '../components/accounting/OtherIncomeDetails';
 import ExchangeDetails from '../components/accounting/ExchangeDetails';
 import DividendSummaryCard from '../components/accounting/DividendSummaryCard';
 import DividendDetails from '../components/accounting/DividendDetails';
+import LoanRegisterCard from '../components/accounting/LoanRegister';
+import AccountingActivity from '../components/accounting/AccountingActivity';
 import { formatCny, formatSignedCny } from '../components/sales/salesState';
 import { dashboardDay1Action, dashboardRegionStates, dashboardStatDisplay } from './businessRoutes';
 import { moscowBusinessDate, moscowBusinessMonth, recentMoscowBusinessMonths } from '../utils/businessDate';
@@ -24,6 +26,7 @@ export default function AccountingDashboardPage() {
   const [expensePage, setExpensePage] = useState(1);
   const [incomePage, setIncomePage] = useState(1);
   const [reconciliationOpen, setReconciliationOpen] = useState(false);
+  const [loansOpen, setLoansOpen] = useState(false);
   const monthOptions = recentMoscowBusinessMonths();
   const guideTourId = (location.state as { guideTourId?: string } | null)?.guideTourId;
   const initialAction = accountingActionForGuide(guideTourId);
@@ -40,6 +43,8 @@ export default function AccountingDashboardPage() {
   const exchangeTransactions = useQuery({ queryKey: ['accounting-exchange-transactions', month], queryFn: () => fetchAccountingExchangeTransactions(month), enabled: day1Completed });
   // 一次刷新账务快照及其关联操作数据，避免页面各区域时间点不一致。
   const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['operating-loans'] });
+    queryClient.invalidateQueries({ queryKey: ['accounting-activity'] });
     queryClient.invalidateQueries({ queryKey: ['accounting-dashboard'] });
     queryClient.invalidateQueries({ queryKey: ['accounting-accounts'] });
     queryClient.invalidateQueries({ queryKey: ['accounting-summary'] });
@@ -77,9 +82,9 @@ export default function AccountingDashboardPage() {
       <section className="mb-7 grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6"><Stat label="经营资产" value={moneyStat(data.stats.operating_assets_cny)} note="资金账面成本 + 库存 + 在途采购 + 应收款 − 客户预收款；分红实际支付后扣减" /><Stat label="库存成本" value={moneyStat(data.stats.inventory_book_cost_cny)} /><Stat label="人民币资金" value={moneyStat(data.stats.cny_funds_total)} /><Stat label="综合卢布汇率" value={rubRate} note="RUB / CNY · 当前卢布余额 ÷ 人民币账面成本" /><Stat label="待收金额" value={moneyStat(data.stats.pending_collection_cny)} note={`${data.stats.pending_collection_order_count ?? 0} 笔已确认未收款订单`} /><Stat label="本月经营净利润" value={monthNetProfit == null ? '—' : formatSignedCny(monthNetProfit)} tone={monthNetProfit == null ? '' : Number(monthNetProfit) < 0 ? 'text-accent' : 'text-success'} note={`当前业务月 ${profitMonth} · 含其他收入、库存及对账调整`} /></section>
       {!day1Completed ? <Day1Card status={data.day1_status} /> : <>
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)] lg:items-start">
-          <AccountingActionCenter accounts={accounts.data || data.accounts || []} summaryAccounts={data.accounts} actions={actions.data} businessDate={moscowBusinessDate()} actionsLoading={actions.isLoading} actionsError={actions.isError ? apiErrorMessage(actions.error, '账务动作列表加载失败') : undefined} onChanged={refresh} initialAction={initialAction} onOpenReconciliation={() => setReconciliationOpen(true)} />
+          <AccountingActionCenter accounts={accounts.data || data.accounts || []} summaryAccounts={data.accounts} actions={actions.data} businessDate={moscowBusinessDate()} actionsLoading={actions.isLoading} actionsError={actions.isError ? apiErrorMessage(actions.error, '账务动作列表加载失败') : undefined} onChanged={refresh} initialAction={initialAction} onOpenLoans={() => setLoansOpen(true)} onOpenReconciliation={() => setReconciliationOpen(true)} />
         <AccountingPanel
-      beforeReconciliation={<DividendSummaryCard />}
+      beforeReconciliation={<><DividendSummaryCard /><LoanRegisterCard accounts={accounts.data || data.accounts || []} open={loansOpen} onOpen={() => setLoansOpen(true)} onClose={() => setLoansOpen(false)} onChanged={refresh} /></>}
       accounts={regionStates.accounts === 'ready' ? accounts.data : undefined}
       summary={regionStates.summary === 'ready' ? summary.data : undefined}
       reconciliations={regionStates.reconciliation === 'ready' ? reconciliations.data : undefined}
@@ -90,7 +95,8 @@ export default function AccountingDashboardPage() {
       reconciliationOpen={reconciliationOpen}
             onReconciliationOpenChange={setReconciliationOpen} />
         </div>
-        <ExpenseDetails month={month} expenses={expenses.data?.expenses}
+        <AccountingActivity key={'activity-' + month} month={month} accounts={accounts.data || data.accounts || []} />
+        <ExpenseDetails month={month} expenses={expenses.data?.expenses} loanInterest={expenses.data?.loan_interest}
           refunds={expenses.data?.refunds} summary={expenses.data?.summary}
           accounts={accounts.data || data.accounts || []} page={expensePage} nextPage={expenses.data?.next_page}
           onPageChange={setExpensePage} onLoadExpense={fetchAccountingExpense}

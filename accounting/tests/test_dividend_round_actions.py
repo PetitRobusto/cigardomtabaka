@@ -65,6 +65,35 @@ class DividendRoundTests(TestCase):
         with self.assertRaisesRegex(DividendActionError, 'invalid_recipient'):
             self.confirm()
 
+    def test_income_offset_settles_share_without_cash_and_only_recognizes_income_once(self):
+        self.client.force_login(self.operator)
+        round = self.confirm()
+        url = f'/api/accounting/dividend-rounds/{round.pk}/income-offset/'
+        data = dict(recipient_id=self.a.pk, amount_cny='50.01', business_date='2026-10-30',
+                    note='代收公司收入，核对凭据后抵扣')
+        def post():
+            return self.client.post(url, data, content_type='application/json', HTTP_IDEMPOTENCY_KEY='offset-demo')
+        self.assertEqual(post().status_code, 400)
+        data['confirmed_unrecognized_income'] = True
+        self.assertEqual(post().status_code, 400)
+        data['income_reference'] = 'offset-receipt-test'
+        cash = account_snapshot(self.account)
+        self.assertEqual(post().status_code, 201)
+        result = post().json()
+        self.assertEqual(result['round']['partners'][0]['pending_cny'], '0.00')
+        self.assertIsNone(result['payout']['fund_account_id'])
+        self.assertEqual(DividendPayout.objects.count(), 1)
+        self.assertEqual(account_snapshot(self.account), cash)
+        self.assertEqual(monthly_profit(month=date(2026, 10, 1))['net_profit_cny'], Decimal('50.01'))
+        second_round = self.confirm('another-round')
+        duplicate = self.client.post(f'/api/accounting/dividend-rounds/{second_round.pk}/income-offset/',
+                                     {**data, 'income_reference': ' OFFSET-RECEIPT-TEST '},
+                                     content_type='application/json', HTTP_IDEMPOTENCY_KEY='another-operation')
+        self.assertEqual(duplicate.json()['code'], 'income_reference_used')
+        self.assertFalse(second_round.payouts.exists())
+        with self.assertRaisesRegex(DividendActionError, 'payout_exceeded'):
+            self.payout(round)
+
     def test_distribution_cash_and_profit_then_installments_same_account(self):
         before = account_snapshot(self.account)
         profit = monthly_profit(month=self.day)['net_profit_cny']

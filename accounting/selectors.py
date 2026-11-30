@@ -288,7 +288,9 @@ def accounting_dashboard(*, as_of):
     dividend_payable = -_sum_category(LedgerPosting.Category.DIVIDEND_PAYABLE, end=as_of)
     # Returned sales can carry refund obligations as negative receivables, already
     # included above. Do not subtract pending refunds a second time.
-    net_assets = (total_funds_cny - customer_prepayments - dividend_payable).quantize(Decimal('0.01'))
+    loan_payable = -_sum_category(LedgerPosting.Category.LOAN_PAYABLE, end=as_of)
+    advance_payable = -_sum_category(LedgerPosting.Category.ADVANCE_PAYABLE, end=as_of)
+    net_assets = (operating_assets - dividend_payable - loan_payable - advance_payable).quantize(Decimal('0.01'))
 
     # Pending reconciliation records are actionable; latest records provide context.
     reconciliation_rows = AccountReconciliation.objects.select_related(

@@ -3,12 +3,14 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models.functions import Trim
+from accounting.business_time import moscow_business_date
 
 from accounting.dividend_actions import (
     DividendActionError, _date, _fingerprint, _key, _money, _note,
     _operator, _operator_id, _positive_integer, _require_day1, _warning,
 )
-from accounting.models import DividendPayout, DividendRound, FundAccount, LedgerPosting, LedgerTransaction
+from accounting.models import DividendPayout, DividendRound, FundAccount, LedgerPosting, LedgerTransaction, OtherIncome
 from accounting.mutation_scope import ledger_mutation_scope
 from accounting.selectors import retained_earnings
 from accounting.services import (
@@ -79,7 +81,8 @@ def _round_postings(total):
 def _payout_postings(account, amount):
     return [
         PostingInput(category=LedgerPosting.Category.DIVIDEND_PAYABLE, currency='CNY', amount=amount, cny_amount=amount),
-        PostingInput(account=account, currency='CNY', amount=-amount, cny_amount=-amount),
+        PostingInput(account=account, category='' if account else LedgerPosting.Category.OTHER_INCOME,
+                     currency='CNY', amount=-amount, cny_amount=-amount),
     ]
 
 
@@ -88,7 +91,8 @@ def _post(*, fact_type, key, body, operator, postings):
         transaction_type=LedgerTransaction.TransactionType.DIVIDEND if fact_type == 'dividend_round' else LedgerTransaction.TransactionType.DIVIDEND_PAYOUT,
         business_date=_date(body['business_date']), postings=postings,
         operator=operator, idempotency_key=key,
-        description='分红分配' if fact_type == 'dividend_round' else '分红领取',
+        description={'dividend_round': '分红分配', 'dividend_payout': '分红领取',
+                     'dividend_income_offset': '公司代收收入抵扣分红'}[fact_type],
         source_type=fact_type, source_id=key, _writer_gate=False,
     )
 
@@ -97,7 +101,8 @@ def _fact_signature(fact):
     """核对不可变快照，包括姓名、利润快照和流水指针，而非当前人员名称。"""
     return _fingerprint({field.attname: str(getattr(fact, field.attname))
                          for field in fact._meta.concrete_fields
-                         if field.name not in ('id', 'created_at', 'fact_fingerprint')})
+                         if field.name not in ('id', 'created_at', 'fact_fingerprint')
+                         and not (field.name == 'income_reference' and fact.income_reference is None)})
 
 
 def _verify_fact(fact):
@@ -151,18 +156,27 @@ def confirm_dividend_round(*, operator, idempotency_key, warning_fingerprint, wa
 
 
 @_retry_sqlite_locked
-def record_dividend_payout(*, round_id, recipient_id, fund_account_id, amount_cny, business_date, operator, idempotency_key, note='', agent_source=''):
+def record_dividend_payout(*, round_id, recipient_id, fund_account_id, amount_cny, business_date, operator, idempotency_key, note='', agent_source='', income_offset=False, income_reference=None):
     key = _key(idempotency_key)
     amount = _money(amount_cny, 'amount_cny')
     if amount <= 0:
         raise DividendActionError('invalid_amount')
+    if income_offset and (fund_account_id is not None or not _note(note).strip()):
+        raise DividendActionError('input_error')
+    if income_offset and _date(business_date) > moscow_business_date():
+        raise DividendActionError('invalid_business_date')
+    if income_offset and (not isinstance(income_reference, str) or not 0 < len(income_reference.strip()) <= 160):
+        raise DividendActionError('income_reference_required')
+    fact_type = 'dividend_income_offset' if income_offset else 'dividend_payout'
     body = {
         'round_id': _positive_integer(round_id, 'dividend_not_found'),
         'recipient_id': _positive_integer(recipient_id, 'invalid_recipient'),
-        'fund_account_id': _positive_integer(fund_account_id, 'account_not_found'),
+        'fund_account_id': None if income_offset else _positive_integer(fund_account_id, 'account_not_found'),
         'amount_cny': str(amount), 'business_date': _date(business_date).isoformat(),
         'note': _note(note), 'agent_source': _agent(agent_source),
     }
+    if income_offset:
+        body['income_reference'] = income_reference.strip()
     fingerprint = _fingerprint({**body, 'operator_id': _operator_id(operator)})
     with transaction.atomic():
         _acquire_sqlite_writer_gate()
@@ -171,7 +185,7 @@ def record_dividend_payout(*, round_id, recipient_id, fund_account_id, amount_cn
             _verify_fact(existing)
             if existing.request_fingerprint != fingerprint or any(str(getattr(existing, name)) != str(value) for name, value in body.items()) or existing.operator_id != _operator_id(operator):
                 raise DividendActionError('idempotency_conflict')
-            ledger = _post(fact_type='dividend_payout', key=key, body=body, operator=operator, postings=_payout_postings(existing.fund_account, amount))
+            ledger = _post(fact_type=fact_type, key=key, body=body, operator=operator, postings=_payout_postings(existing.fund_account, amount))
             if ledger.pk != existing.ledger_transaction_id or existing.status != 'posted':
                 raise DividendActionError('idempotency_conflict')
             return existing
@@ -180,6 +194,12 @@ def record_dividend_payout(*, round_id, recipient_id, fund_account_id, amount_cn
         _require_day1()
         operator = _operator(operator)
         round = DividendRound.objects.select_for_update().filter(pk=body['round_id']).first()
+        if income_offset:
+            reference = body['income_reference']
+            if (DividendPayout.objects.filter(income_reference__iexact=reference).exists()
+                    or OtherIncome.objects.filter(reversal__isnull=True).annotate(
+                        source_reference=Trim('reference')).filter(source_reference__iexact=reference).exists()):
+                raise DividendActionError('income_reference_used')
         if round is None:
             raise DividendActionError('dividend_not_found')
         _verify_fact(round)
@@ -193,18 +213,20 @@ def record_dividend_payout(*, round_id, recipient_id, fund_account_id, amount_cn
         paid = sum(round.payouts.filter(recipient_id=recipient).values_list('amount_cny', flat=True), Decimal('0.00'))
         if amount > round.total_cny / 2 - paid:
             raise DividendActionError('payout_exceeded')
-        account = FundAccount.objects.select_for_update().filter(pk=body['fund_account_id']).first()
-        if account is None:
-            raise DividendActionError('account_not_found')
-        if not account.is_active:
-            raise DividendActionError('account_inactive')
-        if account.currency != 'CNY':
-            raise DividendActionError('currency_rule')
-        try:
-            _outflow_cny_cost(account, amount)
-        except LedgerError as error:
-            raise DividendActionError('insufficient_balance') from error
-        ledger = _post(fact_type='dividend_payout', key=key, body=body, operator=operator, postings=_payout_postings(account, amount))
+        account = None
+        if not income_offset:
+            account = FundAccount.objects.select_for_update().filter(pk=body['fund_account_id']).first()
+            if account is None:
+                raise DividendActionError('account_not_found')
+            if not account.is_active:
+                raise DividendActionError('account_inactive')
+            if account.currency != 'CNY':
+                raise DividendActionError('currency_rule')
+            try:
+                _outflow_cny_cost(account, amount)
+            except LedgerError as error:
+                raise DividendActionError('insufficient_balance') from error
+        ledger = _post(fact_type=fact_type, key=key, body=body, operator=operator, postings=_payout_postings(account, amount))
         return _save(DividendPayout(
             **{**body, 'amount_cny': amount, 'business_date': _date(body['business_date'])},
             recipient_name=round.partner_a_name if recipient == round.partner_a_id else round.partner_b_name,

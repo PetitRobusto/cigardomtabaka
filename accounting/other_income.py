@@ -8,7 +8,7 @@ from accounting.business_time import moscow_business_date
 from accounting.guards import require_day1_completed
 from accounting.income_categories import validate_income_category
 from accounting.models import (
-    AccountReconciliation, FundAccount, LedgerPosting, LedgerTransaction,
+    AccountReconciliation, DividendPayout, FundAccount, LedgerPosting, LedgerTransaction,
     OtherIncome, OtherIncomeReversal,
 )
 from accounting.mutation_scope import ledger_mutation_scope
@@ -119,6 +119,8 @@ def record_other_income(*, category, fund_account_id, amount, business_date, ope
         if existing.ledger_transaction.reversed_by_id is not None or OtherIncomeReversal.objects.filter(income=existing).exists():
             raise LedgerError('原收入已冲正，不能重新登记', code='already_reversed')
     else:
+        if reference.strip() and DividendPayout.objects.filter(income_reference__iexact=reference.strip()).exists():
+            raise LedgerError('该凭据已用于代收收入抵扣分红', code='input_error')
         if LedgerTransaction.objects.filter(idempotency_key=idempotency_key).exists():
             raise LedgerError('操作编号已经使用', code='idempotency_conflict')
         require_day1_completed()

@@ -271,6 +271,22 @@ def other_incomes(request, income_id=None, action=None):
         return error_response(error)
 
 
+@staff_json_required
+def operating_loans(request):
+    from .operating_loans import loan_register, record_loan
+    try:
+        if request.method == 'GET':
+            return JsonResponse(loan_register())
+        if request.method == 'POST':
+            command, created = record_loan(_json_object(request), request.user, _idempotency_key(request))
+            return JsonResponse({'command_id': command.pk}, status=201 if created else 200)
+        return _json_error('请求方法不支持', status=405, code='method_not_allowed')
+    except OperationalError:
+        return _busy_response()
+    except (ApiInputError, LedgerError, Day1IncompleteError, ValueError) as error:
+        return error_response(error)
+
+
 def _idempotency_key(request):
     key = request.headers.get('Idempotency-Key', '').strip()
     if not key:
@@ -711,6 +727,16 @@ def transactions(request):
             records = records.filter(business_date__lte=date_to)
         if date_from is not None and date_to is not None and date_from > date_to:
             raise ApiInputError('business_date范围无效')
+        if request.GET.get('activity') == '1':
+            page = _required_id({'page': request.GET.get('page', '1')}, 'page')
+            if page > 1000000:
+                raise ApiInputError('页码无效')
+            start = (page - 1) * limit
+            rows = list(records.exclude(effective_sequence=None).distinct().order_by(
+                '-business_date', '-effective_sequence', '-id')[start:start + limit + 1])
+            return JsonResponse({'transactions': [
+                {**serialize_transaction(row), 'label': row.get_transaction_type_display()} for row in rows[:limit]
+            ], 'next_page': page + 1 if len(rows) > limit else None})
         records = records.distinct().order_by(
             'business_date', 'effective_sequence', 'id',
         )[:limit]
@@ -839,6 +865,8 @@ def _action_failure(error):
 
 
 _DIVIDEND_ROUND_MESSAGES = {
+    'income_reference_required': '请填写代收凭据编号或原记录的唯一标识',
+    'income_reference_used': '该凭据已登记为收入或已用于分红抵扣',
     'uneven_split': '总额必须能精确到分各分 50%（例如 100.02 元）',
     'recipient_same': '请选择两位不同的领取人',
     'invalid_recipient': '领取人必须是启用用户，并属于该分红轮次',
@@ -893,7 +921,7 @@ def dividend_round_action(request, round_id=None, action=None):
                 legacy = legacy.filter(business_date__gte=start, business_date__lt=end)
             latest = _rounds_queryset().order_by('-id').first()
             latest_payouts = list(latest.payouts.all()) if latest else []
-            account_ids = {p.fund_account_id for p in latest_payouts}
+            account_ids = {p.fund_account_id for p in latest_payouts if p.fund_account_id}
             count = rows.count()
             return JsonResponse({
                 'summary': dividend_summary(),
@@ -934,7 +962,11 @@ def dividend_round_action(request, round_id=None, action=None):
                 warning_ack=payload.get('warning_ack'), **common,
             )
             return JsonResponse({'round': serialize_dividend_round(_rounds_queryset().get(pk=round.pk))}, status=201)
+        if action == 'income-offset' and payload.get('confirmed_unrecognized_income') is not True:
+            raise ApiInputError('请核实该笔公司收入尚未确认')
         payout = record_dividend_payout(
+            income_offset=action == 'income-offset',
+            income_reference=payload.get('income_reference'),
             round_id=round_id, recipient_id=payload.get('recipient_id'),
             fund_account_id=payload.get('fund_account_id'), amount_cny=payload.get('amount_cny'),
             business_date=payload.get('business_date'), note=_optional_note(payload),

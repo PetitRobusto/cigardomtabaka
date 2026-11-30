@@ -4,6 +4,7 @@ from . import views
 
 
 urlpatterns = [
+    path('loans/', views.operating_loans, name='operating_loans'),
     # Day 1 is intentionally reachable by URL but never added to common navigation.
     path('day1/', views.day1_status, name='day1_status'),
     path('day1/draft/', views.day1_draft, name='day1_draft'),
@@ -47,6 +48,7 @@ urlpatterns = [
     path('dividend-rounds/preview/', views.dividend_round_action, {'action': 'preview'}, name='dividend_round_preview'),
     path('dividend-rounds/confirm/', views.dividend_round_action, {'action': 'confirm'}, name='dividend_round_confirm'),
     path('dividend-rounds/<int:round_id>/payouts/', views.dividend_round_action, {'action': 'payout'}, name='dividend_round_payout'),
+    path('dividend-rounds/<int:round_id>/income-offset/', views.dividend_round_action, {'action': 'income-offset'}, name='dividend_income_offset'),
     path('dividends/<int:dividend_id>/', views.dividend_action, name='dividend_action_detail'),
     path('dividends/<int:dividend_id>/preview/', views.dividend_action, {'action': 'preview'}, name='dividend_action_preview'),
     path('dividends/<int:dividend_id>/confirm/', views.dividend_action, {'action': 'confirm'}, name='dividend_action_confirm'),

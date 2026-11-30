@@ -21,10 +21,10 @@ from accounting.business_time import moscow_business_date
 
 from accounting.mutation_scope import ledger_mutation_scope
 from accounting.guards import require_day1_completed
-from accounting.models import LedgerPosting, LedgerTransaction
+from accounting.models import Day1Initialization, LedgerPosting, LedgerTransaction
 from accounting.services import (
     LedgerError, PostingInput, _acquire_sqlite_writer_gate, _post_transaction_once,
-    _retry_sqlite_locked, reverse_ledger_transaction,
+    _retry_sqlite_locked, _reverse_ledger_transaction,
 )
 
 from .audit import AgentContext
@@ -1090,13 +1090,15 @@ def cancel_sales_order(*, sales_order_id, operator, agent_context=None, note='')
     return order
 
 
-def _post_stock_adjustment(*, cost_cny, gain, business_date, operator, context, reason, source_id):
+def _post_stock_adjustment(*, cost_cny, gain, business_date, operator, context, reason, source_id, opening_correction=False):
     """库存调整统一写资产与当期调整损益，和库存事实处于同一事务。"""
     if not context.idempotency_key:
         raise OrderServiceError('库存调整必须提供幂等键')
     amount = Decimal(cost_cny).quantize(MONEY_PLACES)
     category = (LedgerPosting.Category.INVENTORY_ADJUSTMENT_GAIN
                 if gain else LedgerPosting.Category.INVENTORY_ADJUSTMENT_LOSS)
+    if opening_correction:
+        category = LedgerPosting.Category.OPENING_CAPITAL
     postings = [
         PostingInput(category=LedgerPosting.Category.INVENTORY, currency='CNY',
                      amount=amount if gain else -amount,
@@ -1108,7 +1110,7 @@ def _post_stock_adjustment(*, cost_cny, gain, business_date, operator, context, 
         transaction_type=LedgerTransaction.TransactionType.INVENTORY_ADJUSTMENT,
         business_date=business_date, postings=postings, operator=operator,
         idempotency_key=context.idempotency_key, description=reason,
-        source_type='stock_adjustment', source_id=source_id,
+        source_type='opening_stock_correction' if opening_correction else 'stock_adjustment', source_id=source_id,
     )
 
 
@@ -1152,6 +1154,8 @@ def adjust_stock(*, cigar_id, quantity_delta, operator, reason='', batch_id=None
     request_fingerprint = hashlib.sha256(json.dumps(
         fingerprint_payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
     ).encode('utf-8')).hexdigest()
+    opening_correction = adjustment_type == AdjustmentRecord.AdjustType.OPENING_CORRECTION
+    source_type = 'opening_stock_correction' if opening_correction else 'stock_adjustment'
     # 先升级统一 writer gate，再查询幂等事实，避免并发请求同时通过空检查。
     _acquire_sqlite_writer_gate()
     if context.idempotency_key:
@@ -1162,7 +1166,7 @@ def adjust_stock(*, cigar_id, quantity_delta, operator, reason='', batch_id=None
         if existing is not None:
             source_prefix = f'stock_adjustment:{request_fingerprint}:'
             if (existing.business_date != business_date or existing.operator_id != operator.pk
-                    or existing.description != reason or existing.source_type != 'stock_adjustment'
+                    or existing.description != reason or existing.source_type != source_type
                     or not existing.source_id.startswith(source_prefix)):
                 raise LedgerError('idempotency_conflict', code='idempotency_conflict')
             result_batch_raw = existing.source_id[len(source_prefix):]
@@ -1175,6 +1179,21 @@ def adjust_stock(*, cigar_id, quantity_delta, operator, reason='', batch_id=None
             return result_batch
     if delta == 0:
         raise OrderServiceError('库存修正数量不能为 0')
+    if opening_correction:
+        day1 = Day1Initialization.objects.get(singleton_key='company')
+        original = next((row for row in day1.completion_summary.get('inventory', [])
+                         if row.get('batch_id') == batch_id_for_source and row.get('cigar_id') == cigar_id_for_source), None)
+        if not original or business_date != day1.business_date or delta >= 0 or unit_cost_cny is not None:
+            raise OrderServiceError('期初更正须按 Day 1 日期核减原始批次，沿用原始成本')
+        batch = PurchaseBatch.objects.select_for_update().get(pk=batch_id_for_source)
+        if (batch.source != PurchaseBatch.Source.OPENING or batch.quantity != original['quantity']
+                or batch.original_cost_cny != Decimal(original['total_cost_cny'])
+                or batch.unit_cost_cny != Decimal(original['unit_cost_cny'])):
+            raise OrderServiceError('期初批次与 Day 1 快照不一致')
+        if batch.stock_movements.exclude(movement_type__in=['receive', 'reserve', 'ship']).exists():
+            raise OrderServiceError('该批次另有调整、退回或形态变动，需逐笔核对')
+        if abs(delta) > batch.remaining or abs(delta) > batch.physical_remaining:
+            raise OrderServiceError('期初更正超过当前可用库存')
     if inventory_form not in ('stick', 'box'):
         raise OrderServiceError('库存修正形态必须是 stick 或 box')
     if inventory_form == 'box' and not batch_id:
@@ -1213,7 +1232,10 @@ def adjust_stock(*, cigar_id, quantity_delta, operator, reason='', batch_id=None
         context=context,
         reason=reason,
         source_id=source_id,
+        opening_correction=opening_correction,
     )
+    if opening_correction and result.cost_cny != batch.unit_cost_cny * abs(delta):
+        raise OrderServiceError('实际扣减成本与期初成本不一致')
     with ledger_mutation_scope(
         reason='inventory_adjustment_fact',
         model='cigars.InventoryAdjustmentAction', operator=operator,
@@ -1267,7 +1289,8 @@ def reverse_stock_adjustment(*, adjustment_id, business_date, operator,
         command_name='reverse_stock_adjustment', idempotency_key=idempotency_key,
     )
     if action.reversal_transaction_id is not None:
-        reverse_ledger_transaction(
+        _reverse_ledger_transaction(
+            reversible_transaction_types={LedgerTransaction.TransactionType.INVENTORY_ADJUSTMENT},
             original_transaction=action.ledger_transaction,
             business_date=business_date, operator=operator,
             idempotency_key=idempotency_key, reason=reason,
@@ -1279,7 +1302,8 @@ def reverse_stock_adjustment(*, adjustment_id, business_date, operator,
         )
     except inventory_module.InventoryError as error:
         raise OrderServiceError(str(error), details=error.details) from error
-    reversal = reverse_ledger_transaction(
+    reversal = _reverse_ledger_transaction(
+        reversible_transaction_types={LedgerTransaction.TransactionType.INVENTORY_ADJUSTMENT},
         original_transaction=action.ledger_transaction,
         business_date=business_date, operator=operator,
         idempotency_key=idempotency_key, reason=reason,

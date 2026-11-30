@@ -1,13 +1,15 @@
 from datetime import date
 from decimal import Decimal
+from io import StringIO
 import json
 from unittest.mock import patch
 
 from django.db import models
+from django.core.management import call_command, CommandError
 from django.test import TestCase
 
 from accounting.models import Day1Initialization, LedgerMutationError, LedgerPosting, LedgerTransaction
-from accounting.services import LedgerError, PostingInput, _post_transaction_once
+from accounting.services import LedgerError, PostingInput, _post_transaction_once, reverse_ledger_transaction
 from cigars.audit import AgentContext
 from cigars.inventory import open_stock
 from cigars.inventory_audit import audit_inventory
@@ -59,6 +61,54 @@ class InventoryAdjustmentReversalTest(TestCase):
             command_name='adjust_stock',
             idempotency_key=key,
         )
+
+    def test_opening_correction_requires_snapshot_and_reduces_equity_at_batch_cost(self):
+        options = dict(cigar_id=self.cigar.pk, batch_id=self.batch.pk, quantity_delta=-4,
+                       adjustment_type='OPENING_CORRECTION', operator=self.operator, reason='核对期初',
+                       business_date=self.business_date, agent_context=self.context('correct-opening'))
+        with self.assertRaises(OrderServiceError):
+            adjust_stock(**options)
+        day1 = Day1Initialization.objects.get()
+        day1.completion_summary = {'inventory': [dict(batch_id=self.batch.pk, cigar_id=self.cigar.pk,
+            quantity=10, total_cost_cny='100.00', unit_cost_cny='10.00')]}
+        day1.save(update_fields=['completion_summary'])
+        with self.assertRaises(OrderServiceError):
+            adjust_stock(**{**options, 'quantity_delta': -11})
+        adjust_stock(**options)
+        adjust_stock(**options)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.remaining, 6)
+        ledger = LedgerTransaction.objects.get(idempotency_key='correct-opening')
+        with self.assertRaisesRegex(LedgerError, '库存调整撤销'):
+            reverse_ledger_transaction(original_transaction=ledger, operator=self.operator,
+                                       reason='更正', business_date=self.business_date, idempotency_key='direct-reverse')
+        self.assertEqual(dict(ledger.postings.values_list('category', 'cny_amount')),
+                         {'inventory': Decimal('-40'), 'opening_capital': Decimal('40')})
+        self.assertFalse(any(issue.code.startswith('ADJUSTMENT') for issue in audit_inventory().issues))
+
+    def test_opening_command_dry_run_atomic_failure_and_replay(self):
+        batch = open_stock(cigar_id=self.cigar.pk, quantity=10, box_size=5, box_quantity=2, loose_sticks=0,
+                           total_cost_cny=Decimal('100'), unit_cost_cny=Decimal('10'), operator=self.operator,
+                           context=AgentContext(command_name='day1_open_stock'))
+        day1 = Day1Initialization.objects.get()
+        day1.completion_summary = {'inventory': [dict(batch_id=batch.pk, cigar_id=self.cigar.pk,
+            quantity=10, total_cost_cny='100', unit_cost_cny='10')]}
+        day1.save(update_fields=['completion_summary'])
+        args = ['--operator', str(self.operator.pk), '--key', 'box-correction', '--reason', '核对原盒',
+                '--line', str(batch.pk), '5', '50']
+        def run(*extra):
+            return call_command('correct_day1_stock', *args, *extra, stdout=StringIO())
+        self.assertIn('试算回滚', run())
+        with self.assertRaises(CommandError):
+            run('--line', str(self.batch.pk), '1', '999', '--apply')
+        batch.refresh_from_db()
+        self.assertEqual(batch.remaining, 10)
+        self.assertFalse(InventoryAdjustmentAction.objects.exists())
+        run('--apply')
+        run('--apply')
+        batch.refresh_from_db()
+        self.assertEqual(batch.remaining, 5)
+        self.assertEqual(InventoryAdjustmentAction.objects.count(), 1)
 
     def test_adjustment_can_be_reversed_once_and_replayed(self):
         """结构化调整可整次恢复库存、成本和账务。"""
@@ -240,7 +290,7 @@ class InventoryAdjustmentReversalTest(TestCase):
         )
 
         with patch(
-            'cigars.services.reverse_ledger_transaction',
+            'cigars.services._reverse_ledger_transaction',
             side_effect=LedgerError('冲正失败'),
         ):
             with self.assertRaises(LedgerError):

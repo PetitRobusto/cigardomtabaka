@@ -200,6 +200,26 @@ export const fetchAccountingAccounts = (): Promise<FundAccount[]> =>
 export const fetchFundReceipts = (page = 1): Promise<FundReceiptsResponse> =>
   api.get('/accounting/fund-receipts/', { params: { page } }).then(r => r.data);
 
+export const fetchLoanRegister = (): Promise<import('./types').LoanRegister> =>
+  api.get('/accounting/loans/').then(r => r.data);
+
+export const recordOperatingLoan = (payload: Record<string, unknown>) =>
+  writeIncomeRequest<{ command_id: number }, typeof payload>('operating-loan', payload, config =>
+    api.post('/accounting/loans/', payload, config));
+
+export const fetchAccountingActivity = (month: string, page: number): Promise<{
+  transactions: (AccountingTransaction & { label: string })[]; next_page: number | null;
+}> => api.get('/accounting/transactions/', { params: {
+  activity: '1', page, limit: 20, business_date_from: month + '-01',
+  business_date_to: new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10),
+} }).then(response => response.data);
+
+export const recordDividendIncomeOffset = (roundId: number, payload: Omit<DividendPayoutPayload, 'fund_account_id'> & { income_reference: string }) => {
+  const body = { ...payload, confirmed_unrecognized_income: true, agent_source: 'accounting-workbench' };
+  return writeWithIdempotency('dividend-income-offset-' + roundId, body, config =>
+    api.post('/accounting/dividend-rounds/' + roundId + '/income-offset/', body, config));
+};
+
 export const fetchOtherIncomes = (month: string, page = 1): Promise<OtherIncomesResponse> =>
   api.get('/accounting/other-incomes/', { params: { month, page } }).then(r => r.data);
 

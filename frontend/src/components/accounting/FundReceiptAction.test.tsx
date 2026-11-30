@@ -18,7 +18,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 async function open() {
-  const button = screen.getByRole('button', { name: '人民币入账' }); button.focus(); fireEvent.click(button);
+  const button = screen.getByRole('button', { name: '合伙人投入' }); button.focus(); fireEvent.click(button);
   const dialog = screen.getByRole('dialog');
   await within(dialog).findByRole('option', { name: '投入人甲' });
   return dialog;
@@ -30,7 +30,7 @@ function fill(dialog: HTMLElement, amount = '30000') {
   fireEvent.change(within(dialog).getByLabelText('实际到账日期'), { target: { value: '2026-08-12' } });
 }
 
-describe('人民币入账', () => {
+describe('合伙人投入', () => {
   it('按需加载，筛选人民币账户，取消恢复焦点与滚动', async () => {
     render(<FundReceiptAction accounts={accounts} onChanged={vi.fn()} />);
     expect(fetchFundReceipts).not.toHaveBeenCalled();
@@ -40,7 +40,7 @@ describe('人民币入账', () => {
     expect(document.body.style.overflow).toBe('hidden');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: '人民币入账' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '合伙人投入' }));
     expect(document.body.style.overflow).not.toBe('hidden');
   });
 
@@ -79,7 +79,7 @@ describe('人民币入账', () => {
     vi.mocked(fetchFundReceipts).mockRejectedValueOnce(new Error('加载失败'));
     vi.mocked(recordFundReceipt).mockRejectedValueOnce(new Error('请求超时')).mockResolvedValue({ id: 9 } as Awaited<ReturnType<typeof recordFundReceipt>>);
     render(<FundReceiptAction accounts={accounts} onChanged={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '人民币入账' }));
+    fireEvent.click(screen.getByRole('button', { name: '合伙人投入' }));
     await screen.findByRole('alert');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     const dialog = screen.getByRole('dialog');
@@ -128,7 +128,7 @@ describe('人民币入账', () => {
     const dialog = screen.getByRole('dialog', { name: '入账记录' });
     await within(dialog).findByRole('alert');
     fireEvent.click(within(dialog).getByRole('button', { name: '重试' }));
-    await within(dialog).findByText('暂无人民币入账记录');
+    await within(dialog).findByText('暂无合伙人投入记录');
     fireEvent.mouseDown(dialog.parentElement!);
     expect(screen.queryByRole('dialog')).toBeNull();
   });

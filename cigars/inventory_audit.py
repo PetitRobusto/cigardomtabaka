@@ -820,6 +820,8 @@ def _audit_adjustment_actions(issues):
             if cost_delta > 0
             else LedgerPosting.Category.INVENTORY_ADJUSTMENT_LOSS
         )
+        if action.ledger_transaction.source_type == 'opening_stock_correction':
+            offset_category = LedgerPosting.Category.OPENING_CAPITAL
         expected_postings = Counter({
             (
                 None, LedgerPosting.Category.INVENTORY,
@@ -844,7 +846,7 @@ def _audit_adjustment_actions(issues):
             bool(lines)
             and original.status == LedgerTransaction.Status.POSTED
             and original.transaction_type == LedgerTransaction.TransactionType.INVENTORY_ADJUSTMENT
-            and original.source_type == 'stock_adjustment'
+            and original.source_type in ('stock_adjustment', 'opening_stock_correction')
             and original.idempotency_key == action.idempotency_key
             and source_matches_action
             and _posting_counter(original) == expected_postings

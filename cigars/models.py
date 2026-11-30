@@ -1639,6 +1639,7 @@ class IdempotencyRecord(models.Model):
 class AdjustmentRecord(models.Model):
     """库存修正"""
     class AdjustType(models.TextChoices):
+        OPENING_CORRECTION = 'OPENING_CORRECTION', '期初多录更正'
         DAMAGE = 'DAMAGE', '破损'
         GIFT = 'GIFT', '送人'
         LOSS = 'LOSS', '丢失'

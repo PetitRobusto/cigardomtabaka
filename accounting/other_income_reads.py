@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django.db.models import Sum
 
-from accounting.models import OtherIncome, OtherIncomeReversal
+from accounting.models import DividendPayout, OtherIncome, OtherIncomeReversal
 from accounting.income_categories import classification
 
 
@@ -39,14 +39,17 @@ def serialize_income(income):
 
 def income_period(*, start=None, end=None, page=1, limit=20):
     incomes = income_queryset()
+    offsets = DividendPayout.objects.filter(ledger_transaction__source_type='dividend_income_offset').order_by('-business_date', '-id')
     reversals = OtherIncomeReversal.objects.select_related('income', 'income__fund_account')
     for lookup, bound in [('gte', start), ('lt', end)]:
         if bound:
             incomes = incomes.filter(**{f'business_date__{lookup}': bound})
+            offsets = offsets.filter(**{f'business_date__{lookup}': bound})
             reversals = reversals.filter(**{f'business_date__{lookup}': bound})
     def total(queryset, field):
         return (queryset.aggregate(value=Sum(field))['value'] or Decimal('0.00')).quantize(Decimal('0.01'))
     received, reversed_amount = total(incomes, 'amount_cny'), total(reversals, 'income__amount_cny')
+    received += total(offsets, 'amount_cny')
     count, reversal_count = incomes.count(), reversals.count()
     offset = (page - 1) * limit
     reversal_rows = []
@@ -60,8 +63,10 @@ def income_period(*, start=None, end=None, page=1, limit=20):
                               'amount': str(income.original_amount), 'amount_cny': str(income.amount_cny)})
     return {
         'incomes': [serialize_income(income) for income in incomes[offset:offset + limit]],
+        'income_offsets': list(offsets.values('business_date', 'recipient_name', 'amount_cny', 'round_id',
+                                              'ledger_transaction_id', 'note')[offset:offset + limit]),
         'reversals': reversal_rows, 'count': count, 'reversal_count': reversal_count, 'page': page,
-        'next_page': page + 1 if page * limit < max(count, reversal_count) else None,
+        'next_page': page + 1 if page * limit < max(count, reversal_count, offsets.count()) else None,
         'summary': {'received_cny': str(received), 'reversed_cny': str(reversed_amount),
                     'net_cny': str(received - reversed_amount)},
     }

@@ -17,6 +17,11 @@ class LedgerMutationScope:
 
 
 REASON_ALLOWED_FIELDS = {
+    'operating_loan': {
+        'accounting.LoanCommand': frozenset({'id', 'operator', 'idempotency_key', 'fingerprint', 'kind', 'agent_source', 'created_at'}),
+        'accounting.OperatingLoan': frozenset({'id', 'operator', 'handler', 'handler_name', 'creditor', 'registration_date', 'command'}),
+        'accounting.LoanEvent': frozenset({'id', 'operator', 'loan', 'command', 'kind', 'principal', 'interest', 'ledger', 'receipt', 'account', 'advance', 'note'}),
+    },
     'other_income': {
         'accounting.OtherIncome': frozenset({
             'id', 'category', 'subcategory', 'recognition_confirmed',
@@ -54,6 +59,7 @@ REASON_ALLOWED_FIELDS = {
     },
     'dividend_payout': {
         'accounting.DividendPayout': frozenset({
+            'income_reference',
             'id', 'fact_fingerprint', 'status', 'round', 'recipient', 'recipient_name',
             'fund_account', 'amount_cny', 'business_date', 'note', 'operator',
             'agent_source', 'ledger_transaction', 'idempotency_key', 'request_fingerprint', 'created_at',

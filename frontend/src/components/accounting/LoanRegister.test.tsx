@@ -1,0 +1,40 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, expect, it, vi } from 'vitest';
+import LoanRegisterCard from './LoanRegister';
+import { fetchLoanRegister, recordOperatingLoan } from '../../api';
+
+vi.mock('../../api', () => ({
+  fetchLoanRegister: vi.fn(), recordOperatingLoan: vi.fn(),
+  apiErrorMessage: (error: Error) => error.message,
+}));
+afterEach(cleanup);
+
+it('借款核对后返回仍保留原日期、债权人和收款账户，确认只写入一次', async () => {
+  vi.mocked(fetchLoanRegister).mockResolvedValue({
+    initialized: false, loans: [], receipts: [], handlers: [{ id: 3, name: '经手人甲' }],
+  });
+  vi.mocked(recordOperatingLoan).mockResolvedValue({ command_id: 1 });
+  const onChanged = vi.fn();
+  render(<QueryClientProvider client={new QueryClient()}><LoanRegisterCard open onOpen={vi.fn()} onClose={vi.fn()}
+    onChanged={onChanged} accounts={[{ id: 7, name: '公司资金', is_active: true, currency: 'CNY', custodian_id: null }]} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByText('新增借款'));
+  const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  set('经手人', '3'); set('债权人', '示例债权人'); set('业务日期', '2026-08-25');
+  set('本金（元）', '123.45'); set('公司收款账户', '7');
+  fireEvent.click(screen.getByText('核对入账内容'));
+  expect(recordOperatingLoan).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  expect(screen.getByDisplayValue('2026-08-25')).toBeTruthy();
+  expect(screen.getByDisplayValue('示例债权人')).toBeTruthy();
+  expect(screen.getByDisplayValue('公司资金')).toBeTruthy();
+  fireEvent.click(screen.getByText('核对入账内容'));
+  fireEvent.click(screen.getByRole('button', { name: '确认入账' }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  expect(recordOperatingLoan).toHaveBeenCalledTimes(1);
+  expect(recordOperatingLoan).toHaveBeenCalledWith(expect.objectContaining({
+    action: 'borrow', creditor: '示例债权人', handler_id: 3, business_date: '2026-08-25',
+    amount: '123.45', account_id: 7,
+  }));
+});

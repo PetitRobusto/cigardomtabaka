@@ -40,7 +40,7 @@ export default function FundReceiptAction({ accounts, disabled = false, onChange
   return <div className="border-t border-border p-4">
     <div inert={open || history}>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={buttonClass} disabled={disabled} onClick={() => { setNotice(''); setOpen(true); }}>人民币入账</button>
+        <button type="button" className={buttonClass} disabled={disabled} onClick={() => { setNotice(''); setOpen(true); }}>合伙人投入</button>
         <button type="button" className={`${buttonClass} text-muted`} aria-haspopup="dialog" aria-expanded={history} onClick={() => { setPage(1); setHistory(true); }}>查看入账记录</button>
       </div>
       {notice && <p role="status" className="mt-3 text-sm text-success">{notice}</p>}
@@ -49,7 +49,7 @@ export default function FundReceiptAction({ accounts, disabled = false, onChange
       {loading && <p className="text-sm text-muted">加载中…</p>}
       {error && <p role="alert" className="text-sm text-red-700">{error} <button className={buttonClass} onClick={() => setRevision(value => value + 1)}>重试</button></p>}
       {ready && <>
-        {data!.receipts.length === 0 && <p className="text-sm text-muted">暂无人民币入账记录</p>}
+        {data!.receipts.length === 0 && <p className="text-sm text-muted">暂无合伙人投入记录</p>}
         {data!.receipts.map(receipt => <article key={receipt.id} className="rounded border border-border bg-cream p-3 text-sm">
           <div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{receipt.contributor_name}</strong><span className="font-mono text-success">+{formatCny(receipt.amount_cny)}</span></div>
           <p className="mt-1 break-all text-xs text-muted">{receipt.business_date} · {receipt.fund_account_name} · 流水 #{receipt.ledger_transaction_id}</p>
@@ -127,7 +127,7 @@ function ReceiptDialog({ accounts, contributors, loading, loadError, retry, onCl
   return createPortal(<div className="fixed inset-0 z-[70] flex items-end justify-center bg-fg/40 sm:items-center sm:p-4">
     <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="fund-receipt-title"
       className="flex max-h-[100dvh] w-full max-w-lg flex-col rounded-t-lg border border-border bg-white shadow-xl outline-none sm:max-h-[90dvh] sm:rounded-lg">
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3"><h2 id="fund-receipt-title" className="font-display text-lg font-semibold">{confirmation ? '确认人民币入账' : '人民币入账'}</h2><button type="button" className={buttonClass} disabled={busy} onClick={close} aria-label="关闭人民币入账">关闭</button></header>
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3"><h2 id="fund-receipt-title" className="font-display text-lg font-semibold">{confirmation ? '确认合伙人投入' : '合伙人投入'}</h2><button type="button" className={buttonClass} disabled={busy} onClick={close} aria-label="关闭合伙人投入">关闭</button></header>
       <div className="min-h-0 space-y-4 overflow-y-auto p-4">
         <p className="text-sm text-muted">记录投入公司的资金，不计收入和利润。到账后可继续换汇买货。</p>
         {confirmation ? <dl className="space-y-3 rounded border border-border bg-cream p-4 text-sm">

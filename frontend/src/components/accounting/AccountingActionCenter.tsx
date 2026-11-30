@@ -33,6 +33,7 @@ export interface AccountingActionCenterProps {
   onChanged?: () => void;
   initialAction?: AccountingActionKind;
   onOpenReconciliation?: () => void;
+  onOpenLoans?: () => void;
 }
 
 function hasValue(value: string | null | undefined): value is string {
@@ -64,6 +65,7 @@ export default function AccountingActionCenter({
   onChanged,
   initialAction = 'expense',
   onOpenReconciliation,
+  onOpenLoans,
 }: AccountingActionCenterProps) {
   const [activeAction, setActiveAction] = useState<AccountingActionKind>(initialAction === 'dividend' ? 'expense' : initialAction);
   const [dividendOpen, setDividendOpen] = useState(initialAction === 'dividend');
@@ -127,6 +129,7 @@ export default function AccountingActionCenter({
       </div>
       <div aria-label="账务操作" className="flex overflow-x-auto border-y border-border px-2 sm:px-5">
         {actionButtons.map(({ id, label, Icon, count }) => <button key={id} type="button" aria-pressed={id === 'dividend' ? dividendOpen : activeAction === id} aria-haspopup={id === 'dividend' ? 'dialog' : undefined} onClick={() => { if (id === 'dividend') { setDividendOpened(true); setDividendOpen(true); } else setActiveAction(id); }} className={`inline-flex min-w-fit items-center gap-2 border-b-2 px-4 py-3 text-sm ${(id === 'dividend' ? dividendOpen : activeAction === id) ? 'border-accent font-semibold text-accent' : 'border-transparent text-muted hover:bg-[#FFFCF9] hover:text-fg'}`}><Icon className="h-4 w-4" />{label}{count > 0 && <span className="min-w-5 rounded-full bg-accent-light px-1.5 py-0.5 text-center text-[10px] font-bold text-accent">{count}</span>}</button>)}
+        {onOpenLoans && <button type="button" aria-haspopup="dialog" onClick={onOpenLoans} className="inline-flex min-w-fit items-center gap-2 px-4 py-3 text-sm text-muted hover:text-fg"><HandCoins className="h-4 w-4" />经营借款</button>}
         <button data-guide="accounting-reconciliation-open" type="button" onClick={onOpenReconciliation} className="inline-flex min-w-fit items-center gap-2 border-b-2 border-transparent px-4 py-3 text-sm text-muted hover:bg-[#FFFCF9] hover:text-fg"><ClipboardCheck className="h-4 w-4" />账户对账</button>
       </div>
       <div className="bg-[#FFFDFA] p-4 sm:p-5">

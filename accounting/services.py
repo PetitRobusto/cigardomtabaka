@@ -262,7 +262,7 @@ def _validate_historical_balances(account_map, prepared, business_date, effectiv
             original_balance += amount
             cny_book_cost += cny_amount
             if original_balance < 0 or cny_book_cost < 0:
-                raise LedgerError('账户历史余额或人民币账面成本不能为负')
+                raise LedgerError('账户历史余额或人民币账面成本不能为负', code='insufficient_balance')
 
 
 def _existing_transaction(idempotency_key, transaction_type):
@@ -435,12 +435,17 @@ def _post_transaction_once(*, transaction_type, business_date, postings, operato
 
 def post_transaction(*, transaction_type, business_date, postings, operator,
                      idempotency_key, description='', source_type='', source_id=''):
+    if transaction_type == LedgerTransaction.TransactionType.OPERATING_LOAN:
+        raise LedgerError('经营借款只能通过借款台账登记')
     if transaction_type == LedgerTransaction.TransactionType.DAY1_OPENING:
         raise LedgerError('Day 1 期初资产只能通过一次性初始化服务入账')
     try:
         postings = tuple(postings)
     except TypeError:
         raise LedgerError('postings必须是可迭代分录')
+    if any(getattr(posting, 'category', '') in (LedgerPosting.Category.LOAN_PAYABLE,
+           LedgerPosting.Category.ADVANCE_PAYABLE) for posting in postings):
+        raise LedgerError('借款负债科目仅限借款台账使用')
     for attempt in range(8):
         try:
             return _post_transaction_once(
@@ -561,6 +566,9 @@ def reverse_ledger_transaction(*, original_transaction, business_date, operator,
                                idempotency_key, reason=''):
     """通用冲正入口；换汇只能走带后续资金检查的专用入口。"""
     _acquire_sqlite_writer_gate()
+    if LedgerTransaction.objects.filter(pk=getattr(original_transaction, 'pk', None),
+                                        source_type='opening_stock_correction').exists():
+        raise LedgerError('期初库存更正须通过库存调整撤销')
     return _reverse_ledger_transaction(
         original_transaction=original_transaction,
         business_date=business_date,

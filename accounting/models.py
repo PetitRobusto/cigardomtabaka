@@ -367,6 +367,7 @@ class LedgerTransaction(models.Model):
         EXCHANGE = 'exchange', '换汇'
         TRANSFER = 'transfer', '同币种转账'
         FUND_RECEIPT = 'fund_receipt', '人民币入账'
+        OPERATING_LOAN = 'operating_loan', '经营借款与还款'
 
         SALES_SHIPMENT = 'sales_shipment', '销售出库'
         SALES_RECEIPT = 'sales_receipt', '销售收款'
@@ -459,6 +460,8 @@ class LedgerPosting(models.Model):
         OTHER_INCOME = 'other_income', '其他收益'
         DIVIDEND_DISTRIBUTION = 'dividend_distribution', '分红分配'
         DIVIDEND_PAYABLE = 'dividend_payable', '待付分红'
+        LOAN_PAYABLE = 'loan_payable', '经营借款本金'
+        ADVANCE_PAYABLE = 'advance_payable', '应付经手人垫款'
         INVENTORY_ADJUSTMENT_GAIN = 'inventory_adjustment_gain', '库存调整收益'
         INVENTORY_ADJUSTMENT_LOSS = 'inventory_adjustment_loss', '库存调整损失'
         RECONCILIATION_GAIN = 'reconciliation_gain', '对账收益'
@@ -739,6 +742,71 @@ class ExpenseRefund(models.Model):
 
     def delete(self, *args, **kwargs):
         raise LedgerMutationError('已入账费用退回不可删除')
+
+
+class LoanFactQuerySet(_FinalFactQuerySet):
+    _append_only = True
+
+
+class _LoanFact(models.Model):
+    objects = LoanFactQuerySet.as_manager()
+    operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+
+    class Meta:
+        abstract = True
+        base_manager_name = 'objects'
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding or self.pk is not None or not _scope_allows(
+            'operating_loan', self._meta.label, _concrete_fields(self, kwargs), self.operator,
+        ):
+            raise LedgerMutationError('借款事实仅可通过正式业务动作追加')
+        kwargs['force_insert'] = True
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise LedgerMutationError('借款事实不可删除')
+
+
+class LoanCommand(_LoanFact):
+    idempotency_key = models.CharField(max_length=128, unique=True)
+    fingerprint = models.CharField(max_length=64)
+    kind = models.CharField(max_length=24)
+    agent_source = models.CharField(max_length=128, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(_LoanFact.Meta):
+        constraints = [models.UniqueConstraint(fields=['kind'], condition=Q(kind='opening'),
+                                               name='one_loan_opening_batch')]
+
+
+class OperatingLoan(_LoanFact):
+    handler = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    handler_name = models.CharField(max_length=320)
+    creditor = models.CharField(max_length=160)
+    registration_date = models.DateField()
+    command = models.ForeignKey(LoanCommand, on_delete=models.PROTECT, related_name='loans')
+
+
+class LoanEvent(_LoanFact):
+    class Kind(models.TextChoices):
+        OPENING = 'opening', '期初借款'
+        LINK = 'link', '关联原到账'
+        BORROW = 'borrow', '借款到账'
+        REPAY = 'repay', '公司还款'
+        ADVANCE = 'advance', '个人垫还'
+        REIMBURSE = 'reimburse', '公司归还垫款'
+
+    loan = models.ForeignKey(OperatingLoan, on_delete=models.PROTECT, related_name='events')
+    command = models.ForeignKey(LoanCommand, on_delete=models.PROTECT, related_name='events')
+    kind = models.CharField(max_length=24, choices=Kind.choices)
+    principal = models.DecimalField(max_digits=20, decimal_places=2)
+    interest = models.DecimalField(max_digits=20, decimal_places=2, default=0)
+    ledger = models.OneToOneField(LedgerTransaction, on_delete=models.PROTECT)
+    receipt = models.OneToOneField('FundReceipt', null=True, on_delete=models.PROTECT)
+    account = models.ForeignKey(FundAccount, null=True, on_delete=models.PROTECT)
+    advance = models.ForeignKey('self', null=True, on_delete=models.PROTECT, related_name='reimbursements')
+    note = models.CharField(max_length=500, blank=True)
 
 
 class FundReceiptQuerySet(_FinalFactQuerySet):
@@ -1031,11 +1099,12 @@ class DividendRound(_DividendAppendOnlyFact):
 
 class DividendPayout(_DividendAppendOnlyFact):
     mutation_reason = 'dividend_payout'
+    income_reference = models.CharField(max_length=160, null=True, blank=True, unique=True)
     status = models.CharField(max_length=12, default='posted', editable=False)
     round = models.ForeignKey(DividendRound, on_delete=models.PROTECT, related_name='payouts')
     recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
     recipient_name = models.CharField(max_length=255)
-    fund_account = models.ForeignKey(FundAccount, on_delete=models.PROTECT)
+    fund_account = models.ForeignKey(FundAccount, null=True, on_delete=models.PROTECT)
     amount_cny = models.DecimalField(max_digits=22, decimal_places=2)
     business_date = models.DateField()
     note = models.TextField(blank=True, default='')
@@ -1061,7 +1130,9 @@ class DividendPayout(_DividendAppendOnlyFact):
         amount = Decimal(str(self.amount_cny))
         if not amount.is_finite() or amount <= 0 or amount * 100 != (amount * 100).to_integral_value():
             raise ValidationError('领取金额必须为正且精确到分')
-        if self.fund_account.currency != 'CNY' or not self.fund_account.is_active:
+        if self.fund_account_id is None and self.ledger_transaction.source_type != 'dividend_income_offset':
+            raise ValidationError('无公司账户的领取须关联代收收入抵扣凭证')
+        if self.fund_account_id and (self.fund_account.currency != 'CNY' or not self.fund_account.is_active):
             raise ValidationError('领取必须使用启用的人民币公司账户')
         if self.business_date < self.round.business_date:
             raise ValidationError('领取日期不能早于分配日期')

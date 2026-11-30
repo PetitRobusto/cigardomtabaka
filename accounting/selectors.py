@@ -161,7 +161,9 @@ def retained_earnings(*, as_of):
         DividendRound.objects.filter(business_date__lte=as_of).values_list('total_cny', flat=True),
         Decimal('0.00'),
     )
-    return (profit - dividends).quantize(Decimal('0.01'))
+    opening_loss = _sum_category(LedgerPosting.Category.OPENING_RETAINED_EARNINGS, end=as_of,
+                                 transaction_type=LedgerTransaction.TransactionType.OPERATING_LOAN)
+    return (profit - dividends - opening_loss).quantize(Decimal('0.01'))
 
 
 def _account_rows(*, as_of):

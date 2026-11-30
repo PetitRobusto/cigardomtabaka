@@ -50,7 +50,7 @@ function OpeningRow({ row, data, onChange }: { row: Row; data: LoanRegister; onC
     <label>登记日期<input className={input} required type="date" max={today()} value={row.registration_date} onChange={e => onChange({ ...row, registration_date: e.target.value })} /></label>
     <label>原借本金（元）<input className={input} required type="number" min=".01" step=".01" value={row.amount} onChange={e => onChange({ ...row, amount: e.target.value })} /></label>
     {receipts.length > 0 && <div className="sm:col-span-2">已计入投入资本的原到账{receipts.map(r => <label key={r.id} className="block"><input type="checkbox" checked={row.receipt_ids.includes(r.id)} onChange={e => onChange({ ...row, receipt_ids: e.target.checked ? [...row.receipt_ids, r.id] : row.receipt_ids.filter(i => i !== r.id) })} /> {r.business_date} · {yuan(r.amount_cny)} · 凭证 #{r.ledger_transaction_id}</label>)}</div>}
-    {cents(row.amount) > linked && <label className="sm:col-span-2">其余 {formatCents(cents(row.amount) - linked)} 的 Day 1 投入资本核对依据<input className={input} maxLength={500} required value={row.opening_evidence} onChange={e => onChange({ ...row, opening_evidence: e.target.value })} /></label>}
+    {cents(row.amount) > linked && <label className="sm:col-span-2">期初本金 {formatCents(cents(row.amount) - linked)} 的核对依据<input className={input} maxLength={500} required value={row.opening_evidence} onChange={e => onChange({ ...row, opening_evidence: e.target.value })} /></label>}
   </fieldset>;
 }
 
@@ -61,6 +61,7 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
   const [action, setAction] = useState<Action | null>(null);
   const [loan, setLoan] = useState<OperatingLoan | null>(null);
   const [rows, setRows] = useState<Row[]>([emptyRow()]);
+  const [openingLoss, setOpeningLoss] = useState('');
   const [amount, setAmount] = useState('');
   const [interest, setInterest] = useState('0');
   const [advance, setAdvance] = useState(0);
@@ -76,6 +77,7 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
   const [message, setMessage] = useState('');
   const ref = useDialogFocus(onClose, busy);
   const start = (next: Action, selected: OperatingLoan | null = null, advanceId = 0) => {
+    setOpeningLoss('');
     setAction(next); setLoan(selected); setAdvance(advanceId); setAmount(''); setInterest('0'); setRows([emptyRow()]); setMessage('');
   };
   const prepare = (event: FormEvent<HTMLFormElement>) => {
@@ -87,6 +89,11 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
     if (action === 'opening') {
       payload = { action, rows: rows.map(row => ({ ...row, handler_id: Number(row.handler_id) })) };
       summary = rows.map(r => (data?.handlers.find(h => h.id === Number(r.handler_id))?.name || '') + '向' + r.creditor + '借款 ' + yuan(r.amount)).join('；') + '。登记后公司资金变化为零。';
+      if (openingLoss) {
+        payload.opening_loss_cny = openingLoss;
+        payload.opening_loss_note = fields.get('opening_loss_note');
+        summary += ' 公司建账前亏损 ' + yuan(openingLoss) + '，计入期初未分配利润。依据：' + payload.opening_loss_note;
+      }
     } else {
       const account = accounts.find(a => a.id === Number(fields.get('account_id')));
       const source = account?.name || loan?.handler || '';
@@ -122,7 +129,9 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
         {action === 'opening' ? <>{rows.map((row, index) => <div key={index}>
           <OpeningRow data={data} row={row} onChange={value => setRows(rows.map((r, i) => i === index ? value : r))} />
           {rows.length > 1 && <button type="button" className={button} onClick={() => setRows(rows.filter((_, i) => i !== index))}>移除此行</button>}
-        </div>)}<button type="button" className={button} onClick={() => setRows([...rows, emptyRow()])}>再加一笔</button></> : <>
+        </div>)}<button type="button" className={button} onClick={() => setRows([...rows, emptyRow()])}>再加一笔</button>
+          <label>公司已确认的建账前亏损（元，选填）<input type="number" min=".01" step=".01" className={input} value={openingLoss} onChange={e => setOpeningLoss(e.target.value)} /></label>
+          {openingLoss && <label>期初亏损依据<input name="opening_loss_note" required maxLength={500} className={input} /></label>}</> : <>
           {action === 'borrow' && <><label>经手人<select name="handler_id" className={input} defaultValue="" required><option value="">请选择</option>{data.handlers.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}</select></label><label>债权人<input name="creditor" required maxLength={160} className={input} /></label></>}
           <label>业务日期<input name="business_date" className={input} type="date" defaultValue={today()} max={today()} required /></label>
           <label>{action === 'reimburse' ? '归还垫款' : '本金'}（元）<input className={input} type="number" required min=".01" step=".01" value={amount} max={action === 'reimburse' ? loan?.events.find(e => e.id === advance)?.refundable : loan?.outstanding} onChange={e => setAmount(e.target.value)} /></label>

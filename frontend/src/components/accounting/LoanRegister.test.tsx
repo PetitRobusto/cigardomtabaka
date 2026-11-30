@@ -11,7 +11,27 @@ vi.mock('../../api', () => ({
 }));
 afterEach(cleanup);
 
+it('在整批期初确认中保留建账前亏损和依据', async () => {
+  vi.mocked(fetchLoanRegister).mockResolvedValue({
+    initialized: false, loans: [], receipts: [], handlers: [{ id: 5, name: '甲' }],
+  });
+  vi.mocked(recordOperatingLoan).mockResolvedValue({ command_id: 2 });
+  render(<QueryClientProvider client={new QueryClient()}><LoanRegisterCard open onOpen={vi.fn()} onClose={vi.fn()}
+    onChanged={vi.fn()} accounts={[]} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByText('登记期初借款'));
+  const set = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  set('经手人', '5'); set('债权人', '测试债权人'); set('登记日期', '2026-01-01'); set('原借本金（元）', '85.00');
+  set(/期初本金.*核对依据/, '期初清单'); set(/公司已确认的建账前亏损/, '2.35'); set('期初亏损依据', '经营者确认');
+  fireEvent.click(screen.getByText('核对入账内容'));
+  expect(screen.getByText(/计入期初未分配利润/).textContent).toContain('2.35');
+  fireEvent.click(screen.getByRole('button', { name: '确认入账' }));
+  await waitFor(() => expect(recordOperatingLoan).toHaveBeenCalledWith(expect.objectContaining({
+    action: 'opening', opening_loss_cny: '2.35', opening_loss_note: '经营者确认',
+  })));
+});
+
 it('借款核对后返回仍保留原日期、债权人和收款账户，确认只写入一次', async () => {
+  vi.clearAllMocks();
   vi.mocked(fetchLoanRegister).mockResolvedValue({
     initialized: false, loans: [], receipts: [], handlers: [{ id: 3, name: '经手人甲' }],
   });

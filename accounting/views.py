@@ -735,7 +735,9 @@ def transactions(request):
             rows = list(records.exclude(effective_sequence=None).distinct().order_by(
                 '-business_date', '-effective_sequence', '-id')[start:start + limit + 1])
             return JsonResponse({'transactions': [
-                {**serialize_transaction(row), 'label': row.get_transaction_type_display()} for row in rows[:limit]
+                {**serialize_transaction(row), 'label': (
+                    '期初亏损调整' if row.source_type == 'loan_opening_loss' else row.get_transaction_type_display()
+                )} for row in rows[:limit]
             ], 'next_page': page + 1 if len(rows) > limit else None})
         records = records.distinct().order_by(
             'business_date', 'effective_sequence', 'id',

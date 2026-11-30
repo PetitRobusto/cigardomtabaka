@@ -89,7 +89,7 @@ def _new_loan(row, command, day):
                  creditor=_text(row, 'creditor', 160, True), registration_date=day, command=command)
 
 
-def _register(row, command, cutover):
+def _register_sources(row, command, cutover):
     if not isinstance(row, dict):
         raise LedgerError('借款登记行无效')
     day = _date(row.get('registration_date'))
@@ -117,12 +117,41 @@ def _register(row, command, cutover):
     if amount:
         if day > cutover:
             raise LedgerError('Day 1 之后的历史借款须逐笔关联原到账')
-        evidence = _text(row, 'opening_evidence', 500, True)
-        available = -(LedgerPosting.objects.filter(category=C.OPENING_CAPITAL,
-            transaction__business_date__lte=cutover, transaction__effective_sequence__isnull=False,
-        ).aggregate(value=Sum('cny_amount'))['value'] or ZERO)
-        if amount > available:
-            raise LedgerError('可重分类的期初投入资本不足')
+        return loan, amount, _text(row, 'opening_evidence', 500, True)
+
+
+def _register_opening(payload, command, cutover):
+    rows = payload.get('rows')
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
+        raise LedgerError('请填写 1 至 100 笔期初借款')
+    early = []
+    for row in rows:
+        entry = _register_sources(row, command, cutover)
+        if entry:
+            early.append(entry)
+    available = -(LedgerPosting.objects.filter(category=C.OPENING_CAPITAL,
+        transaction__business_date__lte=cutover, transaction__effective_sequence__isnull=False,
+    ).aggregate(value=Sum('cny_amount'))['value'] or ZERO)
+    principal = sum((amount for _, amount, _ in early), ZERO)
+    if early and available < 0:
+        raise LedgerError('期初投入资本余额异常，请先核对')
+    shortfall = max(principal - max(available, ZERO), ZERO)
+    if 'opening_loss_cny' in payload:
+        loss = _positive_amount(payload['opening_loss_cny'], 'CNY', '建账前经营亏损')
+        evidence = _text(payload, 'opening_loss_note', 500, True)
+        if loss != shortfall:
+            raise LedgerError('确认的建账前亏损与本批期初差额不符')
+        _post_transaction_once(
+            transaction_type=LedgerTransaction.TransactionType.OPERATING_LOAN,
+            business_date=cutover, operator=command.operator, _writer_gate=False,
+            postings=[_posting(C.OPENING_RETAINED_EARNINGS, loss), _posting(C.OPENING_CAPITAL, -loss)],
+            description=f'建账前经营亏损 · {loss:.2f} 元 · {evidence}',
+            idempotency_key=f'operating-loan:{command.pk}:opening-loss',
+            source_type='loan_opening_loss', source_id=str(command.pk),
+        )
+    elif shortfall or payload.get('opening_loss_note'):
+        raise LedgerError('请核对期初投入资本与经确认的建账前亏损金额')
+    for loan, amount, evidence in early:
         _event(loan, command, K.OPENING, cutover, amount, [
             _posting(C.OPENING_CAPITAL, amount), _posting(C.LOAN_PAYABLE, -amount),
         ], note=evidence)
@@ -190,16 +219,14 @@ def record_loan(payload, operator, key):
     kind = payload.get('action')
     if kind not in ('opening', 'borrow', 'repay', 'advance', 'reimburse'):
         raise LedgerError('未知借款动作')
+    if kind != 'opening' and ('opening_loss_cny' in payload or 'opening_loss_note' in payload):
+        raise LedgerError('建账前亏损只能在期初登记时确认')
     if kind == 'opening' and LoanCommand.objects.filter(kind=kind).exists():
         raise LedgerError('期初借款已登记')
     command = _save(LoanCommand, operator, kind=kind, idempotency_key=key,
                     fingerprint=fingerprint, agent_source=_text(payload, 'agent_source', 128))
     if kind == 'opening':
-        rows = payload.get('rows')
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
-            raise LedgerError('请填写 1 至 100 笔期初借款')
-        for row in rows:
-            _register(row, command, cutover)
+        _register_opening(payload, command, cutover)
     else:
         day = _date(payload.get('business_date'))
         if day < cutover:

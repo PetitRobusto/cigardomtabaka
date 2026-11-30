@@ -13,7 +13,7 @@ from accounting.models import (
     LoanCommand, LoanEvent, OperatingLoan,
 )
 from accounting.operating_loans import loan_register, record_loan
-from accounting.selectors import account_snapshot, monthly_profit
+from accounting.selectors import account_snapshot, monthly_profit, retained_earnings
 from accounting.services import LedgerError, record_opening_balance
 from cigars.models import User
 
@@ -81,6 +81,38 @@ class OperatingLoanFixture:
 
 
 class OperatingLoanTests(OperatingLoanFixture, TestCase):
+    def test_company_opening_loss_matches_batch_gap_and_only_reduces_retained_earnings(self):
+        self.opening_cash('90.10')
+        receipt = self.receipt(amount='15.00', key='original-receipt')
+        payload = self.opening_payload(amount='60.00')
+        payload['rows'][0]['receipt_ids'] = [receipt.pk]
+        payload['rows'] += self.opening_payload(amount='50.00', handler=self.other_handler)['rows']
+        payload.update(opening_loss_cny='4.90', opening_loss_note='经营者确认开账前已经亏损')
+        before = LedgerTransaction.objects.count()
+        for changes in ({'opening_loss_cny': '4.91'}, {'opening_loss_cny': '4.89'},
+                        {'opening_loss_note': ''}, {'opening_loss_cny': '-4.90'}):
+            with self.subTest(changes=changes), self.assertRaises(LedgerError):
+                self.submit({**payload, **changes}, 'initial')
+            self.assertEqual(LedgerTransaction.objects.count(), before)
+            self.assertFalse(LoanCommand.objects.exists())
+        self.submit(payload, 'initial')
+        self.assertFalse(self.submit(payload, 'initial')[1])
+        adjustment = LedgerTransaction.objects.get(source_type='loan_opening_loss')
+        self.assertEqual(adjustment.business_date, CUTOVER)
+        self.assertIn(payload['opening_loss_note'], adjustment.description)
+        self.client.force_login(self.operator)
+        activity = self.client.get('/api/accounting/transactions/', {'activity': '1'}).json()['transactions']
+        self.assertEqual(next(row['label'] for row in activity if row['id'] == adjustment.pk), '期初亏损调整')
+        self.assertEqual(dict(adjustment.postings.values_list('category', 'cny_amount')),
+                         {'opening_retained_earnings': Decimal('4.90'), 'opening_capital': Decimal('-4.90')})
+        self.assertEqual(sum(LedgerPosting.objects.filter(category='opening_capital')
+                             .values_list('cny_amount', flat=True)), 0)
+        self.assertEqual(sum(row['outstanding'] for row in loan_register()['loans']), 110)
+        self.assertEqual(retained_earnings(as_of=CUTOVER), Decimal('-4.90'))
+        self.assertEqual(retained_earnings(as_of=date(2026, 8, 9)), 0)
+        self.assertEqual(monthly_profit(month=CUTOVER)['net_profit_cny'], 0)
+        self.assertEqual(account_snapshot(self.account).original_balance, Decimal('105.10'))
+
     def test_opening_registration_links_original_receipt_and_reclassifies_only_equity(self):
         self.opening_cash('100000.00')
         receipt = self.receipt(amount='230.00', key='loan-source-receipt')

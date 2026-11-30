@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import Prefetch, Sum
+from django.db.models import Prefetch
 
 from .business_time import moscow_business_date
 from .fund_receipts import _positive_id
@@ -129,9 +129,11 @@ def _register_opening(payload, command, cutover):
         entry = _register_sources(row, command, cutover)
         if entry:
             early.append(entry)
-    available = -(LedgerPosting.objects.filter(category=C.OPENING_CAPITAL,
+    capital_postings = LedgerPosting.objects.filter(
+        category=C.OPENING_CAPITAL,
         transaction__business_date__lte=cutover, transaction__effective_sequence__isnull=False,
-    ).aggregate(value=Sum('cny_amount'))['value'] or ZERO)
+    )
+    available = -sum(capital_postings.values_list('cny_amount', flat=True), ZERO)
     principal = sum((amount for _, amount, _ in early), ZERO)
     if early and available < 0:
         raise LedgerError('期初投入资本余额异常，请先核对')

@@ -14,7 +14,7 @@ from accounting.models import (
 )
 from accounting.operating_loans import loan_register, record_loan
 from accounting.selectors import account_snapshot, monthly_profit, retained_earnings
-from accounting.services import LedgerError, record_opening_balance
+from accounting.services import LedgerError, PostingInput, post_transaction, record_opening_balance
 from cigars.models import User
 
 
@@ -81,6 +81,26 @@ class OperatingLoanFixture:
 
 
 class OperatingLoanTests(OperatingLoanFixture, TestCase):
+    def test_fully_offset_opening_capital_accepts_exact_loss(self):
+        self.opening_cash('0.30')
+        for amount in (Decimal('0.10'), Decimal('0.20')):
+            post_transaction(
+                transaction_type=LedgerTransaction.TransactionType.INVENTORY_ADJUSTMENT,
+                business_date=CUTOVER, operator=self.operator,
+                idempotency_key=f'opening-stock-correction-{amount}',
+                postings=[
+                    PostingInput(category=LedgerPosting.Category.OPENING_CAPITAL,
+                                 currency='CNY', amount=amount, cny_amount=amount),
+                    PostingInput(category=LedgerPosting.Category.INVENTORY,
+                                 currency='CNY', amount=-amount, cny_amount=-amount),
+                ],
+            )
+        payload = self.opening_payload(amount='1.00')
+        payload.update(opening_loss_cny='1.00', opening_loss_note='核对建账前经营亏损')
+        self.submit(payload, 'opening-fully-offset')
+        self.assertEqual(loan_register()['loans'][0]['outstanding'], Decimal('1.00'))
+        self.assertEqual(retained_earnings(as_of=CUTOVER), Decimal('-1.00'))
+
     def test_company_opening_loss_matches_batch_gap_and_only_reduces_retained_earnings(self):
         self.opening_cash('90.10')
         receipt = self.receipt(amount='15.00', key='original-receipt')

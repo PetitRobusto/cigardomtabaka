@@ -1,11 +1,13 @@
 """销售经营报表的共享只读口径。"""
 
+from datetime import date
 from decimal import Decimal
 
-from django.db.models import Sum, Count, Exists, F, Q, OuterRef, Subquery, DecimalField, Value
+from django.db.models import Sum, Count, Exists, F, Q, OuterRef, Prefetch, Subquery, DecimalField, Value
 from django.db.models.functions import Coalesce
 
-from cigars.models import SalesOrder, SalesOrderItem, SalesReceipt, StockAllocation
+from accounting.business_time import moscow_business_date
+from cigars.models import OrderEvent, SalesOrder, SalesOrderItem, SalesReceipt, StockAllocation
 
 
 def pending_collection_summary(orders=None):
@@ -25,6 +27,86 @@ def pending_collection_summary(orders=None):
         count=Count('id'), due=Sum('amount_due_cny'), received=Sum('_received_cny'),
     )
     return {'order_count': totals['count'], 'amount_cny': ((totals['due'] or Decimal('0.00')) - (totals['received'] or Decimal('0.00'))).quantize(Decimal('0.01'))}
+
+
+def _event_day(event, timestamp=None):
+    value = event.metadata.get('business_date')
+    return date.fromisoformat(value) if value else moscow_business_date(timestamp or event.created_at)
+
+
+def _pending_at(order, cutoff):
+    """Rebuild the confirmed contract and effective receipts on the business day."""
+    status = SalesOrder.FulfillmentStatus
+    if order.deleted_at and moscow_business_date(order.deleted_at) <= cutoff:
+        return Decimal('0')
+    returned = getattr(order, 'sales_return', None)
+    if returned and returned.business_date <= cutoff:
+        return Decimal('0')
+    confirmed = moscow_business_date(order.confirmed_at) if order.confirmed_at else None
+    cancelled = moscow_business_date(order.cancelled_at) if order.cancelled_at else None
+    due = order.amount_due_cny
+    for event in order.period_events:
+        if event.command_name in ('confirm_sales_order', 'create_sales_order'):
+            confirmed = _event_day(event, order.confirmed_at)
+            # A deposit may precede an explicitly dated confirmation.
+            if event.metadata.get('business_date') and confirmed > cutoff:
+                return Decimal('0')
+        elif event.command_name in ('cancel_confirmed_sales_order', 'cancel_sales_order'):
+            cancelled = _event_day(event, order.cancelled_at)
+        elif event.command_name == 'change_sales_prices':
+            change = event.metadata
+            # A shipped price correction posts both revenue and receivables on the shipment day.
+            shipment_day = change.get('shipment_business_date')
+            effective = date.fromisoformat(shipment_day) if shipment_day else _event_day(event)
+            if effective > cutoff:
+                due -= Decimal(change['new_amount_due_cny']) - Decimal(change['old_amount_due_cny'])
+
+    if cancelled and cancelled <= cutoff:
+        return Decimal('0')
+    received = Decimal('0')
+    shipment = getattr(order, 'sales_shipment', None)
+    dated_sale = bool(shipment and shipment.business_date <= cutoff)
+    for receipt in order.period_receipts:
+        if receipt.business_date > cutoff:
+            continue
+        dated_sale = True
+        reversal = receipt.reversal_ledger_transaction
+        if reversal is None or reversal.business_date > cutoff:
+            received += receipt.amount_cny
+    if not dated_sale:
+        if confirmed and confirmed > cutoff:
+            return Decimal('0')
+        if confirmed is None:
+            if order.fulfillment_status == status.CANCELLED or moscow_business_date(order.created_at) > cutoff:
+                return Decimal('0')
+            return None
+    if not order.period_receipts and order.payment_status in (SalesOrder.PaymentStatus.PAID, SalesOrder.PaymentStatus.PARTIAL):
+        return None
+    if (order.fulfillment_status == status.RETURNED and not returned
+            or order.fulfillment_status == status.CANCELLED and cancelled is None):
+        return None
+    return max(due - received, Decimal('0'))
+
+
+def pending_collection_at(cutoff):
+    commands = ('create_sales_order', 'confirm_sales_order', 'cancel_sales_order',
+                'cancel_confirmed_sales_order', 'change_sales_prices')
+    orders = SalesOrder.objects.exclude(fulfillment_status=SalesOrder.FulfillmentStatus.DRAFT).select_related(
+        'sales_shipment', 'sales_return',
+    ).prefetch_related(
+        Prefetch('events', queryset=OrderEvent.objects.filter(command_name__in=commands), to_attr='period_events'),
+        Prefetch('sales_receipts', queryset=SalesReceipt.objects.select_related('reversal_ledger_transaction'),
+                 to_attr='period_receipts'),
+    ).order_by('pk')
+    amount, count = Decimal('0.00'), 0
+    for order in orders.iterator(chunk_size=300):
+        pending = _pending_at(order, cutoff)
+        if pending is None:
+            return {'amount_cny': None, 'order_count': None}
+        if pending > 0:
+            count += 1
+            amount += pending
+    return {'amount_cny': amount, 'order_count': count}
 
 
 def sales_list_stats(orders):

@@ -8,7 +8,7 @@ from accounting.models import (
     AccountReconciliation, Dividend, DividendRound, FundAccount, LedgerPosting, LedgerTransaction,
 )
 from cigars.models import PurchaseBatch, PurchaseOrder
-from cigars.sales_reports import pending_collection_summary
+from cigars.sales_reports import pending_collection_at, pending_collection_summary
 
 
 @dataclass(frozen=True)
@@ -245,6 +245,47 @@ def accounting_summary(*, as_of, require_current=True, account_rows=None):
     }
 
 
+def _rub_rate(totals):
+    balance = totals.get('balance') or Decimal('0')
+    cost = totals.get('cost') or Decimal('0')
+    if balance > 0 and cost > 0:
+        return (balance / cost).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
+    return None
+
+
+def dashboard_month_stats(*, month, today, opening_date):
+    start, last = _month_bounds(month)
+    if start > today:
+        raise ValueError('month 不能晚于当前业务月份')
+    cutoff = min(last, today)
+    if opening_date is None or opening_date > cutoff:
+        return {'as_of': cutoff, 'stats': None}
+
+    postings = LedgerPosting.objects.filter(
+        transaction__status=LedgerTransaction.Status.POSTED, transaction__business_date__lte=cutoff,
+    )
+    funds = {row['account__currency']: row for row in postings.filter(account__isnull=False)
+             .values('account__currency').annotate(balance=Sum('amount'), cost=Sum('cny_amount'))}
+    category = LedgerPosting.Category
+    asset_categories = (category.INVENTORY, category.PURCHASE_IN_TRANSIT,
+                       category.ACCOUNTS_RECEIVABLE, category.CUSTOMER_PREPAYMENTS)
+    other_assets = {row['category']: row['cost'] for row in postings.filter(category__in=asset_categories)
+                    .values('category').annotate(cost=Sum('cny_amount'))}
+    cents = Decimal('0.01')
+    book_cost = sum((row['cost'] for row in funds.values()), Decimal('0.00'))
+    pending = pending_collection_at(cutoff)
+    profit = _operating_profit_facts(start=start, end=cutoff)
+    return {'as_of': cutoff, 'stats': {
+        'operating_assets_cny': (book_cost + sum(other_assets.values())).quantize(cents),
+        'inventory_book_cost_cny': other_assets.get(category.INVENTORY, Decimal('0')).quantize(cents),
+        'cny_funds_total': funds.get(FundAccount.Currency.CNY, {}).get('balance', Decimal('0')).quantize(cents),
+        'rub_exchange_rate': _rub_rate(funds.get(FundAccount.Currency.RUB, {})),
+        'pending_collection_cny': pending['amount_cny'],
+        'pending_collection_order_count': pending['order_count'],
+        'month_net_profit_cny': profit['net_profit_cny'],
+    }}
+
+
 def accounting_dashboard(*, as_of):
     """Build trusted dashboard totals after Day 1 has established opening facts."""
     # The HTTP boundary computes today's Moscow date once for a consistent snapshot.
@@ -265,12 +306,7 @@ def accounting_dashboard(*, as_of):
         transaction__status=LedgerTransaction.Status.POSTED,
         transaction__business_date__lte=as_of,
     ).aggregate(balance=Sum('amount'), cost=Sum('cny_amount'))
-    rub_balance = rub_totals['balance'] or Decimal('0')
-    rub_cost = rub_totals['cost'] or Decimal('0')
-    rub_exchange_rate = (
-        (rub_balance / rub_cost).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
-        if rub_balance > 0 and rub_cost > 0 else None
-    )
+    rub_exchange_rate = _rub_rate(rub_totals)
     fund_accounts_book_cost = (
         LedgerPosting.objects.filter(
             account_id__isnull=False,

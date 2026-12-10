@@ -10,7 +10,7 @@ import type {
   PaymentMethod, SearchCigarResult, InventoryViewData,
   CustomerResult, SalesCustomer, SalesCustomerDirectory, QuoteProduct, RecentChangesResponse,
   SalesOrder, SalesOrderListResponse, PaymentOrder, SalesOrderPayload, FundAccount, MonthlyProfitReport, MonthlyBusinessReport, PaymentSubmission,
-  AccountingSummary, AccountingDashboard, Reconciliation,
+  AccountingSummary, AccountingDashboard, DashboardMonthSnapshot, Reconciliation,
   Day1State,
 } from './types';
 import { writeWithIdempotency, acquireIdempotencyKey, isRetryableWriteError, releaseIdempotencyKey } from './api/idempotency';
@@ -155,6 +155,9 @@ export const returnSalesOrder = (id: number, payload: { business_date: string; r
 
 export const fetchAccountingDashboard = (): Promise<AccountingDashboard> =>
   api.get('/accounting/dashboard/').then(r => r.data);
+
+export const fetchDashboardMonthStats = (month: string): Promise<DashboardMonthSnapshot> =>
+  api.get('/accounting/reports/dashboard-stats/', { params: { month } }).then(r => r.data);
 
 export const fetchDay1State = (): Promise<Day1State> =>
   api.get('/accounting/day1/').then(r => r.data);

@@ -1011,6 +1011,13 @@ export interface AccountingDashboardStats {
   month_net_profit_cny: string | null;
 }
 
+export interface DashboardMonthSnapshot {
+  as_of: string;
+  stats: Pick<AccountingDashboardStats, 'operating_assets_cny' | 'inventory_book_cost_cny' |
+    'cny_funds_total' | 'rub_exchange_rate' | 'pending_collection_cny' |
+    'pending_collection_order_count' | 'month_net_profit_cny'> | null;
+}
+
 export interface AccountingDashboard {
   requires_day1: boolean;
   day1_status: 'not_started' | 'draft' | 'completed' | string;

@@ -167,6 +167,35 @@ class MonthlyBusinessReportTest(TestCase):
             operator=self.operator,
         )
 
+    def test_dashboard_carries_posted_stock_transit_and_corrected_shipment_at_month_end(self):
+        from accounting.selectors import dashboard_month_stats
+        from cigars.models import OrderEvent
+
+        category = LedgerPosting.Category
+        def line(category, amount):
+            return PostingInput(category=category, currency='CNY', amount=Decimal(amount), cny_amount=Decimal(amount))
+
+        self.post(LedgerTransaction.TransactionType.INVENTORY_ADJUSTMENT, date(2026, 8, 10),
+                  [line(category.INVENTORY, '150'), line(category.OPENING_CAPITAL, '-150')], 'stock')
+        self.post(LedgerTransaction.TransactionType.PURCHASE_PAYMENT, date(2026, 8, 23),
+                  [line(category.PURCHASE_IN_TRANSIT, '250'), PostingInput(account=self.account,
+                   currency='CNY', amount=Decimal('-250'), cny_amount=Decimal('-250'))], 'transit')
+        self.post(LedgerTransaction.TransactionType.PURCHASE_RECEIPT, date(2026, 9, 3),
+                  [line(category.INVENTORY, '250'), line(category.PURCHASE_IN_TRANSIT, '-250')], 'arrival')
+        order, _, _ = self.shipment(business_date=date(2026, 8, 31), goods=Decimal('100'),
+                                    cost=Decimal('40'), key='corrected')
+        OrderEvent.objects.create(sales_order=order, operator=self.operator, command_name='change_sales_prices',
+                                  metadata={'business_date': '2026-09-05', 'shipment_business_date': '2026-08-31',
+                                            'old_amount_due_cny': '120', 'new_amount_due_cny': '100'})
+        balances = []
+        for month in (8, 9):
+            stats = dashboard_month_stats(month=date(2026, month, 1), today=date(2026, 9, 15),
+                                         opening_date=date(2026, 8, 10))['stats']
+            balances.append(stats['inventory_book_cost_cny'])
+            self.assertEqual(stats['operating_assets_cny'], 1210)
+            self.assertEqual(stats['pending_collection_cny'], 100)
+        self.assertEqual(balances, [110, 360])
+
     def test_sales_income_cost_structure_and_zero_base_comparison(self):
         customer = Customer.objects.create(name='月报客户')
         company_order, _item, _shipment = self.shipment(
@@ -381,6 +410,9 @@ class MonthlyBusinessReportTest(TestCase):
             august = monthly_business_report(month=date(2026, 8, 1))
             september = monthly_business_report(month=date(2026, 9, 1))
 
+        from cigars.sales_reports import pending_collection_at
+        self.assertEqual(pending_collection_at(date(2026, 8, 31))['amount_cny'], 110)
+        self.assertEqual(pending_collection_at(date(2026, 9, 2))['order_count'], 0)
         self.assertEqual(august['profit']['sales_revenue_cny'], Decimal('110.00'))
         self.assertEqual(august['profit']['human_cost_cny'], Decimal('0.00'))
         self.assertEqual(august['rankings']['brands'][0]['human_cost_cny'], Decimal('20.00'))

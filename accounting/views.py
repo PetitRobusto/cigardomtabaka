@@ -37,11 +37,11 @@ from accounting.purchase_actions import (
     reverse_received_purchase_order, update_purchase_order_draft,
 )
 from accounting.models import (
-    AccountReconciliation, Dividend, FundAccount, LedgerPosting,
+    AccountReconciliation, Day1Initialization, Dividend, FundAccount, LedgerPosting,
     LedgerTransaction, Expense, DividendRound, DividendPayout, FundReceipt,
 )
 from accounting.selectors import (
-    accounting_dashboard, accounting_summary, monthly_profit,
+    accounting_dashboard, accounting_summary, dashboard_month_stats, monthly_profit,
 )
 from accounting.monthly_reports import monthly_business_report
 from accounting.serializers import serialize_account, serialize_snapshot, serialize_transaction
@@ -761,24 +761,39 @@ def monthly_profit_report(request):
         return _json_error('month 必须是 YYYY-MM')
 
 
+def _report_month(request):
+    value = request.GET.get('month', '')
+    try:
+        month = date.fromisoformat(f'{value}-01')
+        if month.isoformat()[:7] == value:
+            return month
+    except ValueError:
+        pass
+    raise ValueError('month 必须是 YYYY-MM')
+
+
+@staff_json_required
+@transaction.atomic
+def dashboard_month_stats_view(request):
+    if request.method != 'GET':
+        return _json_error('请求方法不支持', status=405, code='method_not_allowed')
+    try:
+        month = _report_month(request)
+        opening_date = Day1Initialization.objects.filter(
+            singleton_key='company', status=Day1Initialization.Status.COMPLETED,
+        ).values_list('business_date', flat=True).first()
+        result = dashboard_month_stats(month=month, today=moscow_business_date(), opening_date=opening_date)
+        return JsonResponse(_json_value(result))
+    except ValueError as error:
+        return _json_error(str(error))
+
+
 @staff_json_required
 def monthly_business_report_view(request):
     if request.method != 'GET':
         return _json_error('请求方法不支持', status=405, code='method_not_allowed')
-    value = request.GET.get('month')
     try:
-        if (
-            not isinstance(value, str)
-            or len(value) != 7
-            or value[4] != '-'
-            or not value[:4].isdigit()
-            or not value[5:].isdigit()
-        ):
-            raise ValueError('month 必须是 YYYY-MM')
-        try:
-            month = date.fromisoformat(f'{value}-01')
-        except ValueError as error:
-            raise ValueError('month 必须是 YYYY-MM') from error
+        month = _report_month(request)
         return JsonResponse(_json_value(monthly_business_report(month=month)))
     except (TypeError, ValueError) as error:
         return _json_error(str(error) or 'month 必须是 YYYY-MM')

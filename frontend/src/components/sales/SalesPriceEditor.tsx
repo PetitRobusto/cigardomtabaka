@@ -51,6 +51,7 @@ function PriceDialog({ order, onClose, onChanged }: { order: SalesOrder; onClose
     <form className="space-y-4 p-5" onSubmit={event => { event.preventDefault(); void save(); }}>
       <h3 className="font-display text-lg font-semibold">修改商品单价</h3>
       <p className="text-xs text-muted">{order.order_number} · 原订单金额 {formatCny(order.amount_due_cny)}</p>
+      {order.fulfillment_status === 'shipped' && <p className="text-sm">差额按原出库日记入销售收入和应收款。</p>}
       <fieldset disabled={busy} className="space-y-3">
         {order.items.map(item => {
           const box = item.sale_unit === 'box';

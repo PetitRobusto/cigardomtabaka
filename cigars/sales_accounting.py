@@ -53,12 +53,12 @@ def set_receipt_status(order, total):
         order.status = 'completed' if order.payment_status == SalesOrder.PaymentStatus.PAID else 'shipped'
 
 
-def _shipment_settlement(order, before_sequence=None):
+def _shipment_settlement(order, before_sequence=None, price_delta=Decimal('0.00')):
     receipts = SalesReceipt.objects.filter(sales_order=order, reversed_at__isnull=True)
     if before_sequence is not None:
         receipts = receipts.filter(ledger_transaction__effective_sequence__lt=before_sequence)
     prepaid = sum((r.amount_cny for r in receipts), Decimal('0.00'))
-    remaining = order.amount_due_cny - prepaid
+    remaining = order.amount_due_cny - price_delta - prepaid
     if remaining < 0:
         raise OrderServiceError('有效收款超过订单应收')
     # 保留整单旧流水的形状；部分预收才产生两个结算科目。
@@ -155,6 +155,50 @@ def _postings_match(transaction_obj, expected):
     return Counter(actual) == Counter(expected)
 
 
+def _price_adjustments(order_id):
+    return LedgerTransaction.objects.filter(
+        transaction_type=LedgerTransaction.TransactionType.SALES_PRICE_ADJUSTMENT,
+        status=LedgerTransaction.Status.POSTED, source_type='sales_order', source_id=str(order_id),
+    ).order_by('effective_sequence')
+
+
+def shipment_matches_order(order, shipment):
+    original = shipment.ledger_transaction
+    price_delta = sum(LedgerPosting.objects.filter(
+        transaction__in=_price_adjustments(order.pk), category=LedgerPosting.Category.ACCOUNTS_RECEIVABLE,
+    ).values_list('cny_amount', flat=True), Decimal('0.00'))
+    settlement = _shipment_settlement(order, before_sequence=original.effective_sequence, price_delta=price_delta)
+    goods = order.goods_amount_cny - price_delta
+    transport = order.customer_transport_fee_cny
+    cost = shipment.fifo_cost_cny
+    expected = [
+        *[(None, category, "CNY", amount, amount) for category, amount in settlement],
+        (None, LedgerPosting.Category.SALES_REVENUE, "CNY", -goods, -goods),
+        (None, LedgerPosting.Category.CUSTOMER_TRANSPORT_REVENUE, "CNY", -transport, -transport),
+        (None, LedgerPosting.Category.COST_OF_GOODS_SOLD, "CNY", cost, cost),
+        (None, LedgerPosting.Category.INVENTORY, "CNY", -cost, -cost),
+    ]
+    return (original.transaction_type == LedgerTransaction.TransactionType.SALES_SHIPMENT
+            and original.status == LedgerTransaction.Status.POSTED
+            and original.source_type == 'sales_order' and original.source_id == str(order.pk)
+            and original.business_date == shipment.business_date and original.operator_id == shipment.operator_id
+            and order.fifo_cost_cny == order.total_cost == cost and _postings_match(original, expected))
+
+
+def _reverse_shipment_and_prices(shipment, business_date, operator, idempotency_key, reason):
+    reversal = reverse_ledger_transaction(
+        original_transaction=shipment.ledger_transaction, business_date=business_date, operator=operator,
+        idempotency_key=idempotency_key, reason=reason,
+    )
+    for adjustment in _price_adjustments(shipment.sales_order_id):
+        _reverse_ledger_transaction(
+            original_transaction=adjustment, business_date=business_date, operator=operator,
+            idempotency_key=f'sales-price-return:{adjustment.pk}', reason=reason,
+            reversible_transaction_types={LedgerTransaction.TransactionType.SALES_PRICE_ADJUSTMENT},
+        )
+    return reversal
+
+
 @_retry_sqlite_locked
 @transaction.atomic
 def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note="",
@@ -181,33 +225,13 @@ def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note
     existing_shipment = SalesShipment.objects.select_related("ledger_transaction").filter(sales_order=order).first()
     if existing_shipment is not None:
         transaction_obj = existing_shipment.ledger_transaction
-        settlement = _shipment_settlement(order, before_sequence=transaction_obj.effective_sequence)
-        goods = order.goods_amount_cny.quantize(MONEY_PLACES)
-        transport = order.customer_transport_fee_cny.quantize(MONEY_PLACES)
-        amount_due = order.amount_due_cny.quantize(MONEY_PLACES)
-        fifo_cost = existing_shipment.fifo_cost_cny.quantize(MONEY_PLACES)
-        expected_postings = [
-            *[(None, category, "CNY", amount, amount) for category, amount in settlement],
-            (None, LedgerPosting.Category.SALES_REVENUE, "CNY", -goods, -goods),
-            (None, LedgerPosting.Category.CUSTOMER_TRANSPORT_REVENUE, "CNY", -transport, -transport),
-            (None, LedgerPosting.Category.COST_OF_GOODS_SOLD, "CNY", fifo_cost, fifo_cost),
-            (None, LedgerPosting.Category.INVENTORY, "CNY", -fifo_cost, -fifo_cost),
-        ]
         expected_description = note or f"销售单 {order.order_number} 出库"
         if transaction_obj.idempotency_key == idempotency_key:
             if (
-                transaction_obj.transaction_type == LedgerTransaction.TransactionType.SALES_SHIPMENT
-                and transaction_obj.status == LedgerTransaction.Status.POSTED
-                and transaction_obj.business_date == business_date
+                transaction_obj.business_date == business_date
                 and transaction_obj.operator_id == operator_id
                 and transaction_obj.description == expected_description
-                and transaction_obj.source_type == "sales_order"
-                and transaction_obj.source_id == str(order.pk)
-                and existing_shipment.business_date == business_date
-                and existing_shipment.operator_id == operator_id
-                and order.fifo_cost_cny == fifo_cost
-                and order.total_cost == fifo_cost
-                and _postings_match(transaction_obj, expected_postings)
+                and shipment_matches_order(order, existing_shipment)
             ):
                 return order
             raise OrderServiceError("出库幂等键参数不匹配")
@@ -586,11 +610,7 @@ def return_sales_order(*, order_id, business_date, operator, idempotency_key,
         'ledger_transaction', 'sales_shipment__ledger_transaction',
     ).filter(sales_order=order).first()
     if existing is not None:
-        reverse_ledger_transaction(
-            original_transaction=existing.sales_shipment.ledger_transaction,
-            business_date=business_date, operator=operator,
-            idempotency_key=idempotency_key, reason=reason,
-        )
+        _reverse_shipment_and_prices(existing.sales_shipment, business_date, operator, idempotency_key, reason)
         return existing
     if order.fulfillment_status != SalesOrder.FulfillmentStatus.SHIPPED:
         raise OrderServiceError('只有已出库订单才能整单退货')
@@ -611,11 +631,7 @@ def return_sales_order(*, order_id, business_date, operator, idempotency_key,
         raise OrderServiceError(str(error), details=error.details) from error
     if returned_cost != shipment.fifo_cost_cny:
         raise OrderServiceError('退回库存成本与原销售出库不一致')
-    reversal = reverse_ledger_transaction(
-        original_transaction=shipment.ledger_transaction,
-        business_date=business_date, operator=operator,
-        idempotency_key=idempotency_key, reason=reason,
-    )
+    reversal = _reverse_shipment_and_prices(shipment, business_date, operator, idempotency_key, reason)
     with ledger_mutation_scope(
         reason='sales_return_fact', model='cigars.SalesReturn', operator=operator,
     ):

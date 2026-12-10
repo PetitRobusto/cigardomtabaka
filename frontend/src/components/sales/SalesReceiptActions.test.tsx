@@ -51,6 +51,10 @@ it('确认后按盒改价，预览含运费和已收款，并按打开时版本�
   await waitFor(() => expect(changeSalesPrices).toHaveBeenCalledWith(31, '7:90.00', [{ id: 11, unit_price: '51.23' }]));
   await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
   view.rerender(<SalesOrderWorkbench {...props} orders={[{ ...order, fulfillment_status: 'shipped' }]} />);
+  fireEvent.click(view.getByText('修改单价'));
+  expect(view.getByText('差额按原出库日记入销售收入和应收款。')).toBeTruthy();
+  fireEvent.click(within(view.getByRole('dialog')).getByText('取消'));
+  view.rerender(<SalesOrderWorkbench {...props} orders={[{ ...order, fulfillment_status: 'returned' }]} />);
   expect(view.queryByText('修改单价')).toBeNull();
 });
 

@@ -370,6 +370,7 @@ class LedgerTransaction(models.Model):
         OPERATING_LOAN = 'operating_loan', '经营借款与还款'
 
         SALES_SHIPMENT = 'sales_shipment', '销售出库'
+        SALES_PRICE_ADJUSTMENT = 'sales_price_adjustment', '销售成交价更正'
         SALES_RECEIPT = 'sales_receipt', '销售收款'
         SALES_TRANSPORT_COST = 'sales_transport_cost', '销售人肉费'
         SALES_REFUND = 'sales_refund', '销售退款'

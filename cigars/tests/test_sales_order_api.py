@@ -728,6 +728,64 @@ class SalesOrderApiTest(TestCase):
         self.assertEqual(partial["sales_receipts"], received["sales_receipts"])
         self.assertEqual(list(LedgerPosting.objects.order_by("pk").values()), ledger)
 
+    def test_shipped_price_corrections_preserve_shipment_and_reverse_with_return(self):
+        from accounting.selectors import monthly_profit
+        from cigars.sales_accounting import ship_sales_order, return_sales_order
+
+        order_id = self.action_order("shipped-price")
+        order = SalesOrder.objects.get(pk=order_id)
+        path = f"/api/sales/orders/{order_id}/"
+        account = self.action_account()
+        day = date(2026, 11, 28)
+        record_opening_balance(account, "10", "10", LedgerPosting.Category.OPENING_CAPITAL,
+                               date(2026, 8, 10), self.operator, "transport-opening")
+
+        def action(name, body, key):
+            response = self.request("post", path + name + "/", body, key)
+            self.assertEqual(response.status_code, 200, response.content)
+            return response.json()["sales_order"]
+
+        receipt = {"fund_account_id": account.pk, "business_date": day.isoformat()}
+        action("receive", dict(receipt, amount_cny="8"), "pre")
+        action("ship", {"business_date": day.isoformat()}, "shipment")
+        current = action("receive", dict(receipt, amount_cny="15"), "post")
+        current = action("transport-cost", dict(receipt, actual_cost_cny="2"), "transport")
+        original = list(LedgerPosting.objects.order_by('pk').values())
+        movements = list(StockMovement.objects.order_by('pk').values())
+        before = monthly_profit(month=day)
+        item = order.items.get()
+        def prices(state, price):
+            return {"expected_revision": state["price_revision"], "items": [{"id": item.pk, "unit_price": price}]}
+
+        self.assertEqual(self.request("post", path + "prices/", prices(current, "9"), "below").status_code, 409)
+        payload = prices(current, "10")
+        reduced = action("prices", payload, "reduce")
+        self.assertEqual((reduced["amount_due_cny"], reduced["payment_status"]), (23, "paid"))
+        self.assertEqual(action("prices", payload, "reduce"), reduced)
+        self.assertEqual(self.request("post", path + "prices/", prices(reduced, "12"), "reduce").status_code, 409)
+        updated = action("prices", prices(reduced, "12"), "increase")
+        self.assertEqual((updated["amount_due_cny"], updated["remaining_amount_cny"], updated["payment_status"]),
+                         (27, 4, "partial"))
+        self.assertEqual(updated["sales_receipts"], current["sales_receipts"])
+        self.assertEqual(updated["total_profit"], current["total_profit"] - 16)
+        self.assertEqual(updated["contribution_profit"], current["contribution_profit"] - 16)
+        item.refresh_from_db()
+        self.assertEqual(item.profit, item.revenue - item.cost)
+        self.assertEqual(list(StockMovement.objects.order_by('pk').values()), movements)
+        self.assertEqual(list(LedgerPosting.objects.order_by('pk').values())[:len(original)], original)
+        self.assertEqual(monthly_profit(month=day)["net_profit_cny"], before["net_profit_cny"] - 16)
+        self.assertEqual(ship_sales_order(order_id=order.pk, business_date=day, operator=self.operator,
+                                          idempotency_key="shipment").pk, order.pk)
+        return_args = dict(order_id=order.pk, business_date=date(2026, 12, 1), operator=self.operator,
+                           idempotency_key="return-shipped", reason="整单退货")
+        returned = return_sales_order(**return_args)
+        self.assertEqual(returned.amount_cny, Decimal("27"))
+        self.assertEqual(return_sales_order(**return_args).pk, returned.pk)
+        action("refund", {"business_date": "2026-12-01"}, "refund-shipped")
+        for category in (LedgerPosting.Category.SALES_REVENUE, LedgerPosting.Category.ACCOUNTS_RECEIVABLE,
+                         LedgerPosting.Category.CUSTOMER_PREPAYMENTS):
+            self.assertEqual(sum(LedgerPosting.objects.filter(category=category).values_list("amount", flat=True)), 0)
+
     def test_reprice_validates_items_permissions_and_pending_payment_evidence(self):
         from privnote.models import PaymentSubmission, Privnote
         order_id = self.action_order()

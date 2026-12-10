@@ -1,5 +1,6 @@
-"""已确认销售单在出库前调整成交价。"""
+"""更正销售成交价，已出库订单按原出库日补记差额。"""
 from decimal import Decimal
+from hashlib import sha256
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -7,12 +8,13 @@ from django.forms import DecimalField
 
 from accounting.business_time import moscow_business_date
 from accounting.guards import require_day1_completed
-from accounting.services import _acquire_sqlite_writer_gate
+from accounting.models import LedgerPosting, LedgerTransaction
+from accounting.services import _acquire_sqlite_writer_gate, _post_transaction_once
 from privnote.models import PaymentSubmission
 
 from .models import SalesOrder, SalesOrderItem, StockAllocation
 from .receipt_totals import received_amount
-from .sales_accounting import set_receipt_status
+from .sales_accounting import _cny_posting, set_receipt_status, shipment_matches_order
 from .services import (
     OrderServiceError, _record_order_event, _require_operator, _sales_event_metadata,
     sales_price_revision,
@@ -50,11 +52,25 @@ def change_sales_prices(*, order_id, items, expected_revision, operator, context
     _acquire_sqlite_writer_gate()
     require_day1_completed()
     order = SalesOrder.objects.select_for_update().get(pk=order_id, deleted_at__isnull=True)
-    if (order.fulfillment_status != SalesOrder.FulfillmentStatus.CONFIRMED
-            or hasattr(order, "sales_shipment")
-            or StockAllocation.objects.filter(sales_order_item__sales_order=order,
-                status__in=[StockAllocation.Status.FULFILLED, StockAllocation.Status.RETURNED]).exists()):
-        raise PriceConflictError("只有已确认且尚未出库的订单可以改价")
+    if not isinstance(context.idempotency_key, str) or not context.idempotency_key.strip():
+        raise OrderServiceError("改价须提供幂等键")
+    requested = {str(pk): str(price) for pk, price in prices.items()}
+    replay = order.events.filter(command_name='change_sales_prices', metadata__idempotency_key=context.idempotency_key).first()
+    if replay:
+        if (replay.operator_id == operator.pk and replay.metadata.get('expected_revision') == expected_revision
+                and replay.metadata.get('requested_prices') == requested):
+            return order
+        raise PriceConflictError("改价幂等键已用于不同请求")
+    shipment = getattr(order, 'sales_shipment', None)
+    allocations = StockAllocation.objects.filter(sales_order_item__sales_order=order)
+    if order.fulfillment_status == SalesOrder.FulfillmentStatus.SHIPPED:
+        if (not shipment or shipment.ledger_transaction.reversed_by_id or hasattr(order, 'sales_return')
+                or allocations.filter(status=StockAllocation.Status.RETURNED).exists()
+                or not shipment_matches_order(order, shipment)):
+            raise PriceConflictError("订单与原出库凭证不符，请核对后再改价")
+    elif (order.fulfillment_status != SalesOrder.FulfillmentStatus.CONFIRMED or shipment
+          or allocations.filter(status__in=[StockAllocation.Status.FULFILLED, StockAllocation.Status.RETURNED]).exists()):
+        raise PriceConflictError("只有已确认或已出库的订单可以改价")
     if expected_revision != sales_price_revision(order):
         raise PriceConflictError("订单已更新，请刷新后重新核对价格及已收金额")
 
@@ -93,13 +109,36 @@ def change_sales_prices(*, order_id, items, expected_revision, operator, context
         raise PriceConflictError("订单收款状态与有效收款不符，请核对历史收款")
 
     previous_due = order.amount_due_cny
-    SalesOrderItem.objects.bulk_update(changed_rows, ["unit_price", "revenue"])
+    delta = due - previous_due
+    adjustment = None
+    item_fields = ["unit_price", "revenue"]
+    order_fields = ["goods_amount_cny", "total_revenue", "amount_due_cny", "payment_status", "status"]
+    if shipment:
+        if delta:
+            key_digest = sha256(context.idempotency_key.encode()).hexdigest()
+            adjustment = _post_transaction_once(
+                transaction_type=LedgerTransaction.TransactionType.SALES_PRICE_ADJUSTMENT,
+                business_date=shipment.business_date, operator=operator, idempotency_key=f'sales-price:{key_digest}',
+                source_type='sales_order', source_id=str(order.pk), description=f'销售单 {order.order_number} 成交价更正',
+                postings=[_cny_posting(LedgerPosting.Category.ACCOUNTS_RECEIVABLE, delta),
+                          _cny_posting(LedgerPosting.Category.SALES_REVENUE, -delta)], _writer_gate=False,
+            )
+        for row in changed_rows:
+            row.profit = row.revenue - row.cost
+        item_fields.append("profit")
+        order.total_profit = due - order.fifo_cost_cny
+        order.contribution_profit_cny = order.total_profit - order.actual_transport_cost_cny
+        order_fields.extend(["total_profit", "contribution_profit_cny"])
+    SalesOrderItem.objects.bulk_update(changed_rows, item_fields)
     order.goods_amount_cny = order.total_revenue = goods
     order.amount_due_cny = due
     set_receipt_status(order, paid)
-    order.save(update_fields=["goods_amount_cny", "total_revenue", "amount_due_cny", "payment_status", "status"])
+    order.save(update_fields=order_fields)
     _record_order_event(order, operator=operator, context=context, metadata={
         **_sales_event_metadata(order, moscow_business_date()),
+        "expected_revision": expected_revision, "requested_prices": requested,
+        "price_difference_cny": str(delta), "ledger_transaction_id": adjustment.pk if adjustment else None,
+        "shipment_business_date": shipment.business_date.isoformat() if shipment else None,
         "idempotency_key": context.idempotency_key, "items": changes,
         "old_amount_due_cny": str(previous_due), "new_amount_due_cny": str(due),
         "received_amount_cny": str(paid),

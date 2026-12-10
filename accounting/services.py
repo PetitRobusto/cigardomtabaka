@@ -435,6 +435,8 @@ def _post_transaction_once(*, transaction_type, business_date, postings, operato
 
 def post_transaction(*, transaction_type, business_date, postings, operator,
                      idempotency_key, description='', source_type='', source_id=''):
+    if transaction_type == LedgerTransaction.TransactionType.SALES_PRICE_ADJUSTMENT:
+        raise LedgerError('销售成交价更正须通过销售单改价入账')
     if transaction_type == LedgerTransaction.TransactionType.OPERATING_LOAN:
         raise LedgerError('经营借款只能通过借款台账登记')
     if transaction_type == LedgerTransaction.TransactionType.DAY1_OPENING:

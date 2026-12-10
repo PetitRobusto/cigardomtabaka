@@ -299,7 +299,7 @@ def serialize_sales_order(order):
         'actual_transport_cost_cny': _decimal_to_json(order.actual_transport_cost_cny),
         'locked': order.locked,
         'draft_revision': sales_order_revision(order) if order.fulfillment_status == 'draft' else None,
-        'price_revision': sales_price_revision(order) if order.fulfillment_status == 'confirmed' else None,
+        'price_revision': sales_price_revision(order) if order.fulfillment_status in ('confirmed', 'shipped') else None,
         'created_at': order.created_at.isoformat() if order.created_at else None,
         'confirmed_at': order.confirmed_at.isoformat() if order.confirmed_at else None,
         'cancelled_at': order.cancelled_at.isoformat() if order.cancelled_at else None,
@@ -599,7 +599,8 @@ def sales_order_revision(order):
 
 def sales_price_revision(order):
     # 常规收款不一定追加订单事件，改价预览同时依赖有效实收。
-    return f'{sales_order_revision(order)}:{received_amount(order):.2f}'
+    phase = 'shipped:' if order.fulfillment_status == SalesOrder.FulfillmentStatus.SHIPPED else ''
+    return f'{phase}{sales_order_revision(order)}:{received_amount(order):.2f}'
 
 
 @transaction.atomic

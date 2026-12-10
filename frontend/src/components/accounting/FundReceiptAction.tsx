@@ -51,8 +51,9 @@ export default function FundReceiptAction({ accounts, disabled = false, onChange
       {ready && <>
         {data!.receipts.length === 0 && <p className="text-sm text-muted">暂无合伙人投入记录</p>}
         {data!.receipts.map(receipt => <article key={receipt.id} className="rounded border border-border bg-cream p-3 text-sm">
-          <div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{receipt.contributor_name}</strong><span className="font-mono text-success">+{formatCny(receipt.amount_cny)}</span></div>
+          <div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{receipt.contributor_name}</strong><span className={receipt.reversed_by_id ? 'font-mono text-muted line-through' : 'font-mono text-success'}>+{formatCny(receipt.amount_cny)}</span></div>
           <p className="mt-1 break-all text-xs text-muted">{receipt.business_date} · {receipt.fund_account_name} · 流水 #{receipt.ledger_transaction_id}</p>
+          {receipt.reversed_by_id && <p className="mt-1 text-xs text-muted">已撤销 · 冲正流水 #{receipt.reversed_by_id}</p>}
           {receipt.note && <p className="mt-2 whitespace-pre-wrap break-words">{receipt.note}</p>}
         </article>)}
         <div className="flex items-center justify-between gap-2"><button className={buttonClass} disabled={page === 1} onClick={() => setPage(value => value - 1)}>上一页</button><span className="text-xs text-muted">第 {page} 页</span><button className={buttonClass} disabled={!data!.next_page} onClick={() => setPage(data!.next_page!)}>下一页</button></div>
@@ -147,7 +148,7 @@ function ReceiptDialog({ accounts, contributors, loading, loadError, retry, onCl
           <label className="block text-sm">实际到账日期<DateField className={`${inputClass} min-w-0 max-w-full`} required min="2026-08-10" max={moscowBusinessDate()} value={form.date} onChange={event => setForm({ ...form, date: event.target.value })} /></label>
           <label className="block text-sm">备注（选填）<textarea className={inputClass} rows={2} maxLength={2000} value={form.note} onChange={event => setForm({ ...form, note: event.target.value })} /></label>
         </form>}
-        {confirmation && <p className="text-xs text-muted">请确认资金已实际到账。确认后保留正式流水，当前不提供撤回操作。</p>}
+        {confirmation && <p className="text-xs text-muted">请确认资金已实际到账。确认后将保留正式流水。</p>}
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       </div>
       <footer className="flex shrink-0 gap-3 border-t border-border px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">

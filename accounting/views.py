@@ -202,7 +202,7 @@ def fund_receipts(request):
             if not raw_page.isdecimal() or len(raw_page) > 6 or int(raw_page) < 1:
                 raise ApiInputError('页码无效')
             page, limit = int(raw_page), 20
-            rows = list(FundReceipt.objects.select_related('fund_account')[(page - 1) * limit:page * limit + 1])
+            rows = list(FundReceipt.objects.select_related('fund_account', 'ledger_transaction')[(page - 1) * limit:page * limit + 1])
             return JsonResponse({
                 'receipts': [serialize_fund_receipt(row) for row in rows[:limit]],
                 'page': page, 'next_page': page + 1 if len(rows) > limit else None,

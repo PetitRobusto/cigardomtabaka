@@ -1496,6 +1496,7 @@ export interface FundReceiptPayload {
 }
 
 export interface FundReceipt extends FundReceiptPayload {
+  reversed_by_id: number | null;
   id: number;
   contributor_name: string;
   fund_account_name: string;

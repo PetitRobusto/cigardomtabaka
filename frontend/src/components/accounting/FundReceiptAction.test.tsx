@@ -105,9 +105,10 @@ describe('合伙人投入', () => {
     const dialog = screen.getByRole('dialog', { name: '入账记录' });
     expect(document.body.style.overflow).toBe('hidden');
     await screen.findByText('第 1 页');
-    vi.mocked(fetchFundReceipts).mockResolvedValueOnce({ ...response, page: 2, receipts: [{ id: 1, contributor_id: 7, contributor_name: '投入人甲', fund_account_id: 1, fund_account_name: '公司人民币', amount_cny: '30000.00', business_date: '2026-08-12', note: '买货', operator_id: 1, agent_source: '', ledger_transaction_id: 22 }] });
+    vi.mocked(fetchFundReceipts).mockResolvedValueOnce({ ...response, page: 2, receipts: [{ id: 1, contributor_id: 7, contributor_name: '投入人甲', fund_account_id: 1, fund_account_name: '公司人民币', amount_cny: '30000.00', business_date: '2026-08-12', note: '买货', operator_id: 1, agent_source: '', ledger_transaction_id: 22, reversed_by_id: 23 }] });
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     await within(dialog).findByText(/流水 #22/);
+    expect(within(dialog).getByText('已撤销 · 冲正流水 #23')).toBeTruthy();
     expect(fetchFundReceipts).toHaveBeenLastCalledWith(2);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();

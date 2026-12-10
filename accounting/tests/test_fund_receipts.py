@@ -2,19 +2,22 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from decimal import Decimal
+from io import StringIO
 from threading import Barrier
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.db import close_old_connections, models
 from django.test import TestCase, TransactionTestCase
 
 from accounting.business_time import moscow_business_date
-from accounting.fund_receipts import record_fund_receipt
+from accounting.fund_receipts import record_fund_receipt, reverse_fund_receipt
 from accounting.guards import Day1IncompleteError
 from accounting.models import Day1Initialization, FundAccount, FundReceipt, LedgerMutationError, LedgerPosting, LedgerTransaction
 from accounting.purchase_actions import pay_purchase_order, receive_paid_purchase_order
+from accounting.operating_loans import loan_register, record_loan
 from accounting.selectors import account_snapshot, monthly_profit, retained_earnings
-from accounting.services import LedgerError, exchange_to_rub, reverse_ledger_transaction
+from accounting.services import LedgerError, confirm_reconciliation, create_reconciliation, exchange_to_rub, reverse_ledger_transaction
 from cigars.models import Cigar, PurchaseOrder, PurchaseOrderItem, Supplier, User
 
 
@@ -149,6 +152,91 @@ class FundReceiptTests(ReceiptFixture, TestCase):
         self.assertEqual(len(second['receipts']), 1); self.assertIsNone(second['next_page'])
         self.assertEqual(second['receipts'][0]['amount_cny'], '30000.00')
         self.assertIn({'id': self.contributor.pk, 'name': '投入人'}, first['contributors'])
+
+
+class FundReceiptReversalTests(ReceiptFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.original, _ = self.receipt()
+        self.day = self.original.business_date
+
+    def reverse(self, **changes):
+        return reverse_fund_receipt(**{
+            'ledger_id': self.original.ledger_transaction_id, 'business_date': self.day,
+            'operator': self.operator, 'reason': '误记投入', **changes,
+        })
+
+    def reconcile(self, amount):
+        row = create_reconciliation(account=self.cny, business_date=self.day, actual_amount=amount,
+                                    operator=self.operator, idempotency_key='recon')
+        confirm_reconciliation(reconciliation_id=row.pk, operator=self.operator, idempotency_key='confirm')
+
+    def test_command_preview_apply_replay_and_history(self):
+        args = ('reverse_fund_receipt', '--ledger', str(self.original.ledger_transaction_id),
+                '--date', self.day.isoformat(), '--operator', str(self.operator.pk), '--reason', '误记投入')
+        preview = StringIO()
+        call_command(*args, stdout=preview)
+        self.assertIn('试算回滚', preview.getvalue())
+        self.assertEqual(LedgerTransaction.objects.count(), 1)
+        self.assertEqual(account_snapshot(self.cny).original_balance, Decimal('30000'))
+        call_command(*args, '--apply', stdout=StringIO())
+        self.reconcile('0')
+        reversal = self.reverse()
+        self.original.ledger_transaction.refresh_from_db()
+        self.assertEqual(self.original.ledger_transaction.reversed_by_id, reversal.pk)
+        self.assertEqual(LedgerTransaction.objects.count(), 2)
+        self.assertEqual(account_snapshot(self.cny).original_balance, 0)
+        self.assertEqual(retained_earnings(as_of=self.day), 0)
+        self.assertEqual(reversal.postings.get(category='contributed_capital').cny_amount, Decimal('30000'))
+        self.assertEqual(loan_register()['receipts'], [])
+        self.assertEqual(loan_register()['loans'], [])
+        self.client.force_login(self.operator)
+        [receipt] = self.client.get('/api/accounting/fund-receipts/').json()['receipts']
+        self.assertEqual(receipt['reversed_by_id'], reversal.pk)
+        self.assertEqual(receipt['amount_cny'], '30000.00')
+        with self.assertRaises(LedgerError) as caught:
+            self.reverse(reason='其他原因')
+        self.assertEqual(caught.exception.code, 'idempotency_conflict')
+
+    def test_confirmed_reconciliation_blocks_new_reversal(self):
+        self.reconcile('30000')
+        with self.assertRaises(LedgerError) as caught:
+            self.reverse()
+        self.assertEqual(caught.exception.code, 'receipt_reconciled_period')
+        self.assertEqual(LedgerTransaction.objects.count(), 1)
+
+    def test_linked_receipt_is_protected(self):
+        record_loan({'action': 'opening', 'rows': [{
+            'registration_date': self.day.isoformat(), 'handler_id': self.contributor.pk,
+            'creditor': '测试债权人', 'amount': '30000', 'receipt_ids': [self.original.pk],
+        }]}, self.operator, 'loan')
+        with self.assertRaises(LedgerError) as caught:
+            self.reverse()
+        self.assertEqual(caught.exception.code, 'receipt_linked_to_loan')
+        self.assertEqual(loan_register()['loans'][0]['outstanding'], Decimal('30000'))
+        self.assertEqual(LedgerTransaction.objects.count(), 2)
+
+    def test_invalid_request_and_damaged_original_do_not_post(self):
+        for changes in [{'operator': self.contributor}, {'ledger_id': 999999}, {'reason': ' '},
+                        {'business_date': moscow_business_date() + timedelta(days=1)},
+                        {'business_date': self.day - timedelta(days=1)}]:
+            with self.subTest(changes=changes), self.assertRaises(LedgerError):
+                self.reverse(**changes)
+        models.QuerySet.update(self.original.ledger_transaction.postings.filter(account=self.cny), amount=1)
+        with self.assertRaises(LedgerError) as caught:
+            self.reverse()
+        self.assertEqual(caught.exception.code, 'idempotency_conflict')
+        self.assertEqual(LedgerTransaction.objects.count(), 1)
+
+    def test_backdated_reversal_cannot_overdraw_intermediate_balance(self):
+        exchange_to_rub(self.cny, self.rub, Decimal('10000'), Decimal('115000'), self.day + timedelta(days=1),
+                        self.operator, 'spend')
+        self.receipt(idempotency_key='later', business_date=self.day + timedelta(days=2))
+        with self.assertRaises(LedgerError) as caught:
+            self.reverse()
+        self.assertEqual(caught.exception.code, 'insufficient_balance')
+        self.assertEqual(account_snapshot(self.cny).original_balance, Decimal('50000'))
+        self.assertEqual(LedgerTransaction.objects.count(), 3)
 
 
 class FundReceiptConcurrencyTests(ReceiptFixture, TransactionTestCase):

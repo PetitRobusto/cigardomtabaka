@@ -461,6 +461,9 @@ class DividendActionTest(TestCase):
         )
         august_after = monthly_profit(month=date(2026, 8, 1))
         september_after = monthly_profit(month=date(2026, 9, 1))
+        from accounting.monthly_reports import monthly_business_report
+        september = monthly_business_report(month=date(2026, 9, 1))
+        self.assertEqual(september['dividends'], dict(allocated_cny=20, settled_cny=20, income_offset_cny=0, outstanding_cny=0))
         self.assertEqual(august_after['net_profit_cny'], august_before['net_profit_cny'])
         self.assertEqual(august_after['net_profit_cny'], Decimal('100.00'))
         self.assertEqual(september_after['net_profit_cny'], Decimal('0.00'))

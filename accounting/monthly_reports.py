@@ -6,8 +6,11 @@ from decimal import Decimal
 from django.db.models import Min, Q, Sum
 
 from accounting.business_time import moscow_business_date
+from accounting.income_categories import classification
 from accounting.models import Expense, ExpenseRefund, LedgerPosting, LedgerTransaction
-from accounting.selectors import _operating_profit_facts, _sum_category
+from accounting.selectors import (
+    OPERATING_EXPENSE_CATEGORIES, OTHER_INCOME_CATEGORIES, _operating_profit_facts, _sum_category,
+)
 from cigars.constants import BRAND_CN_MAP
 from cigars.models import (
     PurchaseBatch,
@@ -150,6 +153,79 @@ def _profit_facts(*, start, end):
         'net_operating_profit_cny': net_profit,
         'other_income_cny': facts['other_income_cny'],
         'other_income_breakdown': facts['other_income_breakdown'],
+    }
+
+
+def _report_posting_groups(*, start, end):
+    """Group the same signed postings as the profit calculation; preserve zero-net activity."""
+    income_categories = set(OTHER_INCOME_CATEGORIES.values())
+    categories = income_categories.union(OPERATING_EXPENSE_CATEGORIES.values())
+    rows = LedgerPosting.objects.filter(
+        category__in=categories,
+        transaction__status=LedgerTransaction.Status.POSTED,
+        transaction__business_date__range=(start, end),
+    ).select_related(
+        'transaction__expense', 'transaction__expenserefund__expense',
+        'transaction__reverses__expense', 'transaction__otherincome',
+        'transaction__otherincomereversal__income', 'transaction__dividendpayout',
+    ).order_by('transaction__business_date', 'transaction__effective_sequence', 'id')
+    groups = {'expenses': {}, 'other_income': {}}
+    for row in rows:
+        tx = row.transaction
+        label = row.get_category_display()
+        note = tx.description
+        if row.category in income_categories:
+            bucket = groups['other_income']
+            amount = -row.cny_amount
+            reversal = getattr(tx, 'otherincomereversal', None)
+            income = reversal.income if reversal else getattr(tx, 'otherincome', None)
+            if income:
+                label = classification(income)['subcategory_label']
+                note = reversal.note if reversal else income.note
+            elif tx.source_type == 'dividend_income_offset':
+                label = '代收收入抵扣分红'
+                payout = getattr(tx, 'dividendpayout', None)
+                if payout:
+                    note = payout.note or note
+        else:
+            bucket = groups['expenses']
+            amount = row.cny_amount
+            refund = getattr(tx, 'expenserefund', None)
+            original = getattr(tx, 'reverses', None) or tx
+            expense = refund.expense if refund else getattr(original, 'expense', None)
+            if expense:
+                label = expense.get_subcategory_display() or expense.get_category_display()
+                if refund:
+                    note = refund.note
+                elif original == tx:
+                    note = expense.note
+        group = bucket.setdefault(label, {'label': label, 'total_cny': Decimal('0.00'), 'entries': []})
+        group['total_cny'] += amount
+        group['entries'].append({
+            'posting_id': row.pk, 'transaction_id': tx.pk, 'business_date': tx.business_date,
+            'note': note, 'amount_cny': amount,
+        })
+    return {
+        key: sorted(bucket.values(), key=lambda group: (-group['total_cny'], group['label']))
+        for key, bucket in groups.items()
+    }
+
+
+def _dividend_facts(*, start, end):
+    category = LedgerPosting.Category
+    allocated = _sum_category(category.DIVIDEND_DISTRIBUTION, start=start, end=end)
+    payable_change = _sum_category(category.DIVIDEND_PAYABLE, start=start, end=end)
+    offsets = LedgerPosting.objects.filter(
+        category=category.DIVIDEND_PAYABLE, transaction__source_type='dividend_income_offset',
+        transaction__status=LedgerTransaction.Status.POSTED, transaction__business_date__range=(start, end),
+    ).aggregate(total=Sum('cny_amount'))['total']
+    # Old A/B distributions paid immediately. New rounds create a payable,
+    # which both cash payouts and partner income offsets subsequently settle.
+    return {
+        'allocated_cny': allocated,
+        'settled_cny': allocated + payable_change,
+        'income_offset_cny': _money(offsets),
+        'outstanding_cny': -_sum_category(category.DIVIDEND_PAYABLE, end=end),
     }
 
 
@@ -569,6 +645,8 @@ def _period_facts(*, start, end, is_current, include_details):
     shipments = rankings.pop('_shipments')
     returns = rankings.pop('_returns')
     result.update({
+        'posting_groups': _report_posting_groups(start=start, end=end),
+        'dividends': _dividend_facts(start=start, end=end),
         'sales': _sales_facts(shipments, returns, profit['sales_revenue_cny']),
         'cash': _cash_facts(start=start, end=end),
         'inventory': _inventory_facts(
@@ -644,6 +722,13 @@ def _conclusions(report):
             'status': 'available',
             'metric_keys': ['profit.sales_revenue_cny', 'profit.sales_profit_cny', 'profit.sales_profit_rate'],
             'text': sales_text,
+        })
+    elif profit['sales_revenue_cny'] < 0:
+        conclusions.append({
+            'code': 'negative_sales', 'status': 'attention',
+            'metric_keys': ['profit.sales_revenue_cny', 'profit.sales_profit_cny'],
+            'text': f"本月净销售收入 {_conclusion_cny(profit['sales_revenue_cny'])}，"
+                    f"销售利润 {_conclusion_cny(profit['sales_profit_cny'])}。",
         })
     else:
         conclusions.append({

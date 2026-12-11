@@ -1,8 +1,6 @@
 import { Link } from 'react-router-dom';
-import type { MonthlyBusinessComparisonMetric, MonthlyBusinessReport } from '../../types';
+import type { MonthlyBusinessComparisonMetric, MonthlyBusinessReport, MonthlyReportPostingGroup } from '../../types';
 import { formatCny, formatSignedCny } from '../sales/salesState';
-import { DonutBreakdown } from './MonthlyReportCharts';
-import { REPORT_CHART_COLORS } from './monthlyReportColors';
 import { formatCostCny } from './monthlyReportFormat';
 
 interface Props {
@@ -12,14 +10,13 @@ interface Props {
   onRetry?: () => void;
 }
 
-const expenseLabels: Record<keyof MonthlyBusinessReport['profit']['operating_expense_breakdown'], string> = {
-  salary_cny: '工资',
-  rent_cny: '房租',
-  transport_cny: '运输（含打车）',
-  professional_services_cny: '专业服务',
-  financial_cny: '财务费用',
-  other_cny: '其他',
-};
+function signed(value?: string | number) {
+  return formatSignedCny(Number(value) || 0);
+}
+
+function impact(value: number) {
+  return value > 0 ? `+${signed(value)}` : signed(value);
+}
 
 function comparisonText(metric: MonthlyBusinessComparisonMetric): string {
   if (metric.status === 'new') return '较上月新增';
@@ -47,32 +44,14 @@ export default function MonthlyBusinessReportPanel({ report, error, month, onRet
   }
   if (!report) return <MonthlyReportSkeleton />;
 
-  const expenseItems = Object.entries(report.profit.operating_expense_breakdown).map(([key, value], index) => ({
-    name: expenseLabels[key as keyof typeof expenseLabels],
-    value: Number(value),
-    color: REPORT_CHART_COLORS[index + 2],
-  }));
-  const costItems = [
-    { name: '商品成本', value: Number(report.profit.product_cost_cny) },
-    { name: '人肉成本', value: Number(report.profit.human_cost_cny) },
-    ...expenseItems,
+  const { profit, dividends, posting_groups: groups } = report;
+  const costs = [
+    { label: '商品成本', value: Number(profit.product_cost_cny), color: 'bg-gold' },
+    { label: '人肉履约成本', value: Number(profit.human_cost_cny), color: 'bg-[#90685D]' },
+    { label: '经营费用', value: Number(profit.operating_expenses_cny), color: 'bg-[#506A60]' },
   ];
-  const hasCostReversals = [...costItems, ...expenseItems].some(item => item.value < 0);
-  const hasOtherIncome = Number(report.profit.other_income_cny || 0) !== 0
-    || Object.values(report.profit.other_income_breakdown || {}).some(value => Number(value) !== 0);
-  const hasAdjustments = hasOtherIncome || Number(report.profit.inventory_adjustment_cny) !== 0
-    || Number(report.profit.reconciliation_adjustment_cny) !== 0;
-  const totalCost = Number(report.profit.product_cost_cny)
-    + Number(report.profit.human_cost_cny)
-    + Number(report.profit.operating_expenses_cny);
-  const operatingProfit = Number(report.profit.core_operating_profit_cny);
-  const operatingProfitLabel = hasOtherIncome ? '主营经营利润' : hasAdjustments ? '调整前经营利润' : '经营净利润';
-  const salesRevenue = Number(report.profit.sales_revenue_cny);
-  const canShowProfitShare = salesRevenue > 0 && totalCost >= 0 && operatingProfit >= 0
-    && Math.abs(totalCost + operatingProfit - salesRevenue) < 0.005;
-  const shareUnavailableReason = salesRevenue <= 0 ? '净销售收入非正'
-    : totalCost < 0 ? '总成本为负'
-      : operatingProfit < 0 ? '经营亏损' : '金额未对齐';
+  const totalCost = costs.reduce((sum, row) => sum + row.value, 0);
+  const showCostShares = totalCost > 0 && costs.every(row => row.value >= 0);
   const rankedGroups = [
     { key: 'brands', label: '品牌', rows: report.rankings.brands },
     { key: 'products', label: '商品', rows: report.rankings.products },
@@ -86,74 +65,74 @@ export default function MonthlyBusinessReportPanel({ report, error, month, onRet
 
   return (
     <section data-guide="accounting-profit" className="space-y-7">
-      <div className="grid gap-3 lg:grid-cols-3">
-        <HeadlineMetric
-          label="净销售收入"
-          value={formatCny(report.profit.sales_revenue_cny)}
+      <div className="grid grid-cols-2 overflow-hidden rounded-md border border-border bg-white shadow-sm md:grid-cols-[1.2fr_1fr_1fr]">
+        <HeadlineMetric label="经营净利润" value={signed(profit.net_operating_profit_cny)}
+          comparison={report.comparison.metrics.net_operating_profit_cny} emphasized />
+        <HeadlineMetric label="净销售收入" value={signed(profit.sales_revenue_cny)}
           comparison={report.comparison.metrics.sales_revenue_cny}
-          note={`履约 ${report.sales.fulfillment_order_count} 单 · 退货 ${report.sales.return_order_count} 单`}
-        />
-        <HeadlineMetric
-          label="销售利润"
-          value={formatSignedCny(report.profit.sales_profit_cny)}
+          note={`履约 ${report.sales.fulfillment_order_count} 单 · 退货 ${report.sales.return_order_count} 单`} />
+        <HeadlineMetric label="销售利润" value={signed(profit.sales_profit_cny)}
           comparison={report.comparison.metrics.sales_profit_cny}
-          note={`销售利润率 ${report.profit.sales_profit_rate == null ? '—' : `${(Number(report.profit.sales_profit_rate) * 100).toFixed(1)}%`}`}
-        />
-        <HeadlineMetric
-          label="最终管理利润"
-          value={formatSignedCny(report.profit.net_operating_profit_cny)}
-          comparison={report.comparison.metrics.net_operating_profit_cny}
-          note="销售利润减经营费用，加其他收入、库存及对账调整"
-          emphasized
-        >
-          {hasAdjustments && (
-            <div className="mt-3 space-y-1 border-t border-dashed border-border pt-2 text-[11px] text-muted">
-              <MetricLine label={hasOtherIncome ? '主营经营利润' : '调整前经营利润'} value={formatSignedCny(report.profit.core_operating_profit_cny)} />
-              {report.profit.other_income_breakdown ? <>
-                <MetricLine label="存款利息" value={formatSignedCny(report.profit.other_income_breakdown.interest_cny)} />
-                <MetricLine label="旧物出售" value={formatSignedCny(report.profit.other_income_breakdown.used_item_cny)} />
-                <MetricLine label="其他收益" value={formatSignedCny(report.profit.other_income_breakdown.other_cny)} />
-              </> : hasOtherIncome && <MetricLine label="其他收入" value={formatSignedCny(report.profit.other_income_cny)} /> }
-              <MetricLine label="库存调整" value={formatSignedCny(report.profit.inventory_adjustment_cny)} />
-              <MetricLine label="对账调整" value={formatSignedCny(report.profit.reconciliation_adjustment_cny)} />
-            </div>
-          )}
-        </HeadlineMetric>
+          note={`销售利润率 ${profit.sales_profit_rate == null ? '—' : (Number(profit.sales_profit_rate) * 100).toFixed(1) + '%'}`} />
       </div>
 
-      <ReportSection title="成本与利润占比" meta="按净销售收入计算；其他收入、库存和对账调整不纳入占比">
+      <ReportSection title="利润核算" meta="各项金额按对利润的影响显示">
         <ReportCard>
-          <div className="mx-auto max-w-2xl">
-            {canShowProfitShare ? (
-              <DonutBreakdown
-                items={[
-                  { name: '总成本', value: totalCost, color: REPORT_CHART_COLORS[0] },
-                  { name: operatingProfitLabel, value: operatingProfit, color: REPORT_CHART_COLORS[3] },
-                ]}
-                totalLabel="净销售收入"
-              />
-            ) : (
-              <p className="text-sm leading-6 text-muted">本月{shareUnavailableReason}，无法绘制成本与利润占比。总成本 {formatSignedCny(totalCost)} · {operatingProfitLabel} {formatSignedCny(operatingProfit)}</p>
-            )}
-            {hasAdjustments && <p className="mt-3 text-[11px] leading-5 text-muted">含其他收入、库存和对账调整后的经营净利润为 {formatSignedCny(report.profit.net_operating_profit_cny)}，不计入此图。</p>}
-          </div>
+          <dl className="divide-y divide-border">
+            <MetricLine label="销售利润" value={signed(profit.sales_profit_cny)} />
+            <MetricLine label="经营费用" value={impact(-Number(profit.operating_expenses_cny))} />
+            <MetricLine label="其他收入" value={impact(Number(profit.other_income_cny ?? 0))} />
+            <MetricLine label="库存调整" value={impact(Number(profit.inventory_adjustment_cny))} />
+            <MetricLine label="对账调整" value={impact(Number(profit.reconciliation_adjustment_cny))} />
+            <MetricLine label="经营净利润" value={signed(profit.net_operating_profit_cny)} total />
+          </dl>
         </ReportCard>
       </ReportSection>
 
-      <ReportSection title="成本结构" meta="库存调整与对账调整不计入常规成本">
-        <div className="grid gap-4">
-          <ReportCard title="成本构成"><DonutBreakdown items={costItems} totalLabel="成本合计" /></ReportCard>
+      <details className="rounded-md border border-border bg-white px-4 text-sm">
+        <summary className="cursor-pointer py-3 font-display font-semibold">经营结论</summary>
+        <ul className="list-inside list-disc space-y-1.5 border-t border-border py-3 text-sm">
+          {report.conclusions.map(item => <li key={item.code}>{item.text}</li>)}
+        </ul>
+      </details>
+
+      <div className="grid items-start gap-6 lg:grid-cols-[1.2fr_1fr]">
+        <ReportSection title="成本结构" meta="按支出净额">
           <ReportCard>
-            <details>
-              <summary className="cursor-pointer font-display text-base font-semibold">查看经营费用构成</summary>
-              <div className="mt-4">
-                <DonutBreakdown items={expenseItems} totalLabel="费用合计" />
-                <p className="mt-3 text-[11px] text-muted">运输包含打车、公共交通、差旅、配送、停车和燃油。</p>
+            {showCostShares && (
+              <div className="mb-2 flex h-2 overflow-hidden rounded-full" aria-hidden="true">
+                {costs.map(row => <span key={row.label} className={row.color} style={{ width: `${row.value / totalCost * 100}%` }} />)}
               </div>
-            </details>
+            )}
+            <dl className="divide-y divide-border">
+              {costs.map(row => <MetricLine key={row.label} label={row.label}
+                share={showCostShares ? `${(row.value / totalCost * 100).toFixed(1)}%` : undefined}
+                value={signed(row.value)} />)}
+              <MetricLine label="成本合计" value={signed(totalCost)} total />
+            </dl>
+            <p className="mt-1 text-xs text-muted">人肉履约成本含订单人肉费和运输结算费。</p>
+            <PostingDetails title="经营费用明细" groups={groups?.expenses} />
           </ReportCard>
-        </div>
-        {hasCostReversals && <p className="mt-2 text-[11px] text-muted">本月包含费用退回或成本冲正；负数表示净冲减，相关构成按有符号净额展示。</p>}
+        </ReportSection>
+
+        <ReportSection title="其他收入" meta="计入经营净利润">
+          <ReportCard>
+            <dl><MetricLine total label="本月净额" value={signed(profit.other_income_cny)} /></dl>
+            <PostingDetails title="收入明细" groups={groups?.other_income} />
+          </ReportCard>
+        </ReportSection>
+      </div>
+
+      <ReportSection title="合伙人分红" meta="从累计未分配利润中分配">
+        {dividends ? (
+          <div className="grid overflow-hidden rounded-md border border-border bg-white shadow-sm sm:grid-cols-3">
+            <DividendMetric label="本月确认分配" amount={dividends.allocated_cny} note="按分配日期" />
+            <DividendMetric label="本月已领" amount={dividends.settled_cny}
+              note={Number(dividends.income_offset_cny) ? `含代收抵扣 ${signed(dividends.income_offset_cny)}` : '按领取日期，含往期补领'} />
+            <DividendMetric label="期末累计待领" amount={dividends.outstanding_cny}
+              note={`全部轮次，截至 ${report.period.business_date_cutoff}`} />
+          </div>
+        ) : <ReportCard>分红汇总暂未加载。</ReportCard>}
       </ReportSection>
 
       <ReportSection title="回款与占款">
@@ -194,19 +173,6 @@ export default function MonthlyBusinessReportPanel({ report, error, month, onRet
         </ReportCard></div>
       </ReportSection>
 
-      <ReportSection title="经营结论">
-        <ReportCard>
-          <ol className="divide-y divide-dashed divide-border">
-            {report.conclusions.map((conclusion, index) => (
-              <li key={conclusion.code} className="flex gap-3 py-3 first:pt-0 last:pb-0">
-                <span className="shrink-0 font-mono text-xs text-gold">{String(index + 1).padStart(2, '0')}</span>
-                <p className="text-sm leading-6">{conclusion.text}</p>
-              </li>
-            ))}
-          </ol>
-        </ReportCard>
-      </ReportSection>
-
       <ReportSection title="经营贡献排行" meta="按销售利润 · 品牌、商品、客户各前三名">
         <div className="grid gap-4 xl:grid-cols-3">
           {rankedGroups.map(group => (
@@ -219,23 +185,57 @@ export default function MonthlyBusinessReportPanel({ report, error, month, onRet
   );
 }
 
-function HeadlineMetric({ label, value, comparison, note, emphasized = false, children }: {
-  label: string;
-  value: string;
-  comparison: MonthlyBusinessComparisonMetric;
-  note: string;
-  emphasized?: boolean;
-  children?: React.ReactNode;
+function HeadlineMetric({ label, value, comparison, note, emphasized = false }: {
+  label: string; value: string; comparison: MonthlyBusinessComparisonMetric; note?: string; emphasized?: boolean;
 }) {
   return (
-    <div className={`rounded-md border border-border bg-white p-4 shadow-sm ${emphasized ? 'border-t-[3px] border-t-accent' : ''}`}>
-      <p className="text-xs text-muted">{label}</p>
-      <p className="mt-2 font-mono text-2xl font-semibold tracking-tight">{value}</p>
+    <div className={`min-w-0 px-4 py-3 md:py-4 ${emphasized
+      ? 'col-span-2 border-b border-accent/20 bg-accent/5 md:col-span-1 md:border-b-0'
+      : 'border-border last:border-l md:border-l'}`}>
+      <p className="text-xs font-semibold text-muted">{label}</p>
+      <p className={`mt-1 break-words font-mono font-semibold tracking-tight ${emphasized ? 'text-3xl text-accent' : 'text-lg sm:text-2xl'}`}>{value}</p>
       <p className={`mt-1 text-xs ${comparisonTone(comparison)}`}>{comparisonText(comparison)}</p>
-      <p className="mt-2 text-[11px] text-muted">{note}</p>
-      {children}
+      {note && <p className="mt-1 text-[11px] text-muted">{note}</p>}
     </div>
   );
+}
+
+function PostingDetails({ title, groups }: { title: string; groups?: MonthlyReportPostingGroup[] }) {
+  const count = groups?.reduce((n, group) => n + group.entries.length, 0);
+  return (
+    <details className="mt-2 border-t border-border">
+      <summary className="cursor-pointer py-3 text-sm font-semibold">
+        <span>{title}</span>{count != null && <span className="ml-2 text-xs font-normal text-muted">{count} 笔</span>}
+      </summary>
+      {groups?.length ? groups.map(group => (
+        <details key={group.label} className="border-t border-dashed border-border">
+          <summary className="cursor-pointer py-2.5 text-sm">
+            <span className="inline-flex w-[calc(100%-1.5rem)] items-baseline justify-between gap-2 align-top">
+              <span>{group.label}</span><span className="shrink-0 font-mono">{signed(group.total_cny)}</span>
+            </span>
+          </summary>
+          <ul className="divide-y divide-border bg-cream px-3">
+            {group.entries.map(entry => (
+              <li key={entry.posting_id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 py-2 text-xs">
+                <div className="flex flex-wrap gap-x-2 font-mono text-muted">
+                  <time dateTime={entry.business_date}>{entry.business_date}</time><span>凭证 #{entry.transaction_id}</span>
+                </div>
+                <span className="text-right font-mono">{signed(entry.amount_cny)}</span>
+                {entry.note && <p className="col-span-2 whitespace-pre-wrap break-words leading-5">{entry.note}</p>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )) : <p className="pb-3 text-sm text-muted">{groups ? '本期没有已入账记录。' : '明细暂未加载。'}</p>}
+    </details>
+  );
+}
+
+function DividendMetric({ label, amount, note }: { label: string; amount: string; note: string }) {
+  return <div className="border-b border-border p-4 last:border-0 sm:border-b-0 sm:border-r">
+    <p className="text-xs text-muted">{label}</p><p className="mt-1 font-mono text-lg font-semibold">{signed(amount)}</p>
+    <p className="mt-1 text-xs text-muted">{note}</p>
+  </div>;
 }
 
 function ReportSection({ title, meta, children }: { title: string; meta?: string; children: React.ReactNode }) {
@@ -246,8 +246,13 @@ function ReportCard({ title, children }: { title?: string; children: React.React
   return <div className="rounded-md border border-border bg-white p-4 shadow-sm">{title && <h3 className="mb-4 font-display text-base font-semibold">{title}</h3>}{children}</div>;
 }
 
-function MetricLine({ label, value }: { label: string; value: string }) {
-  return <div className="flex justify-between gap-4"><span>{label}</span><span className="font-mono text-fg">{value}</span></div>;
+function MetricLine({ label, value, share, total }: { label: string; value: string; share?: string; total?: boolean }) {
+  return (
+    <div className={`flex items-baseline justify-between gap-3 py-1.5 text-sm ${total ? 'font-semibold' : ''}`}>
+      <dt>{label}</dt>
+      <dd className="text-right font-mono">{share && <span className="mr-3 text-xs font-normal text-muted">{share}</span>}{value}</dd>
+    </div>
+  );
 }
 
 function MetricStrip({ columns, flat = false, children }: { columns: 'five' | 'six'; flat?: boolean; children: React.ReactNode }) {

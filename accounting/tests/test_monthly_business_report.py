@@ -279,6 +279,32 @@ class MonthlyBusinessReportTest(TestCase):
         self.assertEqual(breakdown['other_cny'], Decimal('30.00'))
         self.assertNotIn('utilities_cny', breakdown)
 
+    def test_gift_details_reconcile_and_keep_zero_net_activity(self):
+        from accounting.monthly_reports import monthly_business_report
+
+        gifts = []
+        for index, day in enumerate((11, 13)):
+            gifts.append(record_expense(
+                category='other', subcategory='marketing_gift', amount='25.00',
+                fund_account_id=self.account.pk, business_date=date(2026, 8, day),
+                operator=self.operator, idempotency_key=f'gift-{index}', note=f'客户礼品 {index}',
+            ))
+        reverse_expense(expense_id=gifts[0].pk, business_date=date(2026, 8, 14),
+                        operator=self.operator, idempotency_key='gift-reversal', reason='撤销重复')
+        with patch('accounting.monthly_reports.moscow_business_date', return_value=date(2026, 8, 12)):
+            partial = monthly_business_report(month=date(2026, 8, 1))
+        self.assertEqual(partial['profit']['operating_expenses_cny'], 25)
+        self.assertEqual(len(partial['posting_groups']['expenses'][0]['entries']), 1)
+        reverse_expense(expense_id=gifts[1].pk, business_date=date(2026, 8, 15),
+                        operator=self.operator, idempotency_key='gift-reversal-2', reason='重复')
+        report = monthly_business_report(month=date(2026, 8, 1))
+        group, = report['posting_groups']['expenses']
+        self.assertEqual(group['label'], Expense.Subcategory.MARKETING_GIFT.label)
+        self.assertEqual(group['total_cny'], report['profit']['operating_expenses_cny'])
+        self.assertEqual(group['total_cny'], 0)
+        self.assertEqual([row['amount_cny'] for row in group['entries']], [25, 25, -25, -25])
+        self.assertEqual(group['entries'][1]['note'], '客户礼品 1')
+
     def test_transport_cost_reversal_follows_its_business_month(self):
         expense = record_expense(
             category=Expense.Category.OTHER,
@@ -410,6 +436,7 @@ class MonthlyBusinessReportTest(TestCase):
             august = monthly_business_report(month=date(2026, 8, 1))
             september = monthly_business_report(month=date(2026, 9, 1))
 
+        self.assertIn('negative_sales', [c['code'] for c in september['conclusions']])
         from cigars.sales_reports import pending_collection_at
         self.assertEqual(pending_collection_at(date(2026, 8, 31))['amount_cny'], 110)
         self.assertEqual(pending_collection_at(date(2026, 9, 2))['order_count'], 0)
@@ -580,6 +607,10 @@ class MonthlyBusinessReportTest(TestCase):
         self.assertEqual(report['inventory']['warnings']['status'], 'unavailable')
 
     def test_api_validation_and_legacy_monthly_profit_compatibility(self):
+        url = '/api/accounting/reports/monthly-business/?month=2026-08'
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(User.objects.create_user('nonstaff-report'))
+        self.assertEqual(self.client.get(url).status_code, 403)
         self.client.force_login(self.operator)
 
         invalid = self.client.get('/api/accounting/reports/monthly-business/?month=bad')

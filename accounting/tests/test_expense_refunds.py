@@ -180,6 +180,10 @@ class ExpenseRefundTests(TestCase):
             report = monthly_business_report(month=date(2026, 9, 1))
         self.assertEqual(report['profit']['operating_expenses_cny'], Decimal('-3000'))
         self.assertEqual(report['profit']['net_operating_profit_cny'], Decimal('3000'))
+        group, = report['posting_groups']['expenses']
+        self.assertEqual(group['total_cny'], report['profit']['operating_expenses_cny'])
+        row, = group['entries']
+        self.assertEqual((row['note'], row['amount_cny']), ('退还多领工资', -3000))
         self.assertNotIn('largest_cost', [item['code'] for item in report['conclusions']])
 
     def test_inactive_and_nonstaff_operators_rejected(self):

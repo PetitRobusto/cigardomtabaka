@@ -85,6 +85,16 @@ class DividendRoundTests(TestCase):
         self.assertEqual(DividendPayout.objects.count(), 1)
         self.assertEqual(account_snapshot(self.account), cash)
         self.assertEqual(monthly_profit(month=date(2026, 10, 1))['net_profit_cny'], Decimal('50.01'))
+        from accounting.monthly_reports import monthly_business_report
+        september = monthly_business_report(month=self.day)
+        october = monthly_business_report(month=date(2026, 10, 1))
+        self.assertEqual(september['dividends'], dict(allocated_cny=Decimal('100.02'),
+                         settled_cny=0, income_offset_cny=0, outstanding_cny=Decimal('100.02')))
+        self.assertEqual(october['dividends'], dict(allocated_cny=0,
+                         settled_cny=Decimal('50.01'), income_offset_cny=Decimal('50.01'), outstanding_cny=Decimal('50.01')))
+        group, = october['posting_groups']['other_income']
+        self.assertEqual(group['total_cny'], october['profit']['other_income_cny'])
+        self.assertEqual(group['entries'][0]['note'], data['note'])
         second_round = self.confirm('another-round')
         duplicate = self.client.post(f'/api/accounting/dividend-rounds/{second_round.pk}/income-offset/',
                                      {**data, 'income_reference': ' OFFSET-RECEIPT-TEST '},

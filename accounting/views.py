@@ -789,6 +789,7 @@ def dashboard_month_stats_view(request):
 
 
 @staff_json_required
+@transaction.atomic
 def monthly_business_report_view(request):
     if request.method != 'GET':
         return _json_error('请求方法不支持', status=405, code='method_not_allowed')

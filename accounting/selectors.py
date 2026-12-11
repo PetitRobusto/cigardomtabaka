@@ -73,6 +73,23 @@ def _sum_category(category, *, start=None, end=None, transaction_type=None):
     return total.quantize(Decimal('0.01'))
 
 
+OPERATING_EXPENSE_CATEGORIES = {
+    'salary_expense_cny': LedgerPosting.Category.SALARY_EXPENSE,
+    'rent_expense_cny': LedgerPosting.Category.RENT_EXPENSE,
+    'utilities_expense_cny': LedgerPosting.Category.UTILITIES_EXPENSE,
+    'professional_expense_cny': LedgerPosting.Category.PROFESSIONAL_EXPENSE,
+    'interest_expense_cny': LedgerPosting.Category.INTEREST_EXPENSE,
+    'other_expense_cny': LedgerPosting.Category.OTHER_EXPENSE,
+}
+
+
+OTHER_INCOME_CATEGORIES = {
+    'interest_cny': LedgerPosting.Category.INTEREST_INCOME,
+    'used_item_cny': LedgerPosting.Category.USED_ITEM_INCOME,
+    'other_cny': LedgerPosting.Category.OTHER_INCOME,
+}
+
+
 def _operating_profit_facts(*, start=None, end=None):
     """Return one canonical set of signed operating facts for reports and retained earnings."""
     revenue = _sum_category(LedgerPosting.Category.SALES_REVENUE, start=start, end=end)
@@ -90,21 +107,16 @@ def _operating_profit_facts(*, start=None, end=None):
         transaction_type=(LedgerTransaction.TransactionType.EXPENSE, LedgerTransaction.TransactionType.EXPENSE_REFUND),
     )
     expenses = {
-        'salary_expense_cny': _sum_category(LedgerPosting.Category.SALARY_EXPENSE, start=start, end=end),
-        'rent_expense_cny': _sum_category(LedgerPosting.Category.RENT_EXPENSE, start=start, end=end),
-        'utilities_expense_cny': _sum_category(LedgerPosting.Category.UTILITIES_EXPENSE, start=start, end=end),
-        'professional_expense_cny': _sum_category(LedgerPosting.Category.PROFESSIONAL_EXPENSE, start=start, end=end),
-        'interest_expense_cny': _sum_category(LedgerPosting.Category.INTEREST_EXPENSE, start=start, end=end),
-        'other_expense_cny': _sum_category(LedgerPosting.Category.OTHER_EXPENSE, start=start, end=end),
+        key: _sum_category(category, start=start, end=end)
+        for key, category in OPERATING_EXPENSE_CATEGORIES.items()
     }
     inventory_gain = -_sum_category(LedgerPosting.Category.INVENTORY_ADJUSTMENT_GAIN, start=start, end=end)
     inventory_loss = _sum_category(LedgerPosting.Category.INVENTORY_ADJUSTMENT_LOSS, start=start, end=end)
     reconciliation_gain = -_sum_category(LedgerPosting.Category.RECONCILIATION_GAIN, start=start, end=end)
     reconciliation_loss = _sum_category(LedgerPosting.Category.RECONCILIATION_LOSS, start=start, end=end)
     income_breakdown = {
-        'interest_cny': -_sum_category(LedgerPosting.Category.INTEREST_INCOME, start=start, end=end),
-        'used_item_cny': -_sum_category(LedgerPosting.Category.USED_ITEM_INCOME, start=start, end=end),
-        'other_cny': -_sum_category(LedgerPosting.Category.OTHER_INCOME, start=start, end=end),
+        key: -_sum_category(category, start=start, end=end)
+        for key, category in OTHER_INCOME_CATEGORIES.items()
     }
     other_income = sum(income_breakdown.values(), Decimal('0.00'))
     net_profit = (

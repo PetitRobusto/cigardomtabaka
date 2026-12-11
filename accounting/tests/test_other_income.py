@@ -156,6 +156,12 @@ class OtherIncomeTests(IncomeFixture, TestCase):
         self.assertEqual(september['count'], 0)
         self.assertEqual(september['reversal_count'], 1)
         self.assertEqual(september['summary']['net_cny'], '-10.00')
+        report = monthly_business_report(month=date(2026, 9, 1))
+        group, = report['posting_groups']['other_income']
+        self.assertEqual(group['total_cny'], report['profit']['other_income_cny'])
+        row, = group['entries']
+        self.assertEqual((row['business_date'], row['amount_cny'], row['note']),
+                         (date(2026, 9, 2), -10, '录错，冲正'))
 
     def test_rub_income_revalues_average_cost_and_next_expense_uses_it(self):
         record_opening_balance(self.rub, Decimal('10000'), Decimal('1000'), 'opening_capital', date(2026, 8, 10), self.operator, 'opening')

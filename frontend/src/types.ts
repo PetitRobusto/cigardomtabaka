@@ -885,7 +885,15 @@ export interface MonthlyBusinessRankingRow {
   sales_profit_rate: string | null;
 }
 
+export interface MonthlyReportPostingGroup {
+  label: string;
+  total_cny: string;
+  entries: { posting_id: number; transaction_id: number; business_date: string; note: string; amount_cny: string }[];
+}
+
 export interface MonthlyBusinessReport {
+  posting_groups: { expenses: MonthlyReportPostingGroup[]; other_income: MonthlyReportPostingGroup[] };
+  dividends: { allocated_cny: string; settled_cny: string; income_offset_cny: string; outstanding_cny: string };
   period: {
     month: string;
     period_start: string;

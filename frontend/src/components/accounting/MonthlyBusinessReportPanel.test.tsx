@@ -13,12 +13,20 @@ const comparison = {
 };
 
 const report: MonthlyBusinessReport = {
+  posting_groups: {
+    expenses: [{ label: '销售与营销 · 客户礼品', total_cny: '10.00', entries: [
+      { posting_id: 1, transaction_id: 11, business_date: '2026-08-15', note: '合作方礼物', amount_cny: '12.00' },
+      { posting_id: 2, transaction_id: 12, business_date: '2026-08-20', note: '退还差额', amount_cny: '-2.00' },
+    ] }],
+    other_income: [],
+  },
+  dividends: { allocated_cny: '30.00', settled_cny: '40.00', income_offset_cny: '5.00', outstanding_cny: '15.00' },
   period: { month: '2026-08', period_start: '2026-08-01', period_end: '2026-08-31', is_current_month: false, business_date_cutoff: '2026-08-31' },
   sales: { fulfilled_sales_revenue_cny: '190.00', return_reduction_cny: '0.00', net_sales_revenue_cny: '190.00', fulfillment_order_count: 2, return_order_count: 0 },
   profit: {
     sales_revenue_cny: '190.00', product_cost_cny: '70.00', human_cost_cny: '20.00',
     sales_profit_cny: '100.00', sales_profit_rate: '0.5263', operating_expenses_cny: '10.00',
-    operating_expense_breakdown: { salary_cny: '10.00', rent_cny: '0.00', transport_cny: '0.00', professional_services_cny: '0.00', financial_cny: '0.00', other_cny: '0.00' },
+    operating_expense_breakdown: { salary_cny: '0.00', rent_cny: '0.00', transport_cny: '0.00', professional_services_cny: '0.00', financial_cny: '0.00', other_cny: '10.00' },
     core_operating_profit_cny: '90.00', inventory_adjustment_cny: '0.00', reconciliation_adjustment_cny: '0.00', net_operating_profit_cny: '90.00',
   },
   cash: { sales_receipts_cny: '150.00', refunds_cny: '10.00', net_receipts_cny: '140.00', accounts_receivable_cny: '40.00', customer_prepayments_cny: '20.00' },
@@ -46,122 +54,63 @@ function renderReport(value: MonthlyBusinessReport = report) {
 }
 
 describe('经营月报', () => {
-  it('其他收入与跨月冲正进入最终管理利润，主营成本占比不变', () => {
-    renderReport({ ...report, profit: { ...report.profit, other_income_cny: '-500.00', other_income_breakdown: { interest_cny: '100.00', used_item_cny: '0.00', other_cny: '-600.00' }, net_operating_profit_cny: '-410.00' } });
-    const overview = screen.getByRole('heading', { name: '成本与利润占比' }).closest('section') as HTMLElement;
-    expect(within(overview).getByRole('img', { name: '净销售收入环形图，合计¥190.00' })).toBeTruthy();
-    expect(within(overview).getByText('主营经营利润')).toBeTruthy();
-    expect(within(overview).getByText('¥90.00')).toBeTruthy();
-    expect(screen.getByText('最终管理利润')).toBeTruthy();
-    expect(screen.getByText('存款利息')).toBeTruthy();
-    expect(screen.getByText('-¥600.00')).toBeTruthy();
-    expect(screen.getAllByText('-¥410.00').length).toBeGreaterThan(0);
-    expect(within(overview).queryByText('存款利息')).toBeNull();
-  });
-
-  it('只展示三个主指标，成本使用正数，并隐藏内部字段名', () => {
-    renderReport();
-
-    expect(screen.getAllByText('净销售收入').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('销售利润').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('经营净利润').length).toBeGreaterThan(0);
-    expect(screen.queryByText('核心经营利润')).toBeNull();
-    expect(screen.queryByText('-¥20.00')).toBeNull();
-    expect(screen.getAllByText('¥20.00').length).toBeGreaterThan(0);
-    expect(screen.queryByText('profit.sales_profit_cny')).toBeNull();
-  });
-
-  it('费用构成默认收起，展开后展示明细及三类经营贡献入口', () => {
-    renderReport();
-
-    expect(within(screen.getByRole('heading', { name: '成本构成' }).parentElement as HTMLElement).getByText('运输（含打车）')).toBeTruthy();
-    expect(screen.queryByText('水电')).toBeNull();
-    expect(screen.getByRole('img', { name: /成本合计环形图/ })).toBeTruthy();
-    const expenseSummary = screen.getByText('查看经营费用构成');
-    expect(expenseSummary.closest('details')?.open).toBe(false);
-    fireEvent.click(expenseSummary);
-    expect(expenseSummary.closest('details')?.open).toBe(true);
-    expect(screen.getByRole('img', { name: /费用合计环形图/ })).toBeTruthy();
-    const overallSalaryColor = (within(screen.getByRole('heading', { name: '成本构成' }).parentElement as HTMLElement).getByText('工资').previousElementSibling as HTMLElement).style.backgroundColor;
-    const expenseSalaryColor = (within(expenseSummary.closest('details') as HTMLElement).getByText('工资').previousElementSibling as HTMLElement).style.backgroundColor;
-    expect(expenseSalaryColor).toBe(overallSalaryColor);
-    expect(screen.getAllByText('运输（含打车）')).toHaveLength(2);
-    expect(screen.getByText('高希霸')).toBeTruthy();
-    expect(screen.getByText('品牌贡献')).toBeTruthy();
-    expect(screen.getByText('商品贡献')).toBeTruthy();
-    expect(screen.getByText('客户贡献')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /查看完整经营贡献排行/ }).getAttribute('href')).toBe('/accounting/reports/contributions?month=2026-08');
-  });
-
-  it('成本构成直接包含经营费用大项，不重复计入费用总额', () => {
-    renderReport({
-      ...report,
-      profit: {
-        ...report.profit,
-        operating_expenses_cny: '60.00',
-        operating_expense_breakdown: {
-          salary_cny: '10.00', rent_cny: '10.00', transport_cny: '10.00',
-          professional_services_cny: '10.00', financial_cny: '10.00', other_cny: '10.00',
-        },
-      },
-    });
-
-    const costCard = screen.getByRole('heading', { name: '成本构成' }).parentElement as HTMLElement;
-    expect(within(costCard).getByRole('img', { name: '成本合计环形图，合计¥150.00' })).toBeTruthy();
-    for (const label of ['商品成本', '人肉成本', '工资', '房租', '运输（含打车）', '专业服务', '财务费用', '其他']) {
-      expect(within(costCard).getByText(label)).toBeTruthy();
+  it('首屏从销售利润核对到经营净利润，跨月冲正保留负号', () => {
+    renderReport({ ...report, profit: { ...report.profit, other_income_cny: '-500.00',
+      inventory_adjustment_cny: '-2.00', net_operating_profit_cny: '-412.00' } });
+    const section = screen.getByRole('heading', { name: '利润核算' }).closest('section')!;
+    for (const amount of ['¥100.00', '-¥10.00', '-¥500.00', '-¥2.00', '-¥412.00']) {
+      expect(within(section).getByText(amount)).toBeTruthy();
     }
-    expect(within(costCard).queryByText('经营费用')).toBeNull();
-    const swatches = [...costCard.querySelectorAll('span[style*="background-color"]')];
-    expect(new Set(swatches.map(swatch => swatch.getAttribute('style'))).size).toBe(8);
+    const next = screen.getByRole('heading', { name: '成本结构' });
+    expect(section.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(section).queryByText('本月已领')).toBeNull();
   });
 
-  it('总览图先显示总成本和利润，再展开成本结构', () => {
+  it('按费用分类打开礼品，显示业务日期、原始备注、退回净额', () => {
     renderReport();
-
-    const overviewHeading = screen.getByRole('heading', { name: '成本与利润占比' });
-    const overview = overviewHeading.closest('section') as HTMLElement;
-    expect(within(overview).getByRole('img', { name: '净销售收入环形图，合计¥190.00' })).toBeTruthy();
-    const costRow = within(overview).getByText('总成本').parentElement as HTMLElement;
-    expect(within(costRow).getByText('¥100.00')).toBeTruthy();
-    expect(within(costRow).getByText('52.6%')).toBeTruthy();
-    const profitRow = within(overview).getByText('经营净利润').parentElement as HTMLElement;
-    expect(within(profitRow).getByText('¥90.00')).toBeTruthy();
-    expect(within(profitRow).getByText('47.4%')).toBeTruthy();
-    expect(overviewHeading.compareDocumentPosition(screen.getByRole('heading', { name: '成本结构' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const cost = screen.getByRole('heading', { name: '成本结构' }).closest('section')!;
+    fireEvent.click(within(cost).getByText('经营费用明细'));
+    const gift = within(cost).getByText('销售与营销 · 客户礼品');
+    fireEvent.click(gift);
+    expect(gift.closest('details')?.open).toBe(true);
+    for (const label of ['2026-08-15', '合作方礼物', '退还差额', '-¥2.00']) {
+      expect(within(cost).getByText(label)).toBeTruthy();
+    }
+    expect(screen.getByRole('link', { name: /查看完整经营贡献排行/ }).getAttribute('href'))
+      .toBe('/accounting/reports/contributions?month=2026-08');
   });
 
-  it('库存调整只影响实际净利润，不混进收入分配图', () => {
-    renderReport({ ...report, profit: { ...report.profit, inventory_adjustment_cny: '-2.00', net_operating_profit_cny: '88.00' } });
-
-    const overview = screen.getByRole('heading', { name: '成本与利润占比' }).closest('section') as HTMLElement;
-    expect(within(overview).getByRole('img', { name: '净销售收入环形图，合计¥190.00' })).toBeTruthy();
-    expect(within(overview).getByText('调整前经营利润')).toBeTruthy();
-    expect(within(overview).getByText(/经营净利润为 ¥88\.00/)).toBeTruthy();
+  it('收入净额为零仍可查原凭证及冲正，两者均按业务日显示', () => {
+    const entries = [
+      { posting_id: 3, transaction_id: 13, business_date: '2026-08-21', note: '经销商收购旧平板', amount_cny: '15.00' },
+      { posting_id: 4, transaction_id: 14, business_date: '2026-08-24', note: '撤销误收', amount_cny: '-15.00' },
+    ];
+    renderReport({ ...report, posting_groups: { ...report.posting_groups,
+      other_income: [{ label: '其他收益', total_cny: '0.00', entries }] } });
+    const income = screen.getByRole('heading', { name: '其他收入' }).closest('section')!;
+    fireEvent.click(within(income).getByText('收入明细'));
+    fireEvent.click(within(income).getByText('其他收益'));
+    expect(within(income).getByText('经销商收购旧平板')).toBeTruthy();
+    expect(within(income).getByText('-¥15.00')).toBeTruthy();
   });
 
-  it('亏损和负成本时不把负数绘成正数扇区', () => {
-    const lossProfit = { ...report.profit, sales_revenue_cny: '80.00', core_operating_profit_cny: '-20.00', net_operating_profit_cny: '-20.00' };
-    const { rerender } = renderReport({ ...report, profit: lossProfit });
+  it('分红独立展示分配、含抵扣的领取和截止日余额', () => {
+    renderReport();
+    const dividends = screen.getByRole('heading', { name: '合伙人分红' }).closest('section')!;
+    for (const amount of ['¥30.00', '¥40.00', '¥15.00']) {
+      expect(within(dividends).getByText(amount)).toBeTruthy();
+    }
+    expect(within(dividends).getByText(/代收抵扣 ¥5.00/)).toBeTruthy();
+  });
 
-    expect(screen.queryByRole('img', { name: /净销售收入环形图/ })).toBeNull();
-    expect(screen.getByText(/总成本 ¥100\.00 · 经营净利润 -¥20\.00/)).toBeTruthy();
-
-    rerender(<MemoryRouter><MonthlyBusinessReportPanel report={{ ...report, profit: { ...lossProfit, inventory_adjustment_cny: '-5.00', net_operating_profit_cny: '-25.00' } }} month="2026-08" /></MemoryRouter>);
-    expect(screen.getByText(/总成本 ¥100\.00 · 调整前经营利润 -¥20\.00/)).toBeTruthy();
-    expect(screen.getByText(/经营净利润为 -¥25\.00/)).toBeTruthy();
-
-    rerender(<MemoryRouter><MonthlyBusinessReportPanel report={{ ...report, profit: { ...report.profit, sales_revenue_cny: '10.00', product_cost_cny: '-20.00', human_cost_cny: '0.00', operating_expenses_cny: '0.00', core_operating_profit_cny: '30.00', net_operating_profit_cny: '30.00' } }} month="2026-08" /></MemoryRouter>);
-    expect(screen.queryByRole('img', { name: /净销售收入环形图/ })).toBeNull();
-    expect(screen.getByText(/总成本 -¥20\.00 · 经营净利润 ¥30\.00/)).toBeTruthy();
-
-    rerender(<MemoryRouter><MonthlyBusinessReportPanel report={{ ...report, profit: { ...report.profit, sales_revenue_cny: '0.00', product_cost_cny: '0.00', human_cost_cny: '0.00', operating_expenses_cny: '0.00', core_operating_profit_cny: '0.00', net_operating_profit_cny: '0.00' } }} month="2026-08" /></MemoryRouter>);
-    expect(screen.queryByRole('img', { name: /净销售收入环形图/ })).toBeNull();
-    expect(screen.getByText(/净销售收入非正/)).toBeTruthy();
-
-    rerender(<MemoryRouter><MonthlyBusinessReportPanel report={{ ...report, profit: { ...report.profit, sales_revenue_cny: '191.00' } }} month="2026-08" /></MemoryRouter>);
-    expect(screen.queryByRole('img', { name: /净销售收入环形图/ })).toBeNull();
-    expect(screen.getByText(/金额未对齐/)).toBeTruthy();
+  it('经营费用退回大于支出时，成本为负，利润影响为正', () => {
+    renderReport({ ...report, profit: { ...report.profit, operating_expenses_cny: '-5.00',
+      net_operating_profit_cny: '105.00' } });
+    const profit = screen.getByRole('heading', { name: '利润核算' }).closest('section')!;
+    expect(within(profit).getByText('+¥5.00')).toBeTruthy();
+    const cost = screen.getByRole('heading', { name: '成本结构' }).closest('section')!;
+    expect(within(cost).getAllByText('-¥5.00').length).toBeGreaterThan(0);
+    expect(within(cost).queryByRole('img')).toBeNull();
   });
 
   it('客户结构同时展示订单、客单价、复购覆盖与客户贡献', () => {
@@ -181,29 +130,4 @@ describe('经营月报', () => {
     expect(screen.queryByText('-¥0.00')).toBeNull();
   });
 
-  it('有调整时在经营净利润卡中展开调整前金额', () => {
-    renderReport({ ...report, profit: { ...report.profit, inventory_adjustment_cny: '-2.00', net_operating_profit_cny: '88.00' } });
-    expect(screen.getAllByText('调整前经营利润').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('库存调整').length).toBeGreaterThan(0);
-  });
-
-  it('费用冲正不会被取绝对值后误画成新增成本', () => {
-    renderReport({
-      ...report,
-      profit: {
-        ...report.profit,
-        operating_expenses_cny: '-30.00',
-        operating_expense_breakdown: {
-          ...report.profit.operating_expense_breakdown,
-          salary_cny: '0.00',
-          transport_cny: '-30.00',
-        },
-      },
-    });
-
-    fireEvent.click(screen.getByText('查看经营费用构成'));
-    expect(screen.queryByRole('img', { name: /费用合计环形图/ })).toBeNull();
-    expect(screen.getByText('费用合计 -¥30.00')).toBeTruthy();
-    expect(screen.getByText(/本月包含费用退回或成本冲正/)).toBeTruthy();
-  });
 });

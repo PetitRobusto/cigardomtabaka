@@ -50,10 +50,20 @@ class BusinessNotificationTest(TestCase):
         self.assertEqual(chat_id, "-100123")
         self.assertIn("待出库提醒", message)
         self.assertIn("张 &amp; 李", message)
-        self.assertIn("高希霸 &lt;经典款&gt;", message)
+        self.assertIn("<code>SO-000123</code>", message)
+        self.assertIn("<b>商品明细</b>\n• <b>高希霸 &lt;经典款&gt;</b> ×", message)
         self.assertIn("2盒（10支/盒）", message)
         self.assertIn("¥1,234.50", message)
         self.assertIn("https://example.test/sales", message)
+
+    def test_receipt_highlights_actual_payment_and_account(self):
+        order, operator, items = fake_order()
+        order.payment_status = "partial"
+        snapshot = business._order_snapshot(order, operator, items=items, amount="100", account_name="A&B")
+        message = business._render_order("received", snapshot)
+        self.assertIn("实收 <b>¥100.00</b> · 部分收款", message)
+        self.assertIn("入账账户 A&amp;B", message)
+        self.assertIn("高希霸", message)
 
     def test_rolled_back_transaction_does_not_dispatch(self):
         order, operator, items = fake_order()

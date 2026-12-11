@@ -59,7 +59,7 @@ def _item_lines(items) -> list[str]:
             amount = f"{item.sale_quantity}盒（{item.box_size}支/盒）"
         else:
             amount = f"{item.quantity}支"
-        lines.append(f"• {_value(name)} × {_value(amount)}")
+        lines.append(f"• <b>{_value(name)}</b> × {_value(amount)}")
     if len(values) > 20:
         lines.append(f"• 另有 {len(values) - 20} 项")
     return lines
@@ -90,55 +90,30 @@ def _render_order(kind: str, snapshot: dict) -> str:
         "cancelled": "🛑 <b>订单已取消</b>",
     }
     paid = {"paid": "已收款", "partial": "部分收款"}.get(snapshot["payment_status"], "未收款")
-    lines = [
-        titles[kind],
-        f"订单：<b>{_value(snapshot['order_number'])}</b>",
-        f"客户：{_value(snapshot['customer_name'])}",
-    ]
     if kind == "received":
-        lines.extend([
-            f"实收：<b>{_money(snapshot['amount'])}</b>",
-            f"账户：{_value(snapshot['account_name'])}",
-        ])
+        amount_line = f"实收 <b>{_money(snapshot['amount'])}</b> · {paid}"
     else:
-        lines.extend(snapshot["items"])
-        lines.extend([
-            f"应收：<b>{_money(snapshot['amount_due'])}</b>",
-            f"收款：{paid}",
-        ])
+        amount_line = f"应收 <b>{_money(snapshot['amount_due'])}</b> · {paid}"
+    header = "\n".join([
+        titles[kind],
+        amount_line,
+        f"订单 <code>{_value(snapshot['order_number'], max_chars=80)}</code> · {_value(snapshot['customer_name'], max_chars=100)}",
+    ])
+    if kind == "received":
+        header += f"\n入账账户 {_value(snapshot['account_name'], max_chars=100)}"
     if kind == "cancelled" and snapshot["reason"]:
-        lines.append(f"原因：{_value(snapshot['reason'])}")
-    lines.append(f"操作人：{_value(snapshot['operator'])}")
-    if snapshot["url"]:
-        lines.append(f'<a href="{_value(snapshot["url"])}">打开销售页面</a>')
-    message = "\n".join(lines)
+        header += f"\n取消原因 {_value(snapshot['reason'], max_chars=160)}"
+
+    footer = f"经办 {_value(snapshot['operator'], max_chars=100)}"
+    if snapshot["url"] and len(_value(snapshot["url"])) <= 500:
+        footer += f' · <a href="{_value(snapshot["url"])}">打开销售页面</a>'
+    details = "\n".join(["<b>商品明细</b>", *snapshot["items"]]) if snapshot["items"] else ""
+    sections = [header, details, footer]
+    message = "\n\n".join(section for section in sections if section)
     if len(message) <= 4000:
         return message
-
-    # Telegram limits messages to 4096 characters. Fall back to a compact,
-    # still-valid HTML summary instead of slicing through a tag or entity.
-    compact = [
-        titles[kind],
-        f"订单：<b>{_value(snapshot['order_number'], max_chars=80)}</b>",
-        f"客户：{_value(snapshot['customer_name'], max_chars=100)}",
-    ]
-    if kind == "received":
-        compact.extend([
-            f"实收：<b>{_money(snapshot['amount'])}</b>",
-            f"账户：{_value(snapshot['account_name'], max_chars=100)}",
-        ])
-    else:
-        compact.extend([
-            "商品明细较长，请在网站查看",
-            f"应收：<b>{_money(snapshot['amount_due'])}</b>",
-            f"收款：{paid}",
-        ])
-    if kind == "cancelled" and snapshot["reason"]:
-        compact.append(f"原因：{_value(snapshot['reason'], max_chars=160)}")
-    compact.append(f"操作人：{_value(snapshot['operator'], max_chars=100)}")
-    if snapshot["url"]:
-        compact.append(f'<a href="{_value(snapshot["url"], max_chars=500)}">打开销售页面</a>')
-    return "\n".join(compact)
+    # Replace the complete item section to keep Telegram HTML tags balanced.
+    return "\n\n".join([header, "商品明细较长，请在网站查看", footer])
 
 
 def _after_commit(job, chat_id: str) -> None:
@@ -165,10 +140,10 @@ def schedule_payment_submission_notification(submission, order, attachment_paths
         paths = tuple(str(path) for path in attachment_paths)
         message = "\n".join([
             "🧾 <b>付款凭证待核实</b>",
-            f"订单：<b>{_value(order.order_number)}</b>",
+            f"应收 <b>{_money(submission.amount_cny)}</b> · 凭证 {len(paths)} 张",
+            f"订单 <code>{_value(order.order_number)}</code>",
             f"客户：{_value(order.customer_name or (order.customer.name if order.customer_id else '散客'))}",
-            f"应收：<b>{_money(submission.amount_cny)}</b>",
-            f"截图：{len(paths)} 张",
+            "",
             "状态：待工作人员核实，尚未正式收款",
             *( [f'<a href="{_value(_sales_url())}">打开销售页面</a>'] if _sales_url() else [] ),
         ])

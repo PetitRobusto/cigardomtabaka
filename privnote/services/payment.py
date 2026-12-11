@@ -3,6 +3,7 @@
 SalesOrder 必须由销售单工作流创建；这里的 payment privnote 只负责引用
 既有销售单并渲染收款信息。
 """
+from cigars.display_names import branded_name
 from cigars.receipt_totals import received_amount, remaining_amount
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -36,7 +37,7 @@ def build_payment_data(sales_order, payment_method=None, *, remark=None, images=
     for item in sales_order.items.select_related('cigar').all():
         cigar = item.cigar
         items.append({
-            'name': cigar.name or cigar.english_name,
+            'name': branded_name(cigar.name or cigar.english_name, cigar.brand),
             'english_name': cigar.english_name,
             'vitola': cigar.vitola or '—',
             'quantity': item.quantity,

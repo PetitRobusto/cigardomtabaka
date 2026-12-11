@@ -843,6 +843,7 @@ class ViewPrivnoteTestCase(TestCase):
         data = resp.json()
         self.assertEqual(data['note_type'], 'inventory')
         self.assertEqual(data['data']['mode'], 'inventory')
+        self.assertEqual(data['data']['brand_groups'][0]['items'][0]['name'], '测试品牌 测试雪茄')
 
     def test_view_payment_note_real_time(self):
         """收款 privnote 实时渲染"""
@@ -853,6 +854,7 @@ class ViewPrivnoteTestCase(TestCase):
         self.assertEqual(data['note_type'], 'payment')
         self.assertEqual(data['data']['mode'], 'payment')
         self.assertEqual(len(data['data']['items']), 1)
+        self.assertEqual(data['data']['items'][0]['name'], 'TestBrand 测试雪茄')
         self.assertEqual(data['data']['items'][0]['quantity'], 5)
         self.assertEqual(data['data']['items'][0]['unit_price'], 350)
         self.assertEqual(data['data']['items'][0]['subtotal'], 1750)

@@ -1,6 +1,7 @@
 """Quote 业务逻辑 — 从 CigarPrice 构建报价单结构化数据"""
 from django.db import models
 
+from cigars.display_names import branded_name
 from cigars.models import CigarPrice, PurchaseBatch
 from privnote.helpers import get_quote_thumb_url, get_brand_info_map
 
@@ -23,14 +24,17 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
             models.Q(can_preorder=True) | models.Q(cigar_id__in=in_stock_cigar_ids)
         )
 
+    prices = list(qs)
+    brand_info = get_brand_info_map({cp.cigar.brand for cp in prices})
     brand_groups = {}
     total_items = 0
     custom_prices = custom_prices or {}
     shipping_fee_per_stick = shipping_fee_per_stick or (20 if shipping_included else 0)
 
-    for cp in qs:
+    for cp in prices:
         cigar = cp.cigar
         brand = cigar.brand
+        info = brand_info[brand]
         total_items += 1
 
         # 使用预计算的库存 ID 集合，避免 N+1 查询
@@ -58,9 +62,9 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
         item = {
             'cigar_id': cigar.id,
             'brand': brand,
-            'brand_cn': '',
-            'name': cigar.name or cigar.english_name,
-            'english_name': cigar.english_name,
+            'brand_cn': info['name'],
+            'name': branded_name(cigar.name or cigar.english_name, brand, info['name']),
+            'english_name': branded_name(cigar.english_name, brand, brand),
             'vitola': cigar.vitola or '—',
             'box_size': cp.box_size,
             'wholesale_price': wholesale_price,
@@ -73,33 +77,15 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
         if brand not in brand_groups:
             brand_groups[brand] = {
                 'brand': brand,
-                'brand_cn': '',
-                'logo_url': None,
+                'brand_cn': info['name'],
+                'logo_url': info['logo_url'],
                 'items': [],
             }
         brand_groups[brand]['items'].append(item)
 
-    # 批量获取品牌中文名和 logo
-    brand_en_names = list(brand_groups.keys())
-    brand_info = get_brand_info_map(en_names=brand_en_names)
-    for en_name, info in brand_info.items():
-        if en_name in brand_groups:
-            brand_groups[en_name]['brand_cn'] = info['name']
-            brand_groups[en_name]['logo_url'] = info['logo_url']
-
-    groups = []
-    for brand in sorted(brand_groups.keys()):
-        g = brand_groups[brand]
-        groups.append({
-            'brand': g['brand'],
-            'brand_cn': g['brand_cn'] or g['brand'],
-            'logo_url': g['logo_url'],
-            'items': g['items'],
-        })
-
     return {
         'mode': 'quote',
-        'brand_groups': groups,
+        'brand_groups': [brand_groups[brand] for brand in sorted(brand_groups)],
         'total_items': total_items,
         'shipping_included': shipping_included,
         'shipping_fee_per_stick': shipping_fee_per_stick,

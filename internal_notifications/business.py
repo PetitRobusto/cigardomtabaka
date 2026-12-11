@@ -8,6 +8,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import transaction
 
+from cigars.display_names import branded_name
 from .transport import dispatch, send_evidence_image, send_text
 
 
@@ -53,6 +54,7 @@ def _item_lines(items) -> list[str]:
     for item in values[:20]:
         cigar = getattr(item, "cigar", None)
         name = getattr(cigar, "name", "") or getattr(cigar, "english_name", "") or f"商品#{item.cigar_id}"
+        name = branded_name(name, getattr(cigar, "brand", ""))
         if item.sale_unit == "box" and item.sale_quantity and item.box_size:
             amount = f"{item.sale_quantity}盒（{item.box_size}支/盒）"
         else:

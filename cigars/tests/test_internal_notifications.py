@@ -10,7 +10,7 @@ from internal_notifications import business, logging_handler, transport
 
 def fake_order():
     item = SimpleNamespace(
-        cigar=SimpleNamespace(name="<经典款>", english_name="Classic"),
+        cigar=SimpleNamespace(brand="Cohiba", name="<经典款>", english_name="Classic"),
         cigar_id=7,
         sale_unit="box",
         sale_quantity=2,
@@ -50,7 +50,7 @@ class BusinessNotificationTest(TestCase):
         self.assertEqual(chat_id, "-100123")
         self.assertIn("待出库提醒", message)
         self.assertIn("张 &amp; 李", message)
-        self.assertIn("&lt;经典款&gt;", message)
+        self.assertIn("高希霸 &lt;经典款&gt;", message)
         self.assertIn("2盒（10支/盒）", message)
         self.assertIn("¥1,234.50", message)
         self.assertIn("https://example.test/sales", message)

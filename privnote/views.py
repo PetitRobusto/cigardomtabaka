@@ -16,8 +16,9 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
 
+from cigars.display_names import branded_name
 from cigars.receipt_totals import received_amount, remaining_amount
-from cigars.models import Brand, Cigar, CigarPrice, Customer, IdempotencyRecord, PurchaseBatch, SalesOrder, User
+from cigars.models import Cigar, CigarPrice, Customer, IdempotencyRecord, PurchaseBatch, SalesOrder, User
 from accounting.models import FundAccount
 from accounting.services import _acquire_sqlite_writer_gate, _retry_sqlite_locked
 from cigars.search import CigarSearchEngine
@@ -29,6 +30,7 @@ from .helpers import (
     privnote_public_url as _privnote_public_url,
     decimal_to_number,
     safe_json_loads,
+    get_brand_info_map,
     get_in_stock_cigar_ids,
     serialize_payment_method,
     serialize_cigar_minimal,
@@ -38,6 +40,7 @@ from .services import (
     build_payment_data,
     build_quote_data,
 )
+from .services.inventory import inventory_display_data
 from .services.payment import PaymentValidationError
 from .services.payment_methods import PaymentMethodActionError, create_payment_method, set_payment_method_active
 from .services.payment_requests import PaymentRequestError, create_payment_request
@@ -210,7 +213,7 @@ def create(request):
     # ── INVENTORY ──
     if note_type == 'inventory':
         if request.POST.get('preview') == '1':
-            return JsonResponse({'preview': build_inventory_data()})
+            return JsonResponse({'preview': inventory_display_data(build_inventory_data())})
         title = f'库存报价单 · {timezone.now().strftime("%Y-%m-%d")}{debug_tag}'
         data = build_inventory_data()
 
@@ -428,20 +431,18 @@ def list_quote_products(request):
     ).select_related('cigar')
 
     # 批量查询品牌信息，避免 N+1
-    brand_map = {
-        b.english_name: b.name or b.english_name
-        for b in Brand.objects.all()
-    }
+    brand_map = get_brand_info_map()
 
     products = []
     for cp in qs:
         cigar = cp.cigar
+        brand_cn = brand_map.get(cigar.brand, {}).get('name', cigar.brand)
         products.append({
             'cigar_id': cigar.id,
             'brand': cigar.brand,
-            'brand_cn': brand_map.get(cigar.brand, cigar.brand),
-            'name': cigar.name or cigar.english_name,
-            'english_name': cigar.english_name,
+            'brand_cn': brand_cn,
+            'name': branded_name(cigar.name or cigar.english_name, cigar.brand, brand_cn),
+            'english_name': branded_name(cigar.english_name, cigar.brand, cigar.brand),
             'vitola': cigar.vitola or '—',
             'box_size': cp.box_size,
             'wholesale_price': cp.wholesale_price,
@@ -529,7 +530,7 @@ def list_payment_orders(request):
             'remaining_amount_cny': decimal_to_number(remaining_amount(order)),
             'items': [{
                 'id': item.id,
-                'cigar_name': item.cigar.name or item.cigar.english_name,
+                'cigar_name': branded_name(item.cigar.name or item.cigar.english_name, item.cigar.brand),
                 'quantity': item.quantity,
                 'sale_unit': item.sale_unit,
                 'sale_quantity': item.sale_quantity,
@@ -711,6 +712,8 @@ def api_privnote(request, token):
                 custom_prices=cfg.get('custom_prices'),
                 shipping_fee_per_stick=cfg.get('shipping_fee_per_stick'),
             )
+        elif note.note_type == 'inventory':
+            data = inventory_display_data(note.data_json)
         else:
             data = note.data_json
     except PaymentValidationError:

@@ -2,8 +2,19 @@
 from collections import OrderedDict
 from decimal import Decimal, ROUND_HALF_UP
 
+from cigars.display_names import branded_name
 from cigars.models import PurchaseBatch
 from privnote.helpers import get_thumb_url, get_brand_info_map
+
+
+def inventory_display_data(snapshot):
+    """给库存快照的展示副本补品牌，兼容已发出的链接。"""
+    for group in snapshot.get('brand_groups', []):
+        for item in group['items']:
+            item['name'] = branded_name(
+                item.get('name') or item.get('english_name'), group.get('brand'), group.get('name'),
+            )
+    return snapshot
 
 
 def build_inventory_data():

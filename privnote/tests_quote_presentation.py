@@ -54,6 +54,16 @@ class QuotePresentationTests(TestCase):
         group = build_quote_data()['brand_groups'][0]
         self.assertEqual(group['brand'], 'San Cristóbal')
         self.assertEqual(group['brand_cn'], '圣克里斯托')
+        self.assertEqual(group['items'][0]['name'], '圣克里斯托 El Principe')
+        self.assertEqual(group['items'][0]['english_name'], 'San Cristóbal El Principe')
+
+    def test_existing_brand_prefix_in_either_language_is_preserved(self):
+        self.cigar.name = '圣克里斯托 小王子'
+        self.cigar.english_name = 'San Cristobal El Principe'
+        self.cigar.save()
+        item = self.quote_item()
+        self.assertEqual(item['name'], self.cigar.name)
+        self.assertEqual(item['english_name'], self.cigar.english_name)
 
     def test_approved_names_override_old_database_names_and_preserve_logos(self):
         approved = {

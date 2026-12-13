@@ -1,0 +1,137 @@
+.finance-workbench, .finance-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.expense-modal.expense-modal-wide { max-width: 640px; }
+.expense-modal :is(.expense-field-label, .text-muted) { color: #706557; }
+.finance-workbench { color: #2c2416; }
+.finance-workbench :focus-visible { outline: 2px solid #b87a3a; outline-offset: 2px; }
+.finance-workbench :is(.text-muted, .expense-caption, .expense-field-label, .expense-row-date,
+  .expense-row-original, .expense-row-account, .expense-table-head, .expense-stat small, .expense-stat dt),
+.expense-modal .expense-field-label { color: #706557; }
+.finance-workbench :is(.expense-caption, .expense-row-date, .expense-row-original, .expense-table-head,
+  .expense-stat small, .expense-stat dt, .expense-status, .expense-category, .expense-row-account,
+  [class~="text-[11px]"]) { font-size: 12px; }
+.finance-workbench .expense-panel-head { padding: 12px 16px; }
+.finance-workbench :is(label, form, fieldset, input, select, textarea) { min-width: 0; max-width: 100%; }
+.finance-workbench .expense-panel-title { line-height: 1.45; }
+.finance-stats {
+  display: grid;
+  gap: 1px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  background: #e8e0d6;
+}
+.finance-stat { position: relative; background: white; min-width: 0; }
+.finance-stat:nth-child(-n+3) { background: #fffcf7; }
+.finance-stat:first-child { border-start-start-radius: 7px; }
+.finance-stat:last-child { border-end-end-radius: 7px; }
+.finance-stat > :is(div,a) { display: block; height: 100%; padding: 14px; }
+.finance-stat > a:hover { background: #f9f1e7; }
+.finance-stat span { display: block; font-size: 13px; color: #706557; padding-right: 15px; }
+.finance-stat a span { color: #7a1f2e; }
+.finance-stat strong {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  font: 600 16px/24px ui-monospace, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.finance-stat:nth-child(-n+3) strong { font-size: 19px; }
+.finance-info { position: absolute; right: 2px; top: 2px; }
+.finance-info summary {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 42px;
+  color: #706557;
+  cursor: pointer;
+  list-style: none;
+}
+.finance-info summary::-webkit-details-marker { display: none; }
+.finance-info[open] summary { color: #7a1f2e; }
+.finance-info p {
+  position: absolute;
+  z-index: 5;
+  width: min(260px, 80vw);
+  right: 2px;
+  padding: 12px;
+  font-size: 13px;
+  line-height: 1.7;
+  border: 1px solid #e8e0d6;
+  border-radius: 6px;
+  background: white;
+  box-shadow: 0 4px 16px #2c241620;
+}
+.finance-stat:first-child .finance-info p { left: -100px; }
+@media (min-width: 680px) and (max-width: 1279px) {
+  .finance-stat:first-child .finance-info p { left: auto; right: -110px; }
+}
+.finance-buttons {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(6, minmax(0,1fr));
+  padding: 12px;
+}
+.finance-buttons .expense-button { padding-inline: 3px; gap: 4px; }
+.finance-buttons .expense-button[aria-pressed="true"] {
+  background: #7a1f2e;
+  border-color: #7a1f2e;
+  color: white;
+}
+.finance-pending { grid-column: 1/-1; }
+.finance-pending-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
+.finance-pending-list article + article { border-left: 1px solid #e8e0d6; }
+.finance-history { scroll-margin-top: 110px; }
+.finance-history:not(:has(button[aria-expanded="true"])) > header { border-bottom: 0; }
+.finance-history .expense-ledger { margin: 0; }
+.finance-history .expense-panel { border: 0; box-shadow: none; }
+.finance-history .expense-overview { border-block: 1px solid #e8e0d6; border-radius: 0; margin: 0; }
+.finance-history .expense-row-cny { font-size: 15px; }
+.finance-history .expense-row-description > p:first-child { font-size: 14px; }
+.finance-history .expense-row-amounts { display: flex; flex-direction: column-reverse; align-self: center; }
+.finance-table td { font-size: 13px; overflow-wrap: anywhere; }
+.finance-table td[data-label$="金额"], .finance-table td[data-label="总分配"] { font-size: 14px; font-weight: 600; }
+.finance-table td button { min-height: 40px; }
+@media (min-width: 1100px) {
+  .finance-history :is(.expense-table-head, .expense-row) {
+    grid-template-columns: 96px 160px minmax(0,1fr) minmax(120px,.6fr) minmax(165px,.6fr) 36px;
+    padding-block: 14px;
+  }
+  .finance-history .expense-row-amounts { grid-column: 5; grid-row: 1; }
+  .finance-history .expense-row-account { grid-column: 4; grid-row: 1; font-size: 13px; }
+  .finance-history .expense-row-actions { grid-column: 6; grid-row: 1; }
+}
+@media (max-width: 1279px) {
+  .finance-stats { grid-template-columns: repeat(3, minmax(0,1fr)); }
+}
+@media (min-width: 1024px) and (max-width: 1199px), (max-width: 679px) {
+  .finance-buttons { grid-template-columns: repeat(3, minmax(0,1fr)); }
+}
+@media (max-width: 1099px) {
+  .finance-table, .finance-table tbody { display: block; width: 100%; }
+  .finance-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .finance-table tr { display: grid; grid-template-columns: minmax(0,1fr); padding: 12px 16px; gap: 7px; }
+  .finance-table td { max-width: none; padding: 0; white-space: normal; }
+  .finance-table td[data-label] { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: right; }
+  .finance-table td[data-label]::before { content: attr(data-label); flex: none; font: 400 13px/1.6 sans-serif; color: #706557; }
+}
+@media (max-width: 389px) {
+  .finance-history .finance-buttons { grid-template-columns: repeat(2, minmax(0,1fr)); }
+}
+@media (max-width: 679px) {
+  .finance-workbench, .finance-actions { gap: 12px; }
+  .finance-stats { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .finance-stat > :is(div,a) { padding: 10px; }
+  .finance-stat span { font-size: 12px; }
+  .finance-stat:nth-child(n) strong { font-size: clamp(14px, 4vw, 17px); line-height: 1.4; margin-top: 4px; }
+  .finance-info { right: 0; top: 0; }
+  .finance-info summary { width: 31px; height: 36px; }
+  .finance-stat:nth-child(odd) .finance-info p { left: auto; right: -35vw; }
+  .finance-buttons { padding: 9px; gap: 6px; }
+  .finance-history .expense-panel-head { padding: 10px; }
+  .finance-history .expense-panel-title { font-size: 16px; }
+  .finance-history .expense-stat { padding: 12px; }
+  .finance-history .expense-stat dd { font-size: 16px; }
+  .finance-history .expense-stat:last-child:nth-child(odd) { grid-column: 1/-1; }
+}

@@ -1,5 +1,6 @@
 import DateField from '../DateField';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { accountOption } from './accountLabel';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { parseAccountingApiError, recordDividendIncomeOffset, recordDividendPayout } from '../../api';
@@ -20,11 +21,11 @@ export function DividendDialog({ title, busy, onClose, children, entry = false, 
     document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = previous; };
   }, []);
-  return createPortal(<div role="presentation" className="fixed inset-0 z-50 grid place-items-center bg-fg/50 p-3 backdrop-blur-sm" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={`flex max-h-[calc(100dvh-24px)] w-full flex-col overflow-hidden rounded-lg bg-white text-fg shadow-lg outline-none ${entry ? 'max-w-[640px]' : 'max-w-lg'}`}>
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">
-        <h2 id={titleId} className="font-display text-xl font-semibold">{title}</h2>
-        <button type="button" aria-label="关闭分红弹窗" disabled={busy} onClick={onClose} className="inline-flex min-h-11 min-w-11 items-center justify-center rounded border border-border text-muted hover:border-gold hover:text-fg disabled:opacity-50"><X className="h-4 w-4" /></button>
+  return createPortal(<div role="presentation" className="expense-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className={`expense-modal ${entry ? 'expense-modal-wide' : ''}`}>
+      <header className="expense-modal-head">
+        <h2 id={titleId} className="expense-modal-title">{title}</h2>
+        <button type="button" aria-label="关闭分红弹窗" disabled={busy} onClick={onClose} className="expense-icon-button"><X className="h-4 w-4" /></button>
       </header>
       <div className={entry ? 'flex min-h-0 flex-col' : 'space-y-4 overflow-y-auto p-5'}>{children}</div>
     </div>
@@ -82,7 +83,7 @@ export default function DividendPayoutDialog({ round, accounts, businessDate, on
       <label className="block text-sm"><input type="checkbox" checked={offset} onChange={event => { setOffset(event.target.checked); setConfirmedIncome(false); setInput({ ...input, date: event.target.checked ? '' : businessDate }); }} /> 以代收公司收入抵扣</label>
       {offset && <label className="block text-sm">代收凭据编号或原记录标识<input className={dividendInputClass} required maxLength={160} value={reference} onChange={event => setReference(event.target.value)} /></label>}
       {offset ? <label className="block text-sm"><input type="checkbox" checked={confirmedIncome} onChange={event => setConfirmedIncome(event.target.checked)} /> 已核实这笔代收收入尚未入账</label>
-        : <label className="block text-sm">公司付款账户<select value={input.account} onChange={event => setInput({ ...input, account: event.target.value })} className={dividendInputClass}><option value="">选择人民币账户</option>{cnyAccounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>}
+        : <label className="block text-sm">公司付款账户<select value={input.account} onChange={event => setInput({ ...input, account: event.target.value })} className={dividendInputClass}><option value="">选择人民币账户</option>{cnyAccounts.map(account => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}</select></label>}
       <label className="block text-sm">领取金额（CNY）<input inputMode="decimal" value={input.amount} onChange={event => setInput({ ...input, amount: event.target.value })} className={dividendInputClass} /></label>
       <label className="block text-sm">{offset ? '记账日期' : '实际支付日期'}<DateField min={round.business_date} value={input.date} onChange={event => setInput({ ...input, date: event.target.value })} className={dividendInputClass} /></label>
       <label className="block text-sm">领取备注<textarea value={input.note} onChange={event => setInput({ ...input, note: event.target.value })} className={dividendInputClass} /></label>

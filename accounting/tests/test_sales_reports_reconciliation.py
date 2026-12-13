@@ -368,14 +368,18 @@ class SalesReportsAndReconciliationTest(TestCase):
             idempotency_key='reconciliation-create',
         )
         self.assertEqual(replayed.id, reconciliation.id)
+        from accounting.services import ReconciliationConflictError
+        with self.assertRaises(ReconciliationConflictError):
+            confirm_reconciliation(reconciliation_id=reconciliation.id, operator=self.operator,
+                                   idempotency_key='reconciliation-confirm')
         confirmed = confirm_reconciliation(
             reconciliation_id=reconciliation.id, operator=self.operator,
-            idempotency_key='reconciliation-confirm',
+            idempotency_key='reconciliation-confirm', actual_amount='100.00',
         )
         self.assertEqual(confirmed.status, AccountReconciliation.Status.CONFIRMED)
         replayed_confirmation = confirm_reconciliation(
             reconciliation_id=reconciliation.id, operator=self.operator,
-            idempotency_key='reconciliation-confirm',
+            idempotency_key='reconciliation-confirm', actual_amount='100.00',
         )
         self.assertEqual(replayed_confirmation.id, confirmed.id)
         with self.assertRaises(Exception):
@@ -451,11 +455,101 @@ class SalesReportsAndReconciliationTest(TestCase):
         reconciliation_id = created.json()['reconciliation']['id']
         confirmed = self.client.post(
             f'/api/accounting/reconciliations/{reconciliation_id}/confirm/',
-            data={}, content_type='application/json',
+            data={'actual_amount': '100.00'}, content_type='application/json',
             HTTP_IDEMPOTENCY_KEY='reconciliation-api-confirm',
         )
         self.assertEqual(confirmed.status_code, 200)
         self.assertEqual(confirmed.json()['reconciliation']['status'], 'confirmed')
+        url = '/api/accounting/reconciliations/'
+        self.assertEqual(self.client.get(url, {'status': 'pending'}).json()['reconciliations'], [])
+        history = self.client.get(url, {'status': 'confirmed', 'month': '2026-08'}).json()
+        self.assertEqual(history['reconciliations'], [confirmed.json()['reconciliation']])
+        self.assertIsNone(history['next_page'])
+        self.assertEqual(self.client.get(url, {'month': '2026-07'}).json()['reconciliations'], [])
+        for params in ({'month': '2026-13'}, {'page': '0'}, {'status': 'invalid'}):
+            self.assertEqual(self.client.get(url, params).status_code, 400)
+
+        row = history['reconciliations'][0]
+        self.assertEqual(row['confirmed_balance'], '100.00000000')
+        self.assertEqual(row['actual_amount'], '95.00000000')
+        self.assertEqual(row['difference'], '-5.00000000')
+        self.assertEqual(self.client.get('/api/accounting/accounts/').json()['accounts'][0]['last_reconciled_on'],
+                         '2026-08-10')
+
+    def test_quick_reconciliation_is_atomic_and_checks_preview_against_ledger(self):
+        from accounting.services import record_opening_balance
+        account = FundAccount.objects.create(
+            name='银行', currency='CNY', creation_idempotency_key='quick-account',
+        )
+        url = '/api/accounting/reconciliations/'
+        params = {'account_id': account.pk, 'business_date': '2026-08-10'}
+        self.client.force_login(self.non_staff)
+        self.assertEqual(self.client.get(url, params).status_code, 403)
+        self.client.force_login(self.operator)
+        self.assertEqual(self.client.get(url, params).json(), {
+            'system_amount': '0.00000000', 'reconciliation': None,
+        })
+        record_opening_balance(account, Decimal('100'), Decimal('100'), LedgerPosting.Category.OPENING_CAPITAL,
+                               date(2026, 8, 10), self.operator, 'quick-opening')
+
+        def submit(**changes):
+            return self.client.post(url, {**params, 'actual_amount': '100.00', 'confirm_if_matched': True, **changes},
+                                    content_type='application/json', HTTP_IDEMPOTENCY_KEY='quick-create')
+
+        self.assertEqual(submit(actual_amount='0').status_code, 409)
+        self.assertEqual(submit(business_date='2999-01-01').status_code, 400)
+        self.assertEqual(submit(actual_amount='100.001').status_code, 400)
+        self.assertEqual(submit(confirm_if_matched='false').status_code, 400)
+        self.assertFalse(AccountReconciliation.objects.exists())
+        self.assertEqual(submit().status_code, 201)
+        self.assertEqual(submit().status_code, 200)
+        self.assertEqual(submit(confirm_if_matched=False).status_code, 409)
+        result = self.client.get(url, params).json()['reconciliation']
+        self.assertEqual(result['status'], 'confirmed')
+        self.assertEqual(result['confirmer_id'], self.operator.pk)
+        self.assertEqual(result['confirmed_balance'], '100.00000000')
+        self.assertEqual(LedgerTransaction.objects.count(), 1)
+
+    def test_usdt_reconciliation_rejects_rounding_instead_of_persisting_lossy_amounts(self):
+        from django.db import connection
+        from accounting.services import LedgerError, create_reconciliation
+        account = FundAccount.objects.create(name='钱包', currency='USDT', creation_idempotency_key='wallet')
+        kwargs = dict(account=account, operator=self.operator, business_date=date(2026, 8, 10),
+                      idempotency_key='wallet-review')
+        if connection.vendor == 'sqlite':
+            with self.assertRaises(LedgerError):
+                create_reconciliation(**kwargs, actual_amount='12345678.12345678')
+            self.assertFalse(AccountReconciliation.objects.exists())
+        row = create_reconciliation(**kwargs, actual_amount='0.00000001')
+        row.refresh_from_db()
+        self.assertEqual(row.difference, Decimal('0.00000001'))
+
+    def test_recheck_accepts_only_live_balance_and_preserves_first_snapshot(self):
+        from accounting.services import record_opening_balance
+        self.client.force_login(self.operator)
+        account = FundAccount.objects.create(name='待查', currency='CNY', creation_idempotency_key='review-account')
+        url = '/api/accounting/reconciliations/'
+        created = self.client.post(url, {'account_id': account.pk, 'business_date': '2026-08-11', 'actual_amount': '12'},
+                                   content_type='application/json', HTTP_IDEMPOTENCY_KEY='review-create')
+        confirm_url = url + str(created.json()['reconciliation']['id']) + '/confirm/'
+
+        def confirm(payload):
+            return self.client.post(confirm_url, payload, content_type='application/json',
+                                    HTTP_IDEMPOTENCY_KEY='review-confirm')
+
+        self.assertEqual(confirm({}).status_code, 400)
+        self.assertEqual(confirm({'actual_amount': '12'}).status_code, 409)
+        self.assertEqual(AccountReconciliation.objects.get().status, 'pending')
+        record_opening_balance(account, Decimal('12'), Decimal('12'), LedgerPosting.Category.OPENING_CAPITAL,
+                               date(2026, 8, 10), self.operator, 'review-opening')
+        self.assertEqual(confirm({'actual_amount': '0'}).status_code, 409)
+        self.assertEqual(confirm({'actual_amount': '12'}).status_code, 200)
+        self.assertEqual(confirm({'actual_amount': '12.00'}).status_code, 200)
+        self.assertEqual(confirm({'actual_amount': '13'}).status_code, 409)
+        row = AccountReconciliation.objects.get()
+        self.assertEqual((row.system_amount, row.actual_amount, row.confirmed_balance),
+                         (Decimal('0'), Decimal('12'), Decimal('12')))
+        self.assertEqual(LedgerTransaction.objects.count(), 1)
 
     def test_reconciliation_rejects_before_cutover_and_max_original_amount(self):
         from accounting.services import LedgerError, create_reconciliation
@@ -489,13 +583,13 @@ class SalesReportsAndReconciliationTest(TestCase):
         )
         created = create_reconciliation(
             account=account, business_date=date(2026, 8, 10),
-            actual_amount=Decimal('1.00'), operator=self.operator,
+            actual_amount=Decimal('0.00'), operator=self.operator,
             idempotency_key='reconciliation-audit-create', return_result=True,
         )
         self.assertTrue(created.created)
         replay = create_reconciliation(
             account=account, business_date=date(2026, 8, 10),
-            actual_amount=Decimal('1.00'), operator=self.operator,
+            actual_amount=Decimal('0.00'), operator=self.operator,
             idempotency_key='reconciliation-audit-create', return_result=True,
         )
         self.assertFalse(replay.created)

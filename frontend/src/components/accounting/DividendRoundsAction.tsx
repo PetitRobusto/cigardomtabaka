@@ -1,5 +1,6 @@
 import DateField from '../DateField';
 import { useState } from 'react';
+import { accountOption } from './accountLabel';
 import { parseAccountingApiError } from '../../api';
 import type { DividendPreview, FundAccount, PaidDividendPayload } from '../../types';
 import { formatDecimalAmount } from '../../utils/decimalDisplay';
@@ -7,8 +8,8 @@ import { DividendDialog } from './DividendPayoutDialog';
 import { dividendButtonClass, dividendCents, dividendInputClass, dividendMoney, dividendSecondaryClass } from './DividendRoundsAction.logic';
 import { usePaidDividendForm } from './usePaidDividendForm';
 
-export default function DividendRoundsAction({ accounts, businessDate, onChanged, open, onClose }: {
-  accounts: FundAccount[]; businessDate: string; onChanged?: () => void; open: boolean; onClose: () => void;
+export default function DividendRoundsAction({ accounts, businessDate, onChanged, open, onClose, onOpenDetails }: {
+  accounts: FundAccount[]; businessDate: string; onChanged?: () => void; open: boolean; onClose: () => void; onOpenDetails?: () => void;
 }) {
   const form = usePaidDividendForm(accounts, businessDate, onChanged);
   const { input, setInput, attempt, busy, amounts } = form;
@@ -28,7 +29,7 @@ export default function DividendRoundsAction({ accounts, businessDate, onChanged
             {(['a', 'b'] as const).map(key => <label key={key} className="text-xs font-semibold text-muted">{key === 'a' ? '本次领取人' : '另一位合伙人'}<select data-guide={`accounting-dividend-partner-${key}`} value={input[key]} onChange={event => setInput({ ...input, [key]: event.target.value })} className={dividendInputClass}><option value="">选择合伙人</option>{form.recipients.map(user => <option key={user.id} value={user.id} disabled={key === 'b' && String(user.id) === input.a}>{user.name}</option>)}</select></label>)}
             <label className="text-xs font-semibold text-muted">个人实领金额（CNY）<input data-guide="accounting-dividend-total" inputMode="decimal" placeholder="例如：5000" value={input.amount} onChange={event => setInput({ ...input, amount: event.target.value })} className={dividendInputClass} /></label>
             <label className="text-xs font-semibold text-muted">实际支付日期<DateField data-guide="accounting-dividend-date" value={input.date} onChange={event => setInput({ ...input, date: event.target.value })} className={dividendInputClass} /></label>
-            <label className="text-xs font-semibold text-muted sm:col-span-2">公司付款账户<select data-guide="accounting-dividend-account" value={input.account} onChange={event => setInput({ ...input, account: event.target.value })} className={dividendInputClass}><option value="">选择人民币账户</option>{form.cnyAccounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
+            <label className="text-xs font-semibold text-muted sm:col-span-2">公司付款账户<select data-guide="accounting-dividend-account" value={input.account} onChange={event => setInput({ ...input, account: event.target.value })} className={dividendInputClass}><option value="">选择人民币账户</option>{form.cnyAccounts.map(account => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}</select></label>
             <label className="text-xs font-semibold text-muted sm:col-span-2">备注（选填）<input value={input.note} onChange={event => setInput({ ...input, note: event.target.value })} placeholder="例如：十月利润分红" className={dividendInputClass} /></label>
             <label className="flex items-start gap-2 text-xs text-muted sm:col-span-2"><input type="checkbox" checked={input.bothPaid} onChange={event => setInput({ ...input, bothPaid: event.target.checked })} className="mt-0.5 accent-accent" />另一位合伙人也已领取同额分红</label>
           </fieldset>
@@ -46,7 +47,7 @@ export default function DividendRoundsAction({ accounts, businessDate, onChanged
           {form.query.isPending && <p role="status" className="mt-2 text-xs text-muted">正在加载合伙人…</p>}
           {form.query.error && <p role="alert" className="mt-2 text-sm text-accent">{parseAccountingApiError(form.query.error).message}<button type="button" onClick={() => void form.query.refetch()} className={dividendSecondaryClass}>重新加载</button></p>}
           {!attempt?.warning && form.error && <p role="alert" className="mt-3 text-sm text-accent">{form.error}</p>}
-          <p className="mt-4 text-xs leading-5 text-muted">补领已有分红，请从明细中继续登记领取。<a href="#dividend-details" onClick={event => { event.preventDefault(); if (locked) return; discard(); requestAnimationFrame(() => document.getElementById('dividend-details')?.scrollIntoView({ block: 'start' })); }} aria-disabled={locked} className="ml-1 underline underline-offset-2">查看分红明细</a><br />仅登记已发生的付款，不发起转账。</p>
+          <p className="mt-4 text-xs leading-5 text-muted">补领已有分红，请从明细中继续登记领取。<a href="#dividend-details" onClick={event => { event.preventDefault(); if (locked) return; discard(); if (onOpenDetails) { onOpenDetails(); return; } requestAnimationFrame(() => document.getElementById('dividend-details')?.scrollIntoView({ block: 'start' })); }} aria-disabled={locked} className="ml-1 underline underline-offset-2">查看分红明细</a><br />仅登记已发生的付款，不发起转账。</p>
           {attempt?.uncertain && <p className="mt-3 rounded border border-gold/40 bg-[#FFFDF7] p-3 text-sm">结果尚未确认，请重试本次记录，避免重复登记。</p>}
         </div>
         <footer className="flex shrink-0 flex-wrap justify-between gap-3 border-t border-border bg-[#FFFDF9] px-5 py-3">

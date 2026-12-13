@@ -2,12 +2,12 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiErrorMessage, fetchLoanRegister, recordOperatingLoan } from '../../api';
 import type { FundAccount, LoanRegister, OperatingLoan } from '../../types';
-import { useDialogFocus } from '../../hooks/useDialogFocus';
-import { pendingIncomeRequest } from '../../features/accounting/incomeRequests';
+import { Landmark } from 'lucide-react';
+import AccountDialog from './AccountDialog';
+import { isRetryableIncomeWriteError, pendingIncomeRequest } from '../../features/accounting/incomeRequests';
 import { formatCny } from '../sales/salesState';
 import { moscowBusinessDate } from '../../utils/businessDate';
 import { dividendCents, dividendMoney } from './DividendRoundsAction.logic';
-import { isRetryableIncomeWriteError } from '../../features/accounting/incomeRequests';
 
 const button = 'expense-button';
 const input = 'expense-field w-full';
@@ -29,12 +29,22 @@ export default function LoanRegisterCard({ open, onOpen, onClose, accounts, onCh
   const [handler, setHandler] = useState<number | null>(null);
   const handlers = [...new Map(loans.map(l => [l.handler_id, l.handler])).entries()];
   const sum = (rows: OperatingLoan[], key: 'outstanding' | 'advanced') => formatCents(rows.reduce((n, l) => n + cents(l[key]), 0n));
-  return <section className="rounded-md border border-border bg-white p-4">
-    <header className="flex items-center justify-between"><h2 className="font-display text-lg font-semibold">经营借款</h2><button className={button} onClick={() => { setHandler(null); onOpen(); }}>查看台账</button></header>
-    {query.isError ? <p role="alert">{apiErrorMessage(query.error, '借款加载失败')}</p> : !query.data ? <p>正在读取借款…</p> : <>
-      <p className="mt-2 text-sm">未还本金 <strong>{sum(loans, 'outstanding')}</strong> · 应付垫款 {sum(loans, 'advanced')}</p>
-      {handlers.map(([id, name]) => <button className={button} key={id} onClick={() => { setHandler(id); onOpen(); }}>{name} · {sum(loans.filter(l => l.handler_id === id), 'outstanding')}</button>)}
-    </>}
+  return <section className="expense-panel" aria-labelledby="loan-summary-title">
+    <header className="expense-panel-head">
+      <h2 id="loan-summary-title" className="expense-panel-title flex items-center gap-2"><Landmark size={17} aria-hidden="true" />经营借款</h2>
+      <button type="button" aria-haspopup="dialog" className={button} onClick={() => { setHandler(null); onOpen(); }}>查看台账</button>
+    </header>
+    {query.isError ? <p className="expense-hint expense-hint--danger" role="alert">{apiErrorMessage(query.error, '借款加载失败')}</p>
+      : !query.data ? <p role="status" className="p-4 text-sm text-muted">正在读取借款…</p> : <>
+        <dl className="grid grid-cols-2 gap-3 bg-[#FFFDFA] px-4 py-3">
+          <div><dt className="text-xs text-muted">未还本金</dt><dd className="break-all font-mono font-semibold">{sum(loans, 'outstanding')}</dd></div>
+          <div><dt className="text-xs text-muted">应付垫款</dt><dd className="break-all font-mono font-semibold">{sum(loans, 'advanced')}</dd></div>
+        </dl>
+        {handlers.length > 0 && <div className="flex flex-wrap gap-2 border-t border-dashed border-border px-4 py-2">
+          {handlers.map(([id, name]) => <button type="button" aria-haspopup="dialog" className="expense-button max-w-full break-all" key={id}
+            onClick={() => { setHandler(id); onOpen(); }}>{name} · {sum(loans.filter(l => l.handler_id === id), 'outstanding')}</button>)}
+        </div>}
+      </>}
     {open && <LoanDialog data={query.data} error={query.isError ? '借款加载失败' : ''} initialHandler={handler} accounts={accounts}
       onClose={() => { setHandler(null); onClose(); }} onChanged={onChanged} />}
   </section>;
@@ -75,7 +85,6 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
   const inFlight = useRef(false);
   const [uncertain, setUncertain] = useState(Boolean(preview));
   const [message, setMessage] = useState('');
-  const ref = useDialogFocus(onClose, busy);
   const start = (next: Action, selected: OperatingLoan | null = null, advanceId = 0) => {
     setOpeningLoss('');
     setAction(next); setLoan(selected); setAdvance(advanceId); setAmount(''); setInterest('0'); setRows([emptyRow()]); setMessage('');
@@ -118,11 +127,9 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
     } catch (err) { setUncertain(isRetryableIncomeWriteError(err)); setMessage(apiErrorMessage(err, '入账失败')); }
     finally { inFlight.current = false; setBusy(false); }
   };
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2">
-    <div ref={ref} role="dialog" aria-modal="true" aria-labelledby="loan-title" tabIndex={-1} className="max-h-[92dvh] w-full max-w-3xl overflow-auto rounded-md bg-white p-5 shadow-lg">
-      <header className="mb-4 flex justify-between"><h2 id="loan-title" className="font-display text-xl">经营借款台账</h2><button className={button} disabled={busy} onClick={onClose}>关闭</button></header>
+  return <AccountDialog title="经营借款台账" busy={busy} onClose={onClose}>
       {message && <p role="status">{message}</p>}
-      {preview && <div className="space-y-3"><p>{preview.summary}</p><button className={button} disabled={busy} onClick={submit}>{uncertain ? '重试原操作' : '确认入账'}</button><button className={button} disabled={busy || uncertain} onClick={() => setPreview(null)}>返回</button></div>}
+      {preview && <div className="flex flex-wrap gap-2"><p className="w-full">{preview.summary}</p><button className={button} disabled={busy} onClick={submit}>{uncertain ? '重试原操作' : '确认入账'}</button><button className={button} disabled={busy || uncertain} onClick={() => setPreview(null)}>返回</button></div>}
       <div hidden={Boolean(preview)} inert={Boolean(preview)}>
       {!data ? <p>{error || '正在读取…'}</p> : action ? <form className="grid gap-3 text-sm" onSubmit={prepare} key={action}>
         <h3 className="font-semibold">{labels[action]} {loan && '· ' + loan.handler + ' / ' + loan.creditor}</h3>
@@ -148,9 +155,9 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
           <h3 className="font-semibold">{l.handler} · {l.creditor}</h3>
           <p>{l.registration_date} 登记 · 原借 {yuan(l.borrowed)} · 已还 {formatCents(cents(l.borrowed) - cents(l.outstanding))}</p>
           <p className="my-1">未还本金 <strong>{yuan(l.outstanding)}</strong> · 应付经手人 {yuan(l.advanced)}</p>
-          {Number(l.outstanding) > 0 && <><button className={button} onClick={() => start('repay', l)}>公司账户还款</button><button className={button} onClick={() => start('advance', l)}>经手人垫还</button></>}
+          {Number(l.outstanding) > 0 && <div className="flex flex-wrap gap-2"><button className={button} onClick={() => start('repay', l)}>公司账户还款</button><button className={button} onClick={() => start('advance', l)}>经手人垫还</button></div>}
           <details className="mt-2"><summary>借还记录（{l.events.length}）</summary>{l.events.map(e => <p key={e.id} className="my-1">{e.date} · {e.label} · {yuan(e.principal)}{Number(e.interest) > 0 && ' + 利息 ' + yuan(e.interest)} · 凭证 #{e.ledger_id}{e.original_ledger_id && ' · 原到账 #' + e.original_ledger_id} {e.note}
             {Number(e.refundable) > 0 && <button className={button} onClick={() => start('reimburse', l, e.id)}>归还垫款（余 {yuan(e.refundable)}）</button>}</p>)}</details>
         </article>)}</>}</div>
-    </div></div>;
+  </AccountDialog>;
 }

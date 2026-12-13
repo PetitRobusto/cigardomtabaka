@@ -38,10 +38,15 @@ describe('账务动作中心 SSR 契约', () => {
     expect(html).not.toContain('data-guide="accounting-actions-exchange"');
   });
 
-  it('摘要账户应优先使用带余额的 summaryAccounts 数据', () => {
+  it('采购角标只计算草稿和在途单', () => {
+    const purchases = (['draft', 'received', 'in_transit'] as const).map((status, id) => ({ id, status, items: [], version: 1 }));
+    const html = renderToStaticMarkup(<AccountingActionCenter accounts={[]} purchases={purchases} businessDate="2026-08-15" />);
+    expect(html).toMatch(/采购<span[^>]*>2<\/span>/);
+  });
+
+  it('余额在账户选项中显示，操作区不重复账户列表', () => {
     const props = {
-      accounts: [{ id: 1, name: '人民币账户', currency: 'CNY', custodian_id: null, is_active: true }],
-      summaryAccounts: [{ id: 1, name: '人民币账户', currency: 'CNY', custodian_id: null, is_active: true, original_balance: '12345.67', cny_book_cost: '12345.67' }],
+      accounts: [{ id: 1, name: '人民币账户', currency: 'CNY', custodian_id: null, is_active: true, original_balance: '12345.67', cny_book_cost: '12345.67' }],
       purchases: [],
       dividends: [],
       businessDate: '2026-08-15',
@@ -49,7 +54,7 @@ describe('账务动作中心 SSR 契约', () => {
     } satisfies ComponentProps<typeof AccountingActionCenter>;
     const html = renderToStaticMarkup(<AccountingActionCenter {...props} />);
     expect(html).toContain('12,345.67');
-    expect(html).toContain('人民币账户');
+    expect(html.match(/人民币账户/g)).toHaveLength(1);
     expect(html).not.toContain('当前接口未提供余额');
   });
 });

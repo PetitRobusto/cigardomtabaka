@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import wraps
+import hashlib
 import json
 import random
 import time
@@ -17,6 +18,7 @@ from accounting.models import (
     AccountReconciliation, FundAccount, LedgerPosting, LedgerSequence,
     LedgerTransaction, ExpenseRefund,
 )
+from accounting.business_time import moscow_business_date
 from accounting.guards import require_day1_completed
 from accounting.selectors import account_snapshot
 
@@ -1047,17 +1049,35 @@ def _transfer_same_currency_with_result(source_account, target_account, amount, 
     )
 
 
+def validate_reconciliation_date(day):
+    if type(day) is not date or day < CUTOVER_DATE or day > moscow_business_date():
+        raise LedgerError('对账日期应在账务切换日至莫斯科今日之间', code='input_error')
+
+
+def _actual_balance(value, account):
+    amount = _strict_external_decimal(value, ORIGINAL_PLACES[account.currency], '实际余额')
+    if not 0 <= amount < MAX_ORIGINAL_ABS:
+        raise LedgerError('实际余额应为非负数且在允许范围内', code='invalid_amount')
+    return amount
+
+
+def _verify_stored_snapshot(record, fields):
+    # SQLite 对较大的高精度小数可能舍入。读回不一致时回滚，避免留下失真的快照。
+    if connection.vendor == 'sqlite':
+        stored = AccountReconciliation.objects.values(*fields).get(pk=record.pk)
+        if any(stored[field] != getattr(record, field) for field in fields):
+            raise LedgerError('余额超出当前数据库可精确保存的范围', code='invalid_money_precision')
+
+
 @_retry_sqlite_locked
 @transaction.atomic
 def create_reconciliation(*, account, business_date, actual_amount, operator,
-                          idempotency_key, note='', return_result=False):
+                          idempotency_key, note='', return_result=False, confirm_if_matched=False):
     """记录账户实盘余额快照，不修改或生成账务流水。"""
     _acquire_sqlite_writer_gate()
     persisted_operator = _require_operator(operator)
-    if type(business_date) is not date:
-        raise LedgerError('业务日期必须是 date')
-    if business_date < CUTOVER_DATE:
-        raise LedgerError('业务日期不能早于账务切换日')
+    validate_reconciliation_date(business_date)
+    require_day1_completed()
     key = _reconciliation_key(idempotency_key, '创建幂等键')
     if not isinstance(account, FundAccount) or not account.pk:
         raise LedgerError('对账账户必须是已保存的资金账户')
@@ -1066,19 +1086,15 @@ def create_reconciliation(*, account, business_date, actual_amount, operator,
         raise LedgerError('对账账户不存在')
     if not locked_account.is_active:
         raise LedgerError('账户已停用')
-    actual = _strict_external_decimal(
-        actual_amount, ORIGINAL_PLACES[locked_account.currency], '实际余额',
-    )
-    if abs(actual) >= MAX_ORIGINAL_ABS:
-        raise LedgerError('实际余额超出范围')
-    if actual < 0:
-        raise LedgerError('实际余额不能为负')
+    actual = _actual_balance(actual_amount, locked_account)
+    quick_key = 'quick:' + hashlib.sha256(key.encode()).hexdigest()
     existing_key = AccountReconciliation.objects.select_for_update().filter(
         creation_idempotency_key=key,
     ).first()
     if existing_key is not None:
         if (
-            existing_key.account_id != locked_account.pk
+            (existing_key.confirmation_idempotency_key == quick_key) != confirm_if_matched
+            or existing_key.account_id != locked_account.pk
             or existing_key.business_date != business_date
             or existing_key.actual_amount != actual
             or existing_key.operator_id != persisted_operator.pk
@@ -1095,6 +1111,8 @@ def create_reconciliation(*, account, business_date, actual_amount, operator,
     ).original_balance
     places = ORIGINAL_PLACES[locked_account.currency]
     difference = (actual - system).quantize(places)
+    if confirm_if_matched and difference:
+        raise ReconciliationConflictError("账面余额已变化，请重新核对")
     record = AccountReconciliation(
             account=locked_account,
             business_date=business_date,
@@ -1105,6 +1123,11 @@ def create_reconciliation(*, account, business_date, actual_amount, operator,
             note=note or '',
             creation_idempotency_key=key,
         )
+    if confirm_if_matched:
+        record.status = AccountReconciliation.Status.CONFIRMED
+        record.confirmation_idempotency_key = quick_key
+        record.confirmer = persisted_operator
+        record.confirmed_balance = actual
     try:
         with transaction.atomic():
             # Trusted persistence boundary; ordinary ORM creation is guarded.
@@ -1115,7 +1138,8 @@ def create_reconciliation(*, account, business_date, actual_amount, operator,
         ).first()
         if existing_key is not None:
             if (
-                existing_key.account_id == locked_account.pk
+                (existing_key.confirmation_idempotency_key == quick_key) == confirm_if_matched
+                and existing_key.account_id == locked_account.pk
                 and existing_key.business_date == business_date
                 and existing_key.actual_amount == actual
                 and existing_key.operator_id == persisted_operator.pk
@@ -1124,13 +1148,14 @@ def create_reconciliation(*, account, business_date, actual_amount, operator,
                 return _reconciliation_result(existing_key, False, return_result)
             raise ReconciliationConflictError('创建对账幂等键参数不匹配') from error
         raise ReconciliationConflictError('该账户在此业务日已经对账') from error
+    _verify_stored_snapshot(record, ['actual_amount', 'system_amount', 'difference', 'confirmed_balance'])
     return _reconciliation_result(record, True, return_result)
 
 
 @_retry_sqlite_locked
 @transaction.atomic
 def confirm_reconciliation(*, reconciliation_id, operator, idempotency_key,
-                           return_result=False):
+                           return_result=False, actual_amount=None):
     """确认对账快照；确认不会调整或覆盖任何账务流水。"""
     _acquire_sqlite_writer_gate()
     persisted_operator = _require_operator(operator)
@@ -1141,10 +1166,14 @@ def confirm_reconciliation(*, reconciliation_id, operator, idempotency_key,
         )
     except (AccountReconciliation.DoesNotExist, TypeError, ValueError):
         raise LedgerError('对账记录不存在')
+    account = FundAccount.objects.select_for_update().get(pk=reconciliation.account_id)
+    actual = reconciliation.actual_amount if actual_amount is None else _actual_balance(actual_amount, account)
     if reconciliation.status == AccountReconciliation.Status.CONFIRMED:
         if (
             reconciliation.confirmation_idempotency_key == key
             and reconciliation.confirmer_id == persisted_operator.pk
+            and actual == (reconciliation.confirmed_balance if reconciliation.confirmed_balance is not None
+                           else reconciliation.actual_amount)
         ):
             return _reconciliation_result(reconciliation, False, return_result)
         raise ReconciliationConflictError('对账记录已经确认')
@@ -1154,14 +1183,20 @@ def confirm_reconciliation(*, reconciliation_id, operator, idempotency_key,
         confirmation_idempotency_key=key,
     ).exclude(pk=reconciliation.pk).exists():
         raise ReconciliationConflictError('确认幂等键已用于其他对账记录')
+    validate_reconciliation_date(reconciliation.business_date)
+    require_day1_completed()
+    if actual != account_snapshot(account, as_of_business_date=reconciliation.business_date).original_balance:
+        raise ReconciliationConflictError('实际余额与最新账面余额不符，请重新核对')
+    reconciliation.confirmed_balance = actual
     reconciliation.status = AccountReconciliation.Status.CONFIRMED
     reconciliation.confirmation_idempotency_key = key
     reconciliation.confirmer = persisted_operator
     # The model guard protects ordinary callers; this is the service's controlled boundary.
     try:
         models.Model.save(reconciliation, update_fields=[
-            'status', 'confirmation_idempotency_key', 'confirmer', 'updated_at',
+            'status', 'confirmation_idempotency_key', 'confirmer', 'updated_at', 'confirmed_balance',
         ])
     except IntegrityError as error:
         raise ReconciliationConflictError('确认幂等键已用于其他对账记录') from error
+    _verify_stored_snapshot(reconciliation, ['confirmed_balance'])
     return _reconciliation_result(reconciliation, True, return_result)

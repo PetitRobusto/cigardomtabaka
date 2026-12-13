@@ -2,7 +2,7 @@ import DateField from '../DateField';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, ArrowRight, Check, CornerDownLeft, MoreHorizontal, ReceiptText, Undo2, Wallet, X } from 'lucide-react';
-import type { AccountingExpense, AccountingExpenseRefund, ExpensePeriodSummary, ExpenseRefundPayload, FundAccount } from '../../types';
+import type { AccountingExpensesResponse, AccountingExpense, AccountingExpenseRefund, ExpensePeriodSummary, ExpenseRefundPayload, FundAccount } from '../../types';
 import { apiErrorMessage } from '../../api';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { moscowBusinessDate } from '../../utils/businessDate';
@@ -10,8 +10,8 @@ import { formatDecimalAmount } from '../../utils/decimalDisplay';
 import ExpenseCategoryBadge from './ExpenseCategoryBadge';
 
 interface ExpenseDetailsProps {
-  loanInterest?: import('../../types').AccountingExpensesResponse['loan_interest'];
   month: string;
+  loanInterest?: AccountingExpensesResponse['loan_interest'];
   expenses?: AccountingExpense[];
   refunds?: AccountingExpenseRefund[];
   summary?: ExpensePeriodSummary;
@@ -101,8 +101,12 @@ export default function ExpenseDetails({ month, expenses = [], refunds = [], loa
   page = 1, nextPage, onPageChange, onLoadExpense, onRefund, onReverse }: ExpenseDetailsProps) {
   const [selected, setSelected] = useState<{ id: number; initial?: AccountingExpense; mode: Mode } | null>(null);
   const [notice, setNotice] = useState('');
-  const fallbackTotal = amountFromCents(expenses.reduce((sum, item) => sum + (cents(item.amount_cny) ?? 0n), 0n));
+  const fallbackTotal = amountFromCents(
+    expenses.reduce((sum, item) => sum + (cents(item.amount_cny) ?? 0n), 0n)
+    + loanInterest.reduce((sum, item) => sum + (cents(item.amount) ?? 0n), 0n),
+  );
   const rows = [
+    ...loanInterest.map(interest => ({ date: interest.date, id: `interest-${interest.ledger_id}`, interest })),
     ...expenses.map(expense => ({ date: expense.business_date, id: `expense-${expense.id}`, expense, refund: undefined })),
     ...refunds.map(refund => ({ date: refund.business_date, id: `refund-${refund.id}`, expense: undefined, refund })),
   ].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
@@ -113,7 +117,7 @@ export default function ExpenseDetails({ month, expenses = [], refunds = [], loa
     { label: '净费用', value: summary.net_cny, tone: 'net', note: '支出 − 退回 − 撤回冲减' },
   ] : [{ label: '费用支出', value: fallbackTotal, tone: 'spent', note: '当前页账面合计 · CNY' }];
   return <section aria-labelledby="accounting-expense-details-title" className="expense-ledger">
-    <dl aria-label="费用概览" className="expense-panel expense-overview">{stats.map(({ label, value, tone, note }) => <div key={label} className={`expense-stat expense-stat--${tone}`}><dt>{label}</dt><dd>{loading ? '…' : money(value)}</dd><small>{note}</small></div>)}</dl>
+    <dl aria-label="费用概览" className="expense-panel expense-overview">{stats.map(({ label, value, tone, note }) => <div key={label} className={`expense-stat expense-stat--${tone}`}><dt>{label}</dt><dd>{loading ? '…' : error ? '—' : money(value)}</dd><small>{note}</small></div>)}</dl>
     <div className="expense-panel">
       <header className="expense-panel-head">
         <div><h2 id="accounting-expense-details-title" className="expense-panel-title">费用明细</h2><p className="expense-caption">支出与退回按业务日期倒序 · 原币保留原始金额 · CNY 为人民币账面成本</p></div>
@@ -123,12 +127,24 @@ export default function ExpenseDetails({ month, expenses = [], refunds = [], loa
       {error && <p role="alert" className="expense-hint expense-hint--danger m-4">{error}</p>}
       {loading && <div role="status" className="p-5"><span className="sr-only">费用明细加载中…</span><div aria-hidden="true" className="space-y-5">{[0, 1, 2].map(index => <div key={index} className="flex animate-pulse items-center gap-5"><span className="h-3 w-16 rounded bg-[#F1ECE5]" /><span className="h-5 w-24 rounded bg-[#F1ECE5]" /><span className="h-3 flex-1 rounded bg-[#F1ECE5]" /></div>)}</div></div>}
       {!loading && !error && <>
-        <div className="expense-table-head" aria-hidden="true"><span>日期</span><span>一级分类</span><span>费用明细</span><span className="text-right">原币金额</span><span className="text-right">CNY 账面</span><span>资金账户</span><span className="sr-only">操作</span></div>
-        <ul>{rows.map(({ id, date, expense, refund }) => {
+        <div className="expense-table-head" aria-hidden="true"><span>日期</span><span>一级分类</span><span>费用明细</span><span>资金账户</span><span className="text-right">人民币账面 / 原币</span><span className="sr-only">操作</span></div>
+        <ul>{rows.map(row => {
+          const { id, date } = row;
+          if ('interest' in row) {
+            const { creditor, ledger_id, amount, payer } = row.interest;
+            return <li key={id} className="expense-row">
+              <time dateTime={date} className="expense-row-date">{date}</time>
+              <div className="expense-row-category"><ExpenseCategoryBadge label="财务费用" /></div>
+              <div className="expense-row-description"><p>借款利息 · {creditor}</p><p className="expense-caption">凭证 #{ledger_id}</p></div>
+              <div className="expense-row-amounts"><p className="expense-row-cny">{money(amount)}</p></div>
+              <p className="expense-row-account">{payer}</p>
+            </li>;
+          }
+          const { expense, refund } = row;
           const record = (expense || refund)!;
           const labels = expense ? expenseLabels(expense) : null;
           return <li key={id} className="expense-row">
-            <time dateTime={date} className="expense-row-date">{date.slice(5).replace('-', '/')}</time>
+            <time dateTime={date} className="expense-row-date">{date}</time>
             <div className="expense-row-category">{expense && labels ? <><ExpenseCategoryBadge label={labels.category} subcategory={expense.subcategory} /><ExpenseStatus expense={expense} /></> : <span className="expense-refund-badge"><CornerDownLeft aria-hidden="true" size={12} strokeWidth={1.8} />费用退回</span>}</div>
             <div className="expense-row-description" title={expense?.subcategory_label}>
               <p>{labels?.detail || `${refund?.expense_label || '费用'} · 退回`}</p>
@@ -136,14 +152,13 @@ export default function ExpenseDetails({ month, expenses = [], refunds = [], loa
               {refund && <p className="expense-caption">原费用日期 {refund.expense_business_date}</p>}
               {expense && (cents(expense.refunded_amount || '0') ?? 0n) > 0n && <p className="expense-caption">累计退回 {money(expense.refunded_amount!, expense.currency)}</p>}
             </div>
-            <div className="expense-row-amounts"><p className={`expense-row-original${refund ? ' expense-money-refund' : ''}`}><span className="sr-only">原币金额 </span>{refund ? '−' : ''}{money(record.original_amount, record.currency)}</p>
+            <div className="expense-row-amounts">{record.currency !== 'CNY' && <p className={`expense-row-original${refund ? ' expense-money-refund' : ''}`}><span className="sr-only">原币金额 </span>{refund ? '−' : ''}{money(record.original_amount, record.currency)}</p>}
             <p className={`expense-row-cny${refund ? ' expense-money-refund' : expense?.reversed ? ' expense-money-reversed' : ''}`}><span className="sr-only">CNY 账面 </span>{refund ? '−' : ''}{money(record.amount_cny)}</p></div>
             <p className="expense-row-account"><span className="sr-only">{refund ? '收款：' : '付款：'}</span>{record.fund_account_name}</p>
             <div className="expense-row-actions">{expense ? <ExpenseMore expense={expense} canRefund={!!onRefund} canReverse={!!onReverse} onSelect={mode => { setNotice(''); setSelected({ id: expense.id, initial: expense, mode }); }} /> : <button type="button" className="expense-icon-button" aria-label="查看原费用" title="查看原费用" onClick={() => setSelected({ id: refund!.expense_id, mode: 'detail' })}><ReceiptText aria-hidden="true" size={16} strokeWidth={1.8} /></button>}</div>
           </li>;
         })}</ul>
-        {loanInterest.map(e => <p key={e.ledger_id} className="border-t border-border px-4 py-2 text-sm">{e.date} · 借款利息 · {e.creditor} · {e.payer} · {money(e.amount)} · 凭证 #{e.ledger_id}</p>)}
-        {!rows.length && !loanInterest.length && <div className="expense-empty"><span className="expense-empty-icon"><ReceiptText aria-hidden="true" size={20} strokeWidth={1.5} /></span><h3 className="font-display font-semibold">本月还没有已入账费用或退回记录</h3><p className="expense-caption">切换明细月份可查看历史费用。</p></div>}
+        {!rows.length && <div className="expense-empty"><span className="expense-empty-icon"><ReceiptText aria-hidden="true" size={20} strokeWidth={1.5} /></span><h3 className="font-display font-semibold">本月还没有已入账费用或退回记录</h3><p className="expense-caption">切换明细月份可查看历史费用。</p></div>}
         {onPageChange && (page > 1 || nextPage != null) && <div className="expense-pagination"><button type="button" className={buttonClass} disabled={page <= 1} onClick={() => onPageChange(page - 1)}><ArrowLeft aria-hidden="true" size={14} />上一页</button><span className="text-xs text-muted">第 {page} 页</span><button type="button" className={buttonClass} disabled={nextPage == null} onClick={() => nextPage && onPageChange(nextPage)}>下一页<ArrowRight aria-hidden="true" size={14} /></button></div>}
       </>}
     </div>

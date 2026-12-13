@@ -771,6 +771,7 @@ export interface PreorderSource {
 }
 
 export interface FundAccount {
+  last_reconciled_on?: string | null;
   id: number;
   name: string;
   currency: 'CNY' | 'RUB' | 'USDT' | string;
@@ -1117,6 +1118,7 @@ export interface AccountingSummary {
 }
 
 export interface Reconciliation {
+  confirmed_balance?: string | null;
   id: number;
   account_id: number;
   business_date: string;
@@ -1398,6 +1400,7 @@ export interface AccountingTransaction {
 }
 
 export interface AccountingTransactionsResponse {
+  next_page: number | null;
   transactions: AccountingTransaction[];
 }
 

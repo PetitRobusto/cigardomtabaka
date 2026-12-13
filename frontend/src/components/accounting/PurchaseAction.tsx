@@ -1,4 +1,5 @@
 import DateField from '../DateField';
+import { accountOption } from './accountLabel';
 import { useMemo, useState } from 'react';
 import type {
   FundAccount,
@@ -165,77 +166,84 @@ export default function PurchaseAction({
     void run(purchase, () => onReverseReceive(purchase.id, { business_date: input.businessDate, note }));
   };
 
+  const pending = purchases.filter(item => item.status !== 'received');
+  const received = purchases.filter(item => item.status === 'received');
+  const renderPurchase = (purchase: PurchaseOrderAction) => {
+    const input = inputFor(purchase.id);
+    const state = stateFor(purchase.id);
+    const boxes = purchase.items.reduce<number | null>((sum, item) => {
+      if (item.purchase_unit === 'stick') return sum;
+      if (sum === null || item.box_quantity === null || item.box_quantity === undefined || item.packaging_status === 'review_required' || item.review_required) return null;
+      return sum + item.box_quantity;
+    }, 0);
+    const boxesLabel = boxes === null ? '待复核' : `${boxes} 盒`;
+    const packagingReviewRequired = purchase.items.some(item => item.packaging_status === 'review_required' || item.review_required || (item.purchase_unit === 'stick' ? item.quantity_sticks == null && item.quantity == null : item.box_quantity == null));
+    const accountId = selectActiveAccountId(rubAccounts, input.accountId);
+    const calculatedTotal = purchase.items.reduce<bigint | null>((sum, item) => {
+      const row = decimalCents(itemTotal(item));
+      return sum === null || row === null ? null : sum + row;
+    }, 0n);
+    const total = purchase.rub_total ?? (calculatedTotal === null ? null : formatCents(calculatedTotal));
+    const busy = state.status === 'loading';
+    const reverseOpen = Boolean(reverseVisible[purchase.id]);
+    return (
+      <article key={purchase.id} className="rounded-md border border-[#E8E0D6] bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>{purchase.order_number || `采购单 #${purchase.id}`}</strong>
+            <span className="ml-2 text-sm text-[#8A7E6E]">{purchase.status === 'draft' ? '草稿' : purchase.status === 'in_transit' ? '在途' : purchase.status === 'received' ? '已到货' : purchase.status}</span>
+          </div>
+          <div className="text-right text-sm"><span className="text-[#8A7E6E]">RUB 合计 </span><strong>{money(total, 'RUB')}</strong></div>
+        </div>
+        <div className="mt-3 divide-y divide-[#E8E0D6]">
+          {purchase.items.map((item, index) => (
+            <div key={item.id || `${purchase.id}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+              <span>{item.cigar_name || `雪茄 #${item.cigar_id}`}</span>
+              <span className="text-[#8A7E6E]">{item.packaging_status === 'review_required' || item.review_required ? '待复核' : item.purchase_unit === 'stick' ? `${item.quantity_sticks ?? item.quantity ?? '待补'} 支 × ${money(item.unit_price_rub_per_stick, 'RUB')}（按支，到货入散支库存）` : item.box_quantity == null ? '待复核' : `${item.box_quantity} 盒 × ${money(item.unit_price_rub_per_box, 'RUB')}（每盒 ${item.box_size} 支）`}</span>
+            </div>
+          ))}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-3 text-xs text-[#8A7E6E]">
+          <span>canonical 盒数：{boxesLabel}</span>
+          <span>付款金额：按采购单 RUB 合计</span>
+          {packagingReviewRequired && <span role="status" className="text-[#7A1F2E]">包装待复核，请先核对包装信息再付款或确认到货</span>}
+        </div>
+        {purchase.status === 'received' && !reverseOpen ? <div className="mt-4 flex justify-end border-t border-[#E8E0D6] pt-3"><button data-guide="accounting-purchase-reverse-reveal" type="button" onClick={() => setReverseVisible(previous => ({ ...previous, [purchase.id]: true }))} className="text-xs text-[#8A7E6E] underline decoration-dotted underline-offset-4 hover:text-[#7A1F2E]">显示撤销到货</button></div> : <div className="mt-4 grid gap-3 sm:grid-cols-2 sm:items-end">
+          <label className="text-sm">业务日期<DateField data-guide={purchase.status === 'received' ? 'accounting-purchase-reverse-date' : 'accounting-purchase-date'} value={input.businessDate} onChange={event => updateInput(purchase.id, { businessDate: event.target.value })} className="expense-field" /></label>
+          {purchase.status === 'draft' ? (
+            <label className="text-sm">卢布账户<select data-guide="accounting-purchase-account" value={accountId ? String(accountId) : ''} onChange={event => updateInput(purchase.id, { accountId: event.target.value })} className="expense-field"><option value="">选择账户</option>{activeRubAccounts.map(account => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}</select></label>
+          ) : <label className="text-sm">{purchase.status === 'received' ? '撤销原因' : '备注'}<input data-guide={purchase.status === 'received' ? 'accounting-purchase-reverse-reason' : 'accounting-purchase-note'} value={input.note} onChange={event => updateInput(purchase.id, { note: event.target.value })} className="expense-field" /></label>}
+          {purchase.status === 'draft' && <label className="text-sm">备注<input data-guide="accounting-purchase-note" value={input.note} onChange={event => updateInput(purchase.id, { note: event.target.value })} className="expense-field" /></label>}
+          <div className="flex gap-2 sm:justify-end">
+            {purchase.status === 'draft' ? <><span data-guide="accounting-purchase-pay"><button type="button" disabled={busy || !accountId || !input.businessDate} onClick={() => pay(purchase)} className="expense-button expense-button--primary">{busy ? '处理中…' : '付款'}</button></span><button type="button" disabled={busy} onClick={() => cancel(purchase)} className="expense-button expense-button--danger">取消</button></> : purchase.status === 'in_transit' ? <span data-guide="accounting-purchase-receive"><button type="button" disabled={busy || !input.businessDate} onClick={() => receive(purchase)} className="expense-button expense-button--primary">{busy ? '处理中…' : '整单到货'}</button></span> : purchase.status === 'received' ? <><button type="button" disabled={busy} onClick={() => setReverseVisible(previous => ({ ...previous, [purchase.id]: false }))} className="expense-button">收起</button><span data-guide="accounting-purchase-reverse-submit"><button type="button" disabled={busy || !input.businessDate || !input.note.trim()} onClick={() => reverseReceive(purchase)} className="expense-button expense-button--danger">{busy ? '处理中…' : '确认撤销到货'}</button></span></> : null}
+          </div>
+        </div>}
+        {state.status === 'success' && <p role="status" className="mt-3 text-sm text-green-700">已提交</p>}
+        {(state.status === 'error' || state.status === 'conflict') && <p role="alert" className="mt-3 text-sm text-[#7A1F2E]">{state.status === 'conflict' ? '数据已被另一位经营者更新，请刷新后重试。' : state.error?.message}</p>}
+      </article>
+    );
+  };
+
   return (
-    <section tabIndex={-1} data-guide="accounting-actions-purchase" className="rounded-2xl border border-[#E8E0D6] bg-[#FAF8F5] p-5 text-[#2C2416]">
+    <section tabIndex={-1} data-guide="accounting-actions-purchase" className="expense-entry expense-panel p-4">
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs uppercase tracking-[0.18em] text-[#8A7E6E]">Purchase</p>
-          <h2 className="text-xl font-semibold">采购付款与到货</h2>
+          <h2 className="expense-panel-title">采购付款与到货</h2>
           <p className="mt-1 text-sm text-[#8A7E6E]">付款只从卢布账户扣除；到货按整单创建库存批次。</p>
         </div>
         <span className="rounded-full bg-[#F5EFE8] px-3 py-1 text-xs text-[#7A1F2E]">RUB</span>
       </div>
-      {purchases.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-[#E8E0D6] p-4 text-sm text-[#8A7E6E]">暂无待处理采购单</p>
+      {pending.length === 0 ? (
+        <p className="rounded-md border border-dashed border-[#E8E0D6] p-4 text-sm text-[#8A7E6E]">暂无待处理采购单</p>
       ) : (
         <div className="space-y-4">
-          {purchases.map(purchase => {
-            const input = inputFor(purchase.id);
-            const state = stateFor(purchase.id);
-            const boxes = purchase.items.reduce<number | null>((sum, item) => {
-              if (item.purchase_unit === 'stick') return sum;
-              if (sum === null || item.box_quantity === null || item.box_quantity === undefined || item.packaging_status === 'review_required' || item.review_required) return null;
-              return sum + item.box_quantity;
-            }, 0);
-            const boxesLabel = boxes === null ? '待复核' : `${boxes} 盒`;
-            const packagingReviewRequired = purchase.items.some(item => item.packaging_status === 'review_required' || item.review_required || (item.purchase_unit === 'stick' ? item.quantity_sticks == null && item.quantity == null : item.box_quantity == null));
-            const accountId = selectActiveAccountId(rubAccounts, input.accountId);
-            const calculatedTotal = purchase.items.reduce<bigint | null>((sum, item) => {
-              const row = decimalCents(itemTotal(item));
-              return sum === null || row === null ? null : sum + row;
-            }, 0n);
-            const total = purchase.rub_total ?? (calculatedTotal === null ? null : formatCents(calculatedTotal));
-            const busy = state.status === 'loading';
-            const reverseOpen = Boolean(reverseVisible[purchase.id]);
-            return (
-              <article key={purchase.id} className="rounded-xl border border-[#E8E0D6] bg-white p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <strong>{purchase.order_number || `采购单 #${purchase.id}`}</strong>
-                    <span className="ml-2 text-sm text-[#8A7E6E]">{purchase.status === 'draft' ? '草稿' : purchase.status === 'in_transit' ? '在途' : purchase.status}</span>
-                  </div>
-                  <div className="text-right text-sm"><span className="text-[#8A7E6E]">RUB 合计 </span><strong>{money(total, 'RUB')}</strong></div>
-                </div>
-                <div className="mt-3 divide-y divide-[#E8E0D6]">
-                  {purchase.items.map((item, index) => (
-                    <div key={item.id || `${purchase.id}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                      <span>{item.cigar_name || `雪茄 #${item.cigar_id}`}</span>
-                      <span className="text-[#8A7E6E]">{item.packaging_status === 'review_required' || item.review_required ? '待复核' : item.purchase_unit === 'stick' ? `${item.quantity_sticks ?? item.quantity ?? '待补'} 支 × ${money(item.unit_price_rub_per_stick, 'RUB')}（按支，到货入散支库存）` : item.box_quantity == null ? '待复核' : `${item.box_quantity} 盒 × ${money(item.unit_price_rub_per_box, 'RUB')}（每盒 ${item.box_size} 支）`}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-3 text-xs text-[#8A7E6E]">
-                  <span>canonical 盒数：{boxesLabel}</span>
-                  <span>付款金额：按采购单 RUB 合计</span>
-                  {packagingReviewRequired && <span role="status" className="text-[#7A1F2E]">包装待复核：后端 packaging gate 会阻止付款/到货</span>}
-                </div>
-                {purchase.status === 'received' && !reverseOpen ? <div className="mt-4 flex justify-end border-t border-[#E8E0D6] pt-3"><button data-guide="accounting-purchase-reverse-reveal" type="button" onClick={() => setReverseVisible(previous => ({ ...previous, [purchase.id]: true }))} className="text-xs text-[#8A7E6E] underline decoration-dotted underline-offset-4 hover:text-[#7A1F2E]">显示撤销到货</button></div> : <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end">
-                  <label className="text-sm">业务日期<DateField data-guide={purchase.status === 'received' ? 'accounting-purchase-reverse-date' : 'accounting-purchase-date'} value={input.businessDate} onChange={event => updateInput(purchase.id, { businessDate: event.target.value })} className="mt-1 block w-full rounded-lg border border-[#E8E0D6] p-2" /></label>
-                  {purchase.status === 'draft' ? (
-                    <label className="text-sm">卢布账户<select data-guide="accounting-purchase-account" value={accountId ? String(accountId) : ''} onChange={event => updateInput(purchase.id, { accountId: event.target.value })} className="mt-1 block w-full rounded-lg border border-[#E8E0D6] bg-white p-2"><option value="">选择账户</option>{activeRubAccounts.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>
-                  ) : <label className="text-sm">{purchase.status === 'received' ? '撤销原因' : '备注'}<input data-guide={purchase.status === 'received' ? 'accounting-purchase-reverse-reason' : 'accounting-purchase-note'} value={input.note} onChange={event => updateInput(purchase.id, { note: event.target.value })} className="mt-1 block w-full rounded-lg border border-[#E8E0D6] p-2" /></label>}
-                  {purchase.status === 'draft' && <label className="text-sm">备注<input data-guide="accounting-purchase-note" value={input.note} onChange={event => updateInput(purchase.id, { note: event.target.value })} className="mt-1 block w-full rounded-lg border border-[#E8E0D6] p-2" /></label>}
-                  <div className="flex gap-2 sm:justify-end">
-                    {purchase.status === 'draft' ? <><span data-guide="accounting-purchase-pay"><button type="button" disabled={busy || !accountId || !input.businessDate} onClick={() => pay(purchase)} className="rounded-lg bg-[#7A1F2E] px-3 py-2 text-sm text-white disabled:opacity-50">{busy ? '处理中…' : '付款'}</button></span><button type="button" disabled={busy} onClick={() => cancel(purchase)} className="rounded-lg border border-[#7A1F2E] px-3 py-2 text-sm text-[#7A1F2E] disabled:opacity-50">取消</button></> : purchase.status === 'in_transit' ? <span data-guide="accounting-purchase-receive"><button type="button" disabled={busy || !input.businessDate} onClick={() => receive(purchase)} className="rounded-lg bg-[#7A1F2E] px-3 py-2 text-sm text-white disabled:opacity-50">{busy ? '处理中…' : '整单到货'}</button></span> : purchase.status === 'received' ? <><button type="button" disabled={busy} onClick={() => setReverseVisible(previous => ({ ...previous, [purchase.id]: false }))} className="rounded-lg border border-[#E8E0D6] px-3 py-2 text-sm text-[#8A7E6E] disabled:opacity-50">收起</button><span data-guide="accounting-purchase-reverse-submit"><button type="button" disabled={busy || !input.businessDate || !input.note.trim()} onClick={() => reverseReceive(purchase)} className="rounded-lg border border-[#7A1F2E] px-3 py-2 text-sm text-[#7A1F2E] disabled:opacity-50">{busy ? '处理中…' : '确认撤销到货'}</button></span></> : null}
-                  </div>
-                </div>}
-                {state.status === 'success' && <p role="status" className="mt-3 text-sm text-green-700">已提交</p>}
-                {(state.status === 'error' || state.status === 'conflict') && <p role="alert" className="mt-3 text-sm text-[#7A1F2E]">{state.status === 'conflict' ? '数据已被另一位经营者更新，请刷新后重试。' : state.error?.message}</p>}
-              </article>
-            );
-          })}
+          {pending.map(renderPurchase)}
         </div>
       )}
+      {received.length > 0 && <details className="mt-4">
+        <summary className="cursor-pointer py-2 text-sm font-semibold text-accent">最近已到货（{received.length}）</summary>
+        <div className="space-y-4">{received.map(renderPurchase)}</div>
+      </details>}
     </section>
   );
 }

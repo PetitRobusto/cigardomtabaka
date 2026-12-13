@@ -3,13 +3,13 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Prefetch, Q
+from django.db.models import Max, Prefetch, Q
 from django.http import JsonResponse
 
 from accounting.business_time import moscow_business_date
 from accounting.dividend_reads import dividend_summary
 from accounting.decorators import staff_json_required
-from accounting.guards import Day1IncompleteError
+from accounting.guards import Day1IncompleteError, require_day1_completed
 from accounting.day1 import (
     Day1Conflict, Day1ValidationError, Day1VersionConflict,
     confirm_day1, get_day1_state, save_day1_draft,
@@ -41,7 +41,7 @@ from accounting.models import (
     LedgerTransaction, Expense, DividendRound, DividendPayout, FundReceipt,
 )
 from accounting.selectors import (
-    accounting_dashboard, accounting_summary, dashboard_month_stats, monthly_profit,
+    account_snapshot, accounting_dashboard, accounting_summary, dashboard_month_stats, monthly_profit,
 )
 from accounting.monthly_reports import monthly_business_report
 from accounting.serializers import serialize_account, serialize_snapshot, serialize_transaction
@@ -52,6 +52,7 @@ from accounting.services import (
     _record_opening_balance_with_result,
     _transfer_same_currency_with_result,
     confirm_reconciliation,
+    validate_reconciliation_date,
     create_reconciliation,
     reverse_exchange,
 )
@@ -173,6 +174,7 @@ def _serialize_reconciliation(record):
         'system_amount': format(record.system_amount, '.8f'),
         'actual_amount': format(record.actual_amount, '.8f'),
         'difference': format(record.difference, '.8f'),
+        'confirmed_balance': format(record.confirmed_balance, '.8f') if record.confirmed_balance is not None else None,
         'status': record.status,
         'operator_id': record.operator_id,
         'confirmer_id': record.confirmer_id,
@@ -500,8 +502,15 @@ def dashboard(request):
 @staff_json_required
 def accounts(request):
     if request.method == 'GET':
-        accounts = FundAccount.objects.select_related('custodian')
-        return JsonResponse({'accounts': [serialize_account(account) for account in accounts]})
+        accounts = FundAccount.objects.select_related('custodian').annotate(
+            last_reconciled_on=Max('reconciliations__business_date', filter=Q(
+                reconciliations__status=AccountReconciliation.Status.CONFIRMED,
+            )),
+        )
+        return JsonResponse({'accounts': [
+            {**serialize_account(account), 'last_reconciled_on': account.last_reconciled_on}
+            for account in accounts
+        ]})
     if request.method != 'POST':
         return _json_error('请求方法不支持', status=405, code='method_not_allowed')
 
@@ -694,6 +703,22 @@ def overview(request):
     })
 
 
+def _read_page(request):
+    value = request.GET.get('page', '1')
+    if not value.isascii() or not value.isdecimal() or len(value) > 6 or int(value) < 1:
+        raise ApiInputError('页码无效')
+    return int(value)
+
+
+def _page_response(records, page, limit, key, serialize):
+    start = (page - 1) * limit
+    rows = list(records[start:start + limit + 1])
+    return JsonResponse({
+        key: [serialize(row) for row in rows[:limit]],
+        'page': page, 'next_page': page + 1 if len(rows) > limit else None,
+    })
+
+
 @staff_json_required
 def transactions(request):
     if request.method != 'GET':
@@ -728,17 +753,19 @@ def transactions(request):
         if date_from is not None and date_to is not None and date_from > date_to:
             raise ApiInputError('business_date范围无效')
         if request.GET.get('activity') == '1':
-            page = _required_id({'page': request.GET.get('page', '1')}, 'page')
-            if page > 1000000:
-                raise ApiInputError('页码无效')
-            start = (page - 1) * limit
-            rows = list(records.exclude(effective_sequence=None).distinct().order_by(
-                '-business_date', '-effective_sequence', '-id')[start:start + limit + 1])
-            return JsonResponse({'transactions': [
-                {**serialize_transaction(row), 'label': (
-                    '期初亏损调整' if row.source_type == 'loan_opening_loss' else row.get_transaction_type_display()
-                )} for row in rows[:limit]
-            ], 'next_page': page + 1 if len(rows) > limit else None})
+            records = records.exclude(effective_sequence=None).distinct().order_by(
+                '-business_date', '-effective_sequence', '-id',
+            )
+            return _page_response(records, _read_page(request), limit, 'transactions', lambda row: {
+                **serialize_transaction(row),
+                'label': '期初亏损调整' if row.source_type == 'loan_opening_loss' else row.get_transaction_type_display(),
+            })
+        # 旧流水接口保持时间正序。工作台按最新业务日分页，冲正状态已附在原换汇记录上。
+        if 'page' in request.GET:
+            if transaction_type == LedgerTransaction.TransactionType.EXCHANGE:
+                records = records.exclude(source_type='ledger_reversal')
+            records = records.distinct().order_by('-business_date', '-effective_sequence', '-id')
+            return _page_response(records, _read_page(request), limit, 'transactions', serialize_transaction)
         records = records.distinct().order_by(
             'business_date', 'effective_sequence', 'id',
         )[:limit]
@@ -814,6 +841,22 @@ def summary_report(request):
 @staff_json_required
 def reconciliations(request):
     if request.method == 'GET':
+        if 'account_id' in request.GET or 'business_date' in request.GET:
+            try:
+                require_day1_completed()
+                day = _required_business_date(request.GET)
+                validate_reconciliation_date(day)
+                account = FundAccount.objects.get(pk=_required_id(request.GET, 'account_id'))
+                existing = AccountReconciliation.objects.filter(account=account, business_date=day).first()
+                snapshot = account_snapshot(account, as_of_business_date=day)
+                return JsonResponse({
+                    'system_amount': format(snapshot.original_balance, '.8f'),
+                    'reconciliation': _serialize_reconciliation(existing) if existing else None,
+                })
+            except FundAccount.DoesNotExist:
+                return _json_error('资金账户不存在', status=404, code='account_not_found')
+            except (ApiInputError, LedgerError, Day1IncompleteError, ValueError) as error:
+                return error_response(error)
         raw_limit = request.GET.get('limit', '50')
         try:
             limit = int(raw_limit)
@@ -822,10 +865,26 @@ def reconciliations(request):
         if not 1 <= limit <= 500:
             return _json_error('limit 必须在1到500之间')
         records = AccountReconciliation.objects.select_related('account', 'operator')
-        records = records[:limit]
-        return JsonResponse({
-            'reconciliations': [_serialize_reconciliation(record) for record in records],
-        })
+        status = request.GET.get('status')
+        if status is not None:
+            if status not in AccountReconciliation.Status.values:
+                return _json_error('对账状态无效')
+            records = records.filter(status=status)
+        month = request.GET.get('month')
+        if month is not None:
+            try:
+                start = date.fromisoformat(f'{month}-01')
+                if start.strftime('%Y-%m') != month:
+                    raise ValueError
+            except ValueError:
+                return _json_error('月份无效')
+            records = records.filter(business_date__year=start.year, business_date__month=start.month)
+        try:
+            page = _read_page(request)
+        except ApiInputError as error:
+            return _json_error(str(error))
+        return _page_response(records.order_by('-business_date', '-id'), page, limit,
+                              'reconciliations', _serialize_reconciliation)
     if request.method != 'POST':
         return _json_error('请求方法不支持', status=405, code='method_not_allowed')
     try:
@@ -834,7 +893,11 @@ def reconciliations(request):
         note = payload.get('note', '')
         if not isinstance(note, str):
             raise ApiInputError('note无效')
+        quick = payload.get('confirm_if_matched', False)
+        if type(quick) is not bool:
+            raise ApiInputError('confirm_if_matched 必须是布尔值')
         result = create_reconciliation(
+            confirm_if_matched=quick,
             account=FundAccount.objects.get(pk=_required_id(payload, 'account_id')),
             business_date=_required_business_date(payload),
             actual_amount=_required_decimal_string(payload, 'actual_amount'),
@@ -852,7 +915,7 @@ def reconciliations(request):
         return error_response(
             ApiInputError('资金账户不存在', code='account_not_found'),
         )
-    except (ApiInputError, LedgerError, InvalidOperation, ValueError) as error:
+    except (ApiInputError, LedgerError, Day1IncompleteError, InvalidOperation, ValueError) as error:
         return error_response(error)
 
 
@@ -861,8 +924,9 @@ def reconciliation_confirm(request, reconciliation_id):
     if request.method != 'POST':
         return _json_error('请求方法不支持', status=405, code='method_not_allowed')
     try:
-        _json_object(request)
+        payload = _json_object(request)
         result = confirm_reconciliation(
+            actual_amount=_required_decimal_string(payload, 'actual_amount'),
             reconciliation_id=reconciliation_id,
             operator=request.accounting_operator,
             idempotency_key=_idempotency_key(request),
@@ -873,7 +937,7 @@ def reconciliation_confirm(request, reconciliation_id):
         return _json_error(error, status=409, code='reconciliation_conflict')
     except OperationalError:
         return _json_error('账务系统繁忙，请重试', status=503, code='busy')
-    except (ApiInputError, LedgerError, InvalidOperation, ValueError) as error:
+    except (ApiInputError, LedgerError, Day1IncompleteError, InvalidOperation, ValueError) as error:
         return error_response(error)
 
 

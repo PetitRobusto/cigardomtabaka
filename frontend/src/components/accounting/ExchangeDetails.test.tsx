@@ -23,9 +23,9 @@ describe('换汇明细列表', () => {
     />);
     expect(html).toContain('换汇明细');
     expect(html).toContain('人民币账户 · CNY');
-    expect(html).toContain('100.00 CNY');
+    expect(html).toContain('¥100.00');
     expect(html).toContain('1,200.00 RUB');
-    expect(html).toContain('12.0000 RUB / 原币');
+    expect(html).toContain('12.0000 RUB / CNY');
     expect(html).toContain('撤回');
   });
 

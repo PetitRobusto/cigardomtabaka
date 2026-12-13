@@ -4,13 +4,13 @@ import { apiErrorMessage, fetchAccountingActivity } from '../../api';
 import type { FundAccount } from '../../types';
 import { formatDecimalAmount } from '../../utils/decimalDisplay';
 
-export default function AccountingActivity({ month, accounts }: { month: string; accounts: FundAccount[] }) {
+export default function AccountingActivity({ month, accounts, scope }: { month: string; accounts: FundAccount[]; scope?: { accountId: number; through: string } }) {
   const [page, setPage] = useState(1);
-  const query = useQuery({ queryKey: ['accounting-activity', month, page], queryFn: () => fetchAccountingActivity(month, page) });
-  return <section className="my-5 rounded-md border border-border bg-white p-4 text-sm">
-    <h2 className="font-display text-lg font-semibold">{month} 账务流水</h2>
+  const query = useQuery({ queryKey: ['accounting-activity', month, page, scope], queryFn: () => scope ? fetchAccountingActivity(month, page, scope) : fetchAccountingActivity(month, page) });
+  return <section className="border-t border-border p-4 text-sm [overflow-wrap:anywhere]">
+    <h2 className="expense-panel-title">{scope ? '截至 ' + scope.through + ' 的账户' : month + ' '}账务流水</h2>
     {query.isError ? <p role="alert">{apiErrorMessage(query.error, '流水加载失败')}</p> : !query.data ? <p>正在读取…</p> : <>
-      {!query.data.transactions.length && <p>本月暂无流水。</p>}
+      {!query.data.transactions.length && <p>暂无流水。</p>}
       {query.data.transactions.map(t => {
         const cash = t.postings.filter(p => p.account_id !== null);
         const interest = t.postings.find(p => p.category === 'interest_expense');

@@ -86,7 +86,7 @@ describe('换汇二次确认', () => {
     expect(html).toContain('卢布银行卡 · RUB');
     expect(html).toContain('100.00 CNY');
     expect(html).toContain('1,200.00 RUB');
-    expect(html).toContain('12.0000 RUB / 原币');
+    expect(html).toContain('12.0000 RUB / CNY');
     expect(html).toContain('确认换汇并入账');
   });
 });

@@ -522,6 +522,9 @@ class AccountReconciliation(models.Model):
     system_amount = models.DecimalField('系统余额', max_digits=20, decimal_places=8)
     actual_amount = models.DecimalField('实际余额', max_digits=20, decimal_places=8)
     difference = models.DecimalField('差异', max_digits=20, decimal_places=8)
+    # 初次快照永不覆盖。旧记录没有复核金额，继续按原快照展示。
+    confirmed_balance = models.DecimalField('复核相符余额', max_digits=20, decimal_places=8, null=True, blank=True)
+
     status = models.CharField(
         '状态', max_length=12, choices=Status.choices, default=Status.PENDING,
     )

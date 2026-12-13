@@ -100,7 +100,7 @@ export default function ContextTour({ stepId, onAction, onMissingTarget, busy = 
 
   const next = () => index === steps.length - 1 ? onAction('finish') : setIndex(value => value + 1);
   return (
-    <div className="fixed inset-0 z-[75] pointer-events-none" aria-hidden={false}>
+    <div className="fixed inset-0 z-[110] pointer-events-none" aria-hidden={false}>
       <div ref={dialogRef} className="pointer-events-auto fixed bottom-5 left-1/2 w-[min(390px,calc(100vw-2rem))] -translate-x-1/2 rounded-2xl border-2 border-accent bg-white p-5 shadow-2xl" role="dialog" aria-modal="true" aria-labelledby="context-tour-title">
         <button ref={closeRef} type="button" aria-label="关闭页面引导" disabled={busy} onClick={() => onAction('close')} className="absolute right-3 top-3 rounded p-1 text-xl leading-none text-muted hover:bg-accent-light">×</button>
         <p className="text-[11px] font-bold uppercase tracking-[.15em] text-gold">页面引导 · {index + 1} / {steps.length}</p>

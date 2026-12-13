@@ -22,17 +22,16 @@ export default function DividendDetails({ month, accounts, businessDate, onChang
     void client.invalidateQueries({ queryKey: ['dividend-rounds'] });
     try { onChanged?.(); } catch { setNotice('记账成功；页面刷新失败，请点击重新加载。'); }
   };
-  return <section id="dividend-details" className="mt-5 min-w-0 overflow-hidden rounded-md border border-border bg-white shadow-sm">
+  return <section id="dividend-details" className="expense-panel">
     <div inert={Boolean(payout)}>
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border px-5 py-4">
+      <div className="expense-panel-head">
         <div><h2 className="font-display text-lg font-semibold">分红明细</h2><p className="mt-1 text-xs text-muted">{month} · 按分配或实际领取日期筛选，展开查看付款详情。</p></div>
         <div className="text-right text-xs text-muted">记录数 <strong className="ml-1 font-mono text-sm text-fg">{query.isPending ? '…' : query.data?.count ?? '—'}</strong> 笔</div>
       </div>
       {notice && <p role="status" className="px-5 pt-3 text-sm text-success">{notice}</p>}
       {query.error && <p role="alert" className="m-5 text-sm text-accent">{parseAccountingApiError(query.error).message}<button type="button" onClick={() => void query.refetch()} className={dividendSecondaryClass}>重新加载</button></p>}
       {query.isPending ? <p role="status" className="px-5 py-8 text-center text-sm text-muted">分红明细加载中…</p> : !query.error && query.data?.rounds.length === 0 ? <p className="px-5 py-8 text-center text-sm text-muted">{month} 暂无分红记录</p> : !query.error && <>
-        <p className="px-5 pt-2 text-xs text-muted sm:hidden">可横向滑动查看完整表格</p>
-        <div className="overflow-x-auto"><table aria-label="分红明细" className="w-full min-w-[740px] text-left text-sm">
+        <div className="overflow-x-auto"><table aria-label="分红明细" className="finance-table w-full text-left text-sm">
           <thead className="border-b border-border bg-[#FFFDFA] text-[11px] text-muted"><tr>{['分配日期', '总分配', '合伙人', '付款账户', '备注', '支付状态', '详情'].map((label, index) => <th key={label} className={`whitespace-nowrap px-4 py-2.5 font-semibold ${index === 1 ? 'text-right' : ''}`}>{label}</th>)}</tr></thead>
           <tbody>{query.data?.rounds.map(round => {
             const pending = dividendCents(round.pending_cny) ?? 0n;
@@ -41,13 +40,13 @@ export default function DividendDetails({ month, accounts, businessDate, onChang
             const accountNames = [...new Set(round.payouts.map(item => item.fund_account_name))];
             return <Fragment key={round.id}>
               <tr className="border-b border-border hover:bg-[#FFFCF9]">
-                <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs">{round.business_date}</td>
-                <td className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs font-semibold">{money(round.total_cny)}</td>
-                <td className="px-4 py-2.5 text-xs">{round.partners.map(partner => partner.name).join('、')}</td>
-                <td className="px-4 py-2.5 text-xs">{accountNames.join('、') || '尚未付款'}</td>
-                <td className="max-w-40 truncate px-4 py-2.5 text-xs text-muted" title={round.note}>{round.note || '—'}</td>
-                <td className="px-4 py-2.5"><span className={`whitespace-nowrap rounded-full px-2 py-1 text-[11px] ${pending === 0n ? 'bg-[#E9F1EB] text-[#3D6B4F]' : partial ? 'bg-[#EAF0F4] text-[#466681]' : 'bg-[#F9EEE6] text-[#A75B27]'}`}>{status}</span></td>
-                <td className="px-4 py-2.5"><button type="button" aria-expanded={expanded === round.id} onClick={() => setExpanded(expanded === round.id ? null : round.id)} className="whitespace-nowrap text-xs font-semibold text-accent hover:underline">{expanded === round.id ? '收起详情' : '查看详情'}</button></td>
+                <td data-label="分配日期" className="whitespace-nowrap px-4 py-2.5 font-mono text-xs">{round.business_date}</td>
+                <td data-label="总分配" className="whitespace-nowrap px-4 py-2.5 text-right font-mono text-xs font-semibold">{money(round.total_cny)}</td>
+                <td data-label="合伙人" className="px-4 py-2.5 text-xs">{round.partners.map(partner => partner.name).join('、')}</td>
+                <td data-label="付款账户" className="px-4 py-2.5 text-xs">{accountNames.join('、') || '尚未付款'}</td>
+                <td data-label="备注" className="max-w-40 truncate px-4 py-2.5 text-xs text-muted" title={round.note}>{round.note || '—'}</td>
+                <td data-label="支付状态" className="px-4 py-2.5"><span className={`whitespace-nowrap rounded-full px-2 py-1 text-[11px] ${pending === 0n ? 'bg-[#E9F1EB] text-[#3D6B4F]' : partial ? 'bg-[#EAF0F4] text-[#466681]' : 'bg-[#F9EEE6] text-[#A75B27]'}`}>{status}</span></td>
+                <td data-label="详情" className="px-4 py-2.5"><button type="button" aria-expanded={expanded === round.id} onClick={() => setExpanded(expanded === round.id ? null : round.id)} className="whitespace-nowrap text-xs font-semibold text-accent hover:underline">{expanded === round.id ? '收起详情' : '查看详情'}</button></td>
               </tr>
               {expanded === round.id && <tr className="border-b border-border bg-[#FFFDFA]"><td colSpan={7} className="px-4 py-3">
                 <div className="rounded border border-dashed border-border p-3 text-xs">

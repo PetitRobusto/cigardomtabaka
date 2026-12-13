@@ -210,11 +210,11 @@ export const recordOperatingLoan = (payload: Record<string, unknown>) =>
   writeIncomeRequest<{ command_id: number }, typeof payload>('operating-loan', payload, config =>
     api.post('/accounting/loans/', payload, config));
 
-export const fetchAccountingActivity = (month: string, page: number): Promise<{
+export const fetchAccountingActivity = (month: string, page: number, scope?: { accountId: number; through: string }): Promise<{
   transactions: (AccountingTransaction & { label: string })[]; next_page: number | null;
 }> => api.get('/accounting/transactions/', { params: {
-  activity: '1', page, limit: 20, business_date_from: month + '-01',
-  business_date_to: new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10),
+  activity: '1', page, limit: 20, account_id: scope?.accountId, business_date_from: scope ? undefined : month + '-01',
+  business_date_to: scope?.through ?? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0)).toISOString().slice(0, 10),
 } }).then(response => response.data);
 
 export const recordDividendIncomeOffset = (roundId: number, payload: Omit<DividendPayoutPayload, 'fund_account_id'> & { income_reference: string }) => {
@@ -263,17 +263,23 @@ export const fetchMonthlyProfit = (month: string): Promise<MonthlyProfitReport> 
 export const fetchMonthlyBusinessReport = (month: string): Promise<MonthlyBusinessReport> =>
   api.get('/accounting/reports/monthly-business/', { params: { month } }).then(r => r.data);
 
-export const fetchReconciliations = (): Promise<Reconciliation[]> =>
-  api.get('/accounting/reconciliations/').then(r => r.data.reconciliations || []);
+export const fetchReconciliations = (status: 'pending' | 'confirmed', page: number, month?: string) =>
+  api.get<{ reconciliations: Reconciliation[]; next_page: number | null }>('/accounting/reconciliations/', {
+    params: { status, page, month, limit: status === 'pending' ? 3 : 20 },
+  }).then(r => r.data);
 
-export const createReconciliation = (payload: { account_id: number; business_date: string; actual_amount: string; note: string }): Promise<Reconciliation> =>
+export const previewReconciliation = (account_id: number, business_date: string): Promise<{
+  system_amount: string; reconciliation: Reconciliation | null;
+}> => api.get('/accounting/reconciliations/', { params: { account_id, business_date } }).then(r => r.data);
+
+export const createReconciliation = (payload: { confirm_if_matched?: boolean; account_id: number; business_date: string; actual_amount: string; note: string }): Promise<Reconciliation> =>
   writeWithIdempotency<{ reconciliation: Reconciliation }>('create-reconciliation', payload, config =>
     api.post('/accounting/reconciliations/', payload, config),
   ).then(r => r.reconciliation);
 
-export const confirmReconciliation = (id: number): Promise<Reconciliation> =>
-  writeWithIdempotency<{ reconciliation: Reconciliation }>(`confirm-reconciliation-${id}`, {}, config =>
-    api.post(`/accounting/reconciliations/${id}/confirm/`, {}, config),
+export const confirmReconciliation = (id: number, actual_amount: string): Promise<Reconciliation> =>
+  writeWithIdempotency<{ reconciliation: Reconciliation }>(`confirm-reconciliation-${id}`, { actual_amount }, config =>
+    api.post(`/accounting/reconciliations/${id}/confirm/`, { actual_amount }, config),
   ).then(r => r.reconciliation);
 
 // Accounting action helpers.
@@ -290,7 +296,7 @@ export const refundExpense = (id: number, payload: ExpenseRefundPayload): Promis
     api.post(`/accounting/expenses/${id}/refund/`, payload, config),
   ).then(r => r.expense);
 
-export const fetchAccountingExchangeTransactions = (month?: string): Promise<AccountingTransaction[]> => {
+export const fetchAccountingExchangeTransactions = (month: string, page = 1): Promise<AccountingTransactionsResponse> => {
   const year = month ? Number(month.slice(0, 4)) : NaN;
   const monthNumber = month ? Number(month.slice(5, 7)) : NaN;
   const dateFrom = month ? `${month}-01` : undefined;
@@ -298,8 +304,8 @@ export const fetchAccountingExchangeTransactions = (month?: string): Promise<Acc
     ? new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10)
     : undefined;
   return api.get<AccountingTransactionsResponse>('/accounting/transactions/', {
-    params: { transaction_type: 'exchange', business_date_from: dateFrom, business_date_to: dateTo, limit: 100 },
-  }).then(response => response.data.transactions || []);
+    params: { transaction_type: 'exchange', business_date_from: dateFrom, business_date_to: dateTo, page, limit: 20 },
+  }).then(response => response.data);
 };
 
 export const reverseExpense = (id: number, payload: { business_date: string; note: string }): Promise<unknown> =>

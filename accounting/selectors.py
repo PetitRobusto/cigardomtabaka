@@ -355,6 +355,7 @@ def accounting_dashboard(*, as_of):
             'system_amount': row.system_amount,
             'actual_amount': row.actual_amount,
             'difference': row.difference,
+            'confirmed_balance': row.confirmed_balance,
             'status': row.status,
         }
         for row in reconciliation_rows[:5]

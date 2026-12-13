@@ -278,13 +278,14 @@ class Day1ApiTest(TestCase):
         self.assertEqual(self.confirm().status_code, 200)
         account = FundAccount.objects.filter(currency='CNY').first()
         future = moscow_business_date() + timedelta(days=1)
-        create_reconciliation(
-            account=account,
-            business_date=future,
-            actual_amount='100.00',
-            operator=self.staff,
-            idempotency_key='future-reconciliation',
-        )
+        with patch('accounting.services.moscow_business_date', return_value=future):
+            create_reconciliation(
+                account=account,
+                business_date=future,
+                actual_amount='100.00',
+                operator=self.staff,
+                idempotency_key='future-reconciliation',
+            )
 
         response = self.client.get('/api/accounting/dashboard/')
 

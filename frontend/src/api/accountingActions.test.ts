@@ -131,13 +131,13 @@ describe('accounting action API contracts', () => {
   it('loads exchange transactions for the selected month', async () => {
     client.get.mockReturnValueOnce(response({ transactions: [{ id: 1, transaction_type: 'exchange' }] }));
 
-    await expect(fetchAccountingExchangeTransactions('2026-08')).resolves.toEqual([{ id: 1, transaction_type: 'exchange' }]);
+    await expect(fetchAccountingExchangeTransactions('2026-08')).resolves.toEqual({ transactions: [{ id: 1, transaction_type: 'exchange' }] });
     expect(client.get).toHaveBeenCalledWith('/accounting/transactions/', {
       params: {
         transaction_type: 'exchange',
         business_date_from: '2026-08-01',
         business_date_to: '2026-08-31',
-        limit: 100,
+        page: 1, limit: 20,
       },
     });
   });
@@ -165,10 +165,10 @@ describe('accounting action API contracts', () => {
       .mockReturnValueOnce(response({ reconciliation: { id: 71, status: 'confirmed' } }));
 
     await expect(createReconciliation(payload)).resolves.toMatchObject({ id: 71, status: 'pending' });
-    await expect(confirmReconciliation(71)).resolves.toMatchObject({ id: 71, status: 'confirmed' });
+    await expect(confirmReconciliation(71, '100.00')).resolves.toMatchObject({ id: 71, status: 'confirmed' });
 
     expect(client.post).toHaveBeenNthCalledWith(1, '/accounting/reconciliations/', payload, expect.anything());
-    expect(client.post).toHaveBeenNthCalledWith(2, '/accounting/reconciliations/71/confirm/', {}, expect.anything());
+    expect(client.post).toHaveBeenNthCalledWith(2, '/accounting/reconciliations/71/confirm/', { actual_amount: '100.00' }, expect.anything());
   });
   it('posts CNY or USDT to RUB with Decimal strings and an idempotency header', async () => {
     client.post.mockReturnValueOnce(response({ transaction: { id: 1 } }));

@@ -52,6 +52,7 @@ class AccountingApiPermissionTest(TestCase):
                 'name': 'API 人民币现金',
                 'currency': 'CNY',
                 'custodian_id': staff.pk,
+                'last_reconciled_on': None,
                 'is_active': True,
             },
             {
@@ -59,6 +60,7 @@ class AccountingApiPermissionTest(TestCase):
                 'name': '停用卢布账户',
                 'currency': 'RUB',
                 'custodian_id': None,
+                'last_reconciled_on': None,
                 'is_active': False,
             },
         ]})
@@ -390,6 +392,16 @@ class AccountingApiPermissionTest(TestCase):
         self.assertEqual(invalid_type.status_code, 400)
         self.assertEqual(inverted_dates.status_code, 400)
         self.assertEqual(len(limited.json()['transactions']), 1)
+        url = '/api/accounting/transactions/?limit=1&page='
+        newest = self.client.get(url + '1').json()
+        self.assertEqual(newest['transactions'], response.json()['transactions'][1:])
+        self.assertEqual(newest['next_page'], 2)
+        oldest = self.client.get(url + '2').json()
+        self.assertEqual(oldest['transactions'], limited.json()['transactions'])
+        self.assertIsNone(oldest['next_page'])
+        self.assertEqual(self.client.get(url + '1&transaction_type=exchange').json()['transactions'],
+                         exchange_filtered.json()['transactions'])
+        self.assertEqual(self.client.get(url + '0').status_code, 400)
         self.assertEqual(invalid_limit.status_code, 400)
         self.assertEqual(excessive_limit.status_code, 400)
 

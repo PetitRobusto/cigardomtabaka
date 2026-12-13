@@ -9,7 +9,7 @@ import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { moscowBusinessDate } from '../../utils/businessDate';
 import { formatDecimalAmount } from '../../utils/decimalDisplay';
 
-const money = (amount: string, currency = 'CNY') => `${formatDecimalAmount(amount, currency)} ${currency}`;
+const money = (amount: string, currency = 'CNY') => currency === 'CNY' ? `¥${formatDecimalAmount(amount, currency)}` : `${formatDecimalAmount(amount, currency)} ${currency}`;
 
 export default function OtherIncomeDetails({ month, data, loading, error, page, onPageChange, onChanged }: {
   month: string; data?: OtherIncomesResponse; loading: boolean; error?: string; page: number;
@@ -29,12 +29,12 @@ export default function OtherIncomeDetails({ month, data, loading, error, page, 
       {loading && <p role="status" className="p-5 text-sm text-muted">收入明细加载中…</p>}
       {error && <p role="alert" className="expense-hint expense-hint--danger m-4">{error}</p>}
       {!loading && !error && <>
-        <div className="expense-table-head" aria-hidden="true"><span>日期</span><span>分类 / 状态</span><span>说明</span><span className="text-right">原币金额</span><span className="text-right">人民币账面</span><span>收款账户</span><span /></div>
+        <div className="expense-table-head" aria-hidden="true"><span>日期</span><span>分类 / 状态</span><span>说明</span><span>收款账户</span><span className="text-right">人民币账面 / 原币</span><span /></div>
         <ul>{rows.map(row => <li className="expense-row" key={row.key}>
-          <time className="expense-row-date" dateTime={row.business_date}>{row.business_date.slice(5).replace('-', '/')}</time>
+          <time className="expense-row-date" dateTime={row.business_date}>{row.business_date}</time>
           <div className="expense-row-category"><span className="expense-category expense-category--financial">{row.income_group_label || row.category_label}</span><span className={`expense-status expense-status--${row.reversed || row.status === 'reversed' ? 'reversed' : 'full'}`}>{row.reversed ? '冲正' : row.status === 'reversed' ? '已冲正' : '已入账'}</span></div>
-          <div className="expense-row-description"><p className="expense-caption">{row.subcategory_label || `${row.category_label}（历史未细分）`}</p><p className="whitespace-pre-wrap">{row.note}</p>{row.reversed && <p className="expense-caption">原收入日期 {row.originalDate}</p>}</div>
-          <div className="expense-row-amounts"><p className="expense-row-original">{row.reversed ? '−' : ''}{money(row.amount, row.currency)}</p><p className="expense-row-cny">{row.reversed ? '−' : ''}{money(row.amount_cny)}</p></div>
+          <div className="expense-row-description"><p>{row.subcategory_label || `${row.category_label}（历史未细分）`}</p><p className="expense-caption whitespace-pre-wrap">{row.note}</p>{row.reversed && <p className="expense-caption">原收入日期 {row.originalDate}</p>}</div>
+          <div className="expense-row-amounts">{row.currency !== 'CNY' && <p className="expense-row-original">{row.reversed ? '−' : ''}{money(row.amount, row.currency)}</p>}<p className="expense-row-cny">{row.reversed ? '−' : ''}{money(row.amount_cny)}</p></div>
           <p className="expense-row-account">{row.fund_account_name}</p>
           <div className="expense-row-actions"><button className="expense-icon-button" onClick={() => setSelected(row.incomeId)} aria-label={`${row.reversed ? '冲正' : '收入'} ${row.id} 详情`} title="查看收入详情"><ReceiptText size={16} /></button></div>
         </li>)}</ul>

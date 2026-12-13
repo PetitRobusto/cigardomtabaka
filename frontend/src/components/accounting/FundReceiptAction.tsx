@@ -7,8 +7,8 @@ import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { moscowBusinessDate } from '../../utils/businessDate';
 import { formatCny } from '../sales/salesState';
 
-const buttonClass = 'min-h-11 rounded border border-border px-3 py-2 text-sm font-semibold disabled:opacity-50';
-const inputClass = 'mt-1 block min-h-11 w-full rounded border border-border bg-white px-3 py-2 text-base';
+const buttonClass = 'expense-button';
+const inputClass = 'expense-field';
 
 export default function FundReceiptAction({ accounts, disabled = false, onChanged }: {
   accounts: FundAccount[]; disabled?: boolean; onChanged: () => void;
@@ -37,7 +37,7 @@ export default function FundReceiptAction({ accounts, disabled = false, onChange
     try { onChanged(); } catch { setNotice('人民币已入账，请刷新页面查看余额。'); }
   };
   const ready = !loading && !error && Boolean(data);
-  return <div className="border-t border-border p-4">
+  return <div className="border-t border-border px-4 py-3">
     <div inert={open || history}>
       <div className="flex flex-wrap gap-2">
         <button type="button" className={buttonClass} disabled={disabled} onClick={() => { setNotice(''); setOpen(true); }}>合伙人投入</button>
@@ -72,12 +72,12 @@ function ReceiptHistoryDialog({ onClose, children }: { onClose: () => void; chil
     return () => { document.body.style.overflow = previous; };
   }, []);
 
-  return createPortal(<div className="fixed inset-0 z-[70] flex items-end justify-center bg-fg/40 sm:items-center sm:p-4"
+  return createPortal(<div className="expense-modal-backdrop"
     onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="fund-receipt-history-title"
-      className="flex max-h-[100dvh] w-full max-w-2xl flex-col rounded-t-lg border border-border bg-white shadow-xl outline-none sm:max-h-[90dvh] sm:rounded-lg">
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <h2 id="fund-receipt-history-title" className="font-display text-lg font-semibold">入账记录</h2>
+      className="expense-modal expense-modal-wide">
+      <header className="expense-modal-head">
+        <h2 id="fund-receipt-history-title" className="expense-modal-title">入账记录</h2>
         <button type="button" className={buttonClass} onClick={onClose} aria-label="关闭入账记录">关闭</button>
       </header>
       <div className="min-h-0 space-y-3 overflow-y-auto p-4">{children}</div>
@@ -125,10 +125,10 @@ function ReceiptDialog({ accounts, contributors, loading, loadError, retry, onCl
     inFlight.current = false; setBusy(false); onDone();
   };
 
-  return createPortal(<div className="fixed inset-0 z-[70] flex items-end justify-center bg-fg/40 sm:items-center sm:p-4">
+  return createPortal(<div className="expense-modal-backdrop">
     <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="fund-receipt-title"
-      className="flex max-h-[100dvh] w-full max-w-lg flex-col rounded-t-lg border border-border bg-white shadow-xl outline-none sm:max-h-[90dvh] sm:rounded-lg">
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3"><h2 id="fund-receipt-title" className="font-display text-lg font-semibold">{confirmation ? '确认合伙人投入' : '合伙人投入'}</h2><button type="button" className={buttonClass} disabled={busy} onClick={close} aria-label="关闭合伙人投入">关闭</button></header>
+      className="expense-modal">
+      <header className="expense-modal-head"><h2 id="fund-receipt-title" className="expense-modal-title">{confirmation ? '确认合伙人投入' : '合伙人投入'}</h2><button type="button" className={buttonClass} disabled={busy} onClick={close} aria-label="关闭合伙人投入">关闭</button></header>
       <div className="min-h-0 space-y-4 overflow-y-auto p-4">
         <p className="text-sm text-muted">记录投入公司的资金，不计收入和利润。到账后可继续换汇买货。</p>
         {confirmation ? <dl className="space-y-3 rounded border border-border bg-cream p-4 text-sm">
@@ -153,8 +153,8 @@ function ReceiptDialog({ accounts, contributors, loading, loadError, retry, onCl
       </div>
       <footer className="flex shrink-0 gap-3 border-t border-border px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
         <button type="button" className={`${buttonClass} flex-1`} disabled={busy} onClick={() => { if (confirmation) { setConfirmation(null); setError(''); } else close(); }}>{confirmation ? '返回修改' : '取消'}</button>
-        {confirmation ? <button type="button" disabled={busy} className={`${buttonClass} flex-[2] border-accent bg-accent text-white`} onClick={() => void confirm()}>{busy ? '入账中…' : '确认入账'}</button>
-          : <button type="submit" form="fund-receipt-form" disabled={!valid} className={`${buttonClass} flex-[2] border-accent bg-accent text-white`}>核对入账信息</button>}
+        {confirmation ? <button type="button" disabled={busy} className={`${buttonClass} flex-[2] expense-button--primary`} onClick={() => void confirm()}>{busy ? '入账中…' : '确认入账'}</button>
+          : <button type="submit" form="fund-receipt-form" disabled={!valid} className={`${buttonClass} flex-[2] expense-button--primary`}>核对入账信息</button>}
       </footer>
     </div>
   </div>, document.body);

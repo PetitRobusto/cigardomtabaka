@@ -7,7 +7,7 @@ import AccountingDashboardPage from './AccountingDashboardPage';
 import { moscowBusinessMonth } from '../utils/businessDate';
 
 const api = vi.hoisted(() => ({
-  fetchAccountingActivity: vi.fn().mockResolvedValue({ transactions: [], next_page: null }),
+  fetchLoanRegister: vi.fn(), fetchAccountingActivity: vi.fn(),
   fetchDashboardMonthStats: vi.fn(), fetchAccountingDashboard: vi.fn(), fetchAccountingAccounts: vi.fn(), fetchAccountingActions: vi.fn(),
   fetchAccountingSummary: vi.fn(), fetchMonthlyProfit: vi.fn(), fetchMonthlyBusinessReport: vi.fn(), fetchReconciliations: vi.fn(),
   fetchOtherIncomes: vi.fn(), fetchAccountingExpenses: vi.fn(), fetchAccountingExchangeTransactions: vi.fn(), recordExpense: vi.fn(),
@@ -17,7 +17,9 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../api', () => api);
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => ({ setMeta: api.setMeta }) }));
-vi.mock('../components/sales/AccountingPanel', () => ({ default: () => null }));
+vi.mock('../components/sales/AccountingPanel', () => ({
+  default: ({ beforeReconciliation }: { beforeReconciliation: React.ReactNode }) => beforeReconciliation,
+}));
 vi.mock('../components/accounting/MonthlyBusinessReportPanel', () => ({ default: () => null }));
 vi.mock('../components/accounting/OtherIncomeDetails', () => ({ default: () => null }));
 vi.mock('../components/accounting/ExpenseDetails', () => ({ default: () => null }));
@@ -36,10 +38,11 @@ function GuideNavigation() {
 describe('财务默认动作及刷新', () => {
   it('默认费用；成功更新相关查询不重置月份和输入；同页换汇引导仍能打开', async () => {
     vi.clearAllMocks();
-    vi.stubGlobal('localStorage', { getItem: () => null });
     const accounts = [{ id: 1, name: '公司人民币', currency: 'CNY', custodian_id: null, is_active: true }];
     api.fetchAccountingDashboard.mockResolvedValue({ day1_status: 'completed', requires_day1: false, accounts,
       stats: { total_funds_cny: '100.00', net_assets_cny: '65.00', operating_assets_cny: '70.00', customer_prepayments_cny: '30.00', dividend_payable_cny: '5.00', rub_exchange_rate: '13.0000', inventory_book_cost_cny: '0.00', month_net_profit_cny: '-25.00', accounts_receivable_cny: '0.00', pending_collection_cny: '45.00', pending_collection_order_count: 2 } });
+    api.fetchLoanRegister.mockResolvedValue({ loans: [], receipts: [], handlers: [], initialized: false });
+    api.fetchAccountingActivity.mockResolvedValue({ transactions: [], next_page: null });
     const currentStats = { operating_assets_cny: '70.00', inventory_book_cost_cny: '20.00', cny_funds_total: '50.00',
       pending_collection_cny: '45.00', pending_collection_order_count: 2, rub_exchange_rate: '13.0000', month_net_profit_cny: '-25.00' };
     const previousStats = { operating_assets_cny: '110.00', inventory_book_cost_cny: '11.00', cny_funds_total: '22.00',
@@ -52,10 +55,10 @@ describe('财务默认动作及刷新', () => {
     api.fetchAccountingSummary.mockResolvedValue({});
     api.fetchMonthlyProfit.mockResolvedValue({ net_profit_cny: '0.00' });
     api.fetchMonthlyBusinessReport.mockResolvedValue({ profit: { net_operating_profit_cny: '0.00' } });
-    api.fetchReconciliations.mockResolvedValue([]);
+    api.fetchReconciliations.mockResolvedValue({ reconciliations: [] });
     api.fetchAccountingExpenses.mockResolvedValue({ expenses: [] });
     api.fetchOtherIncomes.mockResolvedValue({ incomes: [], reversals: [], summary: { received_cny: '0.00', reversed_cny: '0.00', net_cny: '0.00' } });
-    api.fetchAccountingExchangeTransactions.mockResolvedValue([]);
+    api.fetchAccountingExchangeTransactions.mockResolvedValue({ transactions: [], next_page: 2 });
     api.recordExpense.mockResolvedValue({ id: 3 });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 300000 } } });
     client.setQueryData(['dividend-rounds', 2], { old: true });
@@ -64,32 +67,55 @@ describe('财务默认动作及刷新', () => {
     render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/accounting']}><GuideNavigation /><AccountingDashboardPage /></MemoryRouter></QueryClientProvider>);
     await screen.findByRole('heading', { name: '记录经营费用' });
     expect(screen.getByText('待收金额')).toBeTruthy();
-    const operatingAssetsCard = screen.getByText('经营资产').parentElement as HTMLElement;
+    const operatingAssetsCard = screen.getByText('经营资产').closest('.finance-stat') as HTMLElement;
     expect(await within(operatingAssetsCard).findByText('¥70.00')).toBeTruthy();
     expect(within(operatingAssetsCard).getByText('资金账面成本 + 库存 + 在途采购 + 应收款 − 客户预收款；分红实际支付后扣减')).toBeTruthy();
     expect(screen.queryByText('总资产')).toBeNull();
     expect(screen.getByText('¥45.00')).toBeTruthy();
     expect(screen.getByText('2 笔已确认未收清订单')).toBeTruthy();
-    const rubCard = screen.getByText('综合卢布汇率').parentElement as HTMLElement;
+    const rubCard = screen.getByText('综合卢布汇率').closest('.finance-stat') as HTMLElement;
     expect(within(rubCard).getByText('13')).toBeTruthy();
-    expect(within(rubCard).getByText('RUB / CNY · 截至统计日的卢布余额 ÷ 人民币账面成本')).toBeTruthy();
-    const profitCard = screen.getByText('月度经营净利润').parentElement as HTMLElement;
+    expect(within(rubCard).getByText('RUB / CNY · 统计日卢布余额 ÷ 人民币账面成本')).toBeTruthy();
+    const profitCard = screen.getByText('月度经营净利润').closest('.finance-stat') as HTMLElement;
     expect(within(profitCard).getByText('-¥25.00')).toBeTruthy();
     expect(within(profitCard).getByText(`${moscowBusinessMonth()} · 含其他收入、库存及对账调整`)).toBeTruthy();
     expect(screen.queryByText('待收订单')).toBeNull();
-    expect(screen.getByRole('link', { name: '月度经营报告' }).getAttribute('href')).toBe(`/accounting/reports/monthly?month=${moscowBusinessMonth()}`);
-    expect(screen.getByRole('button', { name: '费用与其他收入', pressed: true })).toBeTruthy();
-    const month = screen.getByLabelText('统计与明细月份') as HTMLSelectElement;
+    expect(screen.getByRole('link', { name: '月度经营报告' }).getAttribute('href')).toBe('/accounting/reports/monthly?month=' + moscowBusinessMonth());
+    expect(screen.getByRole('button', { name: '费用', pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '经营借款' }));
+    expect(await screen.findByRole('dialog', { name: '经营借款台账' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    const toggle = screen.getByRole('button', { name: '财务明细', expanded: true });
+    expect(toggle.closest('section')?.nextElementSibling).toBeNull();
+    expect(screen.getByRole('button', { name: '费用支出', pressed: true })).toBeTruthy();
+    expect(api.fetchAccountingExpenses).toHaveBeenCalledWith(moscowBusinessMonth(), 1);
+    expect(api.fetchAccountingActivity).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('button', { name: '费用支出' })).toBeNull();
+    const month = screen.getByLabelText('明细月份') as HTMLSelectElement;
     const chosenMonth = month.options[1].value;
     fireEvent.change(month, { target: { value: chosenMonth } });
+    expect(screen.getByRole('link', { name: '月度经营报告' }).getAttribute('href')).toBe('/accounting/reports/monthly?month=' + chosenMonth);
+    expect(screen.getByText('月度经营净利润').closest('a')?.getAttribute('href')).toBe('/accounting/reports/monthly?month=' + chosenMonth);
+    expect(api.fetchAccountingExpenses).not.toHaveBeenCalledWith(chosenMonth, 1);
+    fireEvent.click(toggle);
+    expect(api.fetchAccountingExpenses).toHaveBeenCalledWith(chosenMonth, 1);
+    expect(api.fetchOtherIncomes).not.toHaveBeenCalled();
+    expect(api.fetchAccountingExchangeTransactions).not.toHaveBeenCalled();
+    const history = within(document.getElementById('ledger-content')!);
+    fireEvent.click(history.getByRole('button', { name: '账务流水' }));
+    expect(api.fetchAccountingActivity).toHaveBeenCalledWith(chosenMonth, 1);
+    fireEvent.click(history.getByRole('button', { name: '换汇' }));
+    fireEvent.click(await history.findByRole('button', { name: '下一页' }));
+    expect(api.fetchAccountingExchangeTransactions).toHaveBeenCalledWith(chosenMonth, 2);
+    fireEvent.click(history.getByRole('button', { name: '分红' }));
     expect(screen.getByText(`分红明细月份 ${chosenMonth}`)).toBeTruthy();
-    expect(within(profitCard).queryByText('-¥25.00')).toBeNull();
     expect(await within(profitCard).findByText('¥44.00')).toBeTruthy();
     const cards = within(screen.getByRole('region', { name: '月份统计' }));
     for (const value of ['¥110.00', '¥11.00', '¥22.00', '12.5', '¥33.00', '1 笔已确认未收清订单']) {
       expect(cards.getByText(value)).toBeTruthy();
     }
-    expect(screen.getByRole('link', { name: '月度经营报告' }).getAttribute('href')).toContain(`?month=${chosenMonth}`);
+
     fireEvent.change(screen.getByLabelText('金额（CNY）'), { target: { value: '10.00' } });
     fireEvent.change(screen.getByLabelText('备注'), { target: { value: '保留输入' } });
     fireEvent.click(within(document.querySelector('[data-guide="accounting-actions-expense"]') as HTMLElement).getByRole('button', { name: '记录费用' }));
@@ -97,7 +123,7 @@ describe('财务默认动作及刷新', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认费用并入账' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(api.fetchAccountingDashboard.mock.calls.length).toBeGreaterThan(1));
-    expect((screen.getByLabelText('统计与明细月份') as HTMLSelectElement).value).toBe(chosenMonth);
+    expect((screen.getByLabelText('明细月份') as HTMLSelectElement).value).toBe(chosenMonth);
     expect(screen.getByDisplayValue('保留输入')).toBeTruthy();
     expect(screen.getByDisplayValue('10.00')).toBeTruthy();
     expect(client.getQueryState(['dividend-rounds', 2])?.isInvalidated).toBe(true);

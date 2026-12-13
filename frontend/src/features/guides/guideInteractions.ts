@@ -66,7 +66,7 @@ const accountingPurchaseSteps: readonly ContextTourStep[] = [
 ];
 
 const accountingPurchaseReverseSteps: readonly ContextTourStep[] = [
-  { id: 'accounting-purchase-reverse-date', title: '填写撤销日期', description: '使用实际发现并撤销错误到货的业务日期。', target: '[data-guide="accounting-purchase-reverse-date"]', route: '/accounting', waitForTarget: true },
+  { id: 'accounting-purchase-reverse-date', title: '填写撤销日期', description: '展开“最近已到货”，点击“显示撤销到货”，填写实际撤销错误到货的业务日期。', target: '[data-guide="accounting-purchase-reverse-date"]', route: '/accounting', waitForTarget: true },
   { id: 'accounting-purchase-reverse-reason', title: '填写撤销原因', description: '说明原到货哪里录错。原因不能为空，便于之后核对原单和反向流水。', target: '[data-guide="accounting-purchase-reverse-reason"]', route: '/accounting', waitForTarget: true },
   { id: 'accounting-purchase-reverse-submit', title: '提交撤销到货', description: '确认整批货完全未使用后提交。系统保留原到货，并把采购单恢复为在途。', target: '[data-guide="accounting-purchase-reverse-submit"]', route: '/accounting', waitForTarget: true },
 ];
@@ -92,14 +92,13 @@ const accountingDividendSteps: readonly ContextTourStep[] = [
 ];
 
 const accountingReconciliationSteps: readonly ContextTourStep[] = [
-  { id: 'accounting-reconciliation', title: '进入账户对账', description: '先创建实际余额快照，再逐条确认，不能只看系统余额。', target: '[data-guide="accounting-reconciliation"]', route: '/accounting' },
-  { id: 'accounting-reconciliation-open', title: '开始一次对账', description: '点击新增对账，按实际账户余额创建一条待确认记录。', target: '[data-guide="accounting-reconciliation-open"]', route: '/accounting' },
+  { id: 'accounting-reconciliation', title: '进入账户对账', description: '核对银行或钱包的实际余额。资金账户旁会显示上次确认日期。', target: '[data-guide="accounting-reconciliation"]', route: '/accounting' },
+  { id: 'accounting-reconciliation-open', title: '开始一次对账', description: '点击“账户对账”，也可从资金账户旁的“对账”直接进入。', target: '[data-guide="accounting-reconciliation-open"]', route: '/accounting' },
   { id: 'accounting-reconciliation-account', title: '选择对账账户', description: '逐个选择公司账户核对，不把两个人民币账户合并填写。', target: '[data-guide="accounting-reconciliation-account"]', route: '/accounting', waitForTarget: true },
   { id: 'accounting-reconciliation-date', title: '填写对账日期', description: '填写你实际查看银行卡或钱包余额的日期。', target: '[data-guide="accounting-reconciliation-date"]', route: '/accounting', waitForTarget: true },
   { id: 'accounting-reconciliation-actual', title: '填写实际余额', description: '按账户原币填写实际余额，系统会自动计算与账面余额的差额。', target: '[data-guide="accounting-reconciliation-actual"]', route: '/accounting', waitForTarget: true },
   { id: 'accounting-reconciliation-note', title: '说明差异', description: '存在差异时写明已知原因或待查事项；没有差异也可写核对依据。', target: '[data-guide="accounting-reconciliation-note"]', route: '/accounting', waitForTarget: true },
-  { id: 'accounting-reconciliation-submit', title: '保存对账记录', description: '核对账户、日期和实际余额后保存，先不要跳过未查明的差异。', target: '[data-guide="accounting-reconciliation-submit"]', route: '/accounting', waitForTarget: true },
-  { id: 'accounting-reconciliation-confirm', title: '确认对账完成', description: '差异处理清楚后再确认，对账记录会保留当时的账面与实际余额。', target: '[data-guide="accounting-reconciliation-confirm"]', route: '/accounting', waitForTarget: true },
+  { id: 'accounting-reconciliation-submit', title: '保存对账记录', description: '余额一致时直接确认。有差异时先保存，再从待确认对账查看流水、补录费用并重新核对。', target: '[data-guide="accounting-reconciliation-submit"]', route: '/accounting', waitForTarget: true },
 ];
 
 const accountingProfitSteps: readonly ContextTourStep[] = [

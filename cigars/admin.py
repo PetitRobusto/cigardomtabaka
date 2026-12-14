@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django import forms
 from storefront.models import StoreTranslation
 
@@ -183,8 +184,35 @@ class OrderEventAdmin(admin.ModelAdmin):
     date_hierarchy = 'created_at'
 
 
+class IdempotencyRecordForm(forms.ModelForm):
+    def clean_command_name(self):
+        command = self.cleaned_data['command_name']
+        if command == 'update_product_prices':
+            raise forms.ValidationError('定价变更记录仅由定价表生成')
+        return command
+
+
 @admin.register(IdempotencyRecord)
 class IdempotencyRecordAdmin(admin.ModelAdmin):
+    form = IdempotencyRecordForm
+
+    # 定价表的逐规格历史和幂等响应是同一份事实。
+    def has_change_permission(self, request, obj=None):
+        if obj and obj.command_name == 'update_product_prices':
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj and obj.command_name == 'update_product_prices':
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        if queryset.filter(command_name='update_product_prices').exists():
+            raise PermissionDenied('不能删除定价表的变更记录')
+        super().delete_queryset(request, queryset)
+
+
     list_display = ['key', 'command_name', 'operator', 'agent_name', 'status_code', 'created_at']
     list_filter = ['command_name', 'agent_name', 'status_code']
     search_fields = ['key', 'command_name', 'operator__username', 'agent_name', 'agent_run_id']

@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PriceBookContext } from "../features/pricing/references";
 import PrivnotePage from "./PrivnotePage";
 
 const mocks = vi.hoisted(() => ({
@@ -44,7 +45,9 @@ function renderPage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <PrivnotePage />
+      <PriceBookContext.Provider value={{ 7: { 10: { wholesale: 300, retail: 400, cost: 250, transit: false } } }}>
+        <PrivnotePage />
+      </PriceBookContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -56,6 +59,7 @@ function getByGuide(name: string): HTMLElement {
 }
 
 async function createAndExpectLink() {
+  await waitFor(() => expect((screen.getByRole("button", { name: "创建私密链接" }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "创建私密链接" }));
   expect(await screen.findByText(created.url)).toBeTruthy();
   await waitFor(() => expect(mocks.createPrivnote).toHaveBeenCalledTimes(1));
@@ -131,6 +135,7 @@ describe("Privnote link creation result", () => {
     mocks.createPrivnote.mockRejectedValueOnce(new Error("创建失败"));
     renderPage();
 
+    await waitFor(() => expect((screen.getByRole("button", { name: "创建私密链接" }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "创建私密链接" }));
 
     expect(await screen.findByText("创建失败")).toBeTruthy();
@@ -154,4 +159,50 @@ describe("Privnote link creation result", () => {
     expect(mocks.createPrivnoteQrImage).toHaveBeenCalledTimes(2);
     expect(mocks.createPrivnote).toHaveBeenCalledTimes(1);
   });
+});
+
+it.each(['full', 'custom'])('按盒规固定零售价，恢复默认后不提交覆盖值 %s', async mode => {
+  const product = { cigar_id: 7, name: '雪茄', brand: 'Test', english_name: 'Test Cigar', can_preorder: true, wholesale_price: 300 };
+  mocks.fetchQuoteProducts.mockResolvedValue([{ ...product, box_size: 10 }, { ...product, box_size: 25 }]);
+  renderPage();
+  if (mode === 'custom') fireEvent.click(getByGuide('privnote-quote-mode-custom'));
+  const field = await screen.findByLabelText('雪茄 10 支报价') as HTMLInputElement;
+  expect(field.value).toBe('300');
+  fireEvent.click(screen.getByRole('button', { name: '零售 ¥400' }));
+  expect(field.value).toBe('400');
+  expect(screen.getByText('37.50%')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '已固定 · 恢复批发' }));
+  expect(field.value).toBe('300');
+  fireEvent.change(screen.getByLabelText('雪茄 25 支报价'), { target: { value: '750' } });
+  await createAndExpectLink();
+  const form = mocks.createPrivnote.mock.calls[0][0] as FormData;
+  expect(form.get('quote_mode')).toBe(mode);
+  expect(form.get('custom_prices')).toBe('{"7:25":750}');
+  expect(form.has('cost')).toBe(false);
+});
+
+it('获取商品失败后不生成报价，重试成功后可以继续', async () => {
+  mocks.fetchQuoteProducts.mockRejectedValueOnce(new Error('offline'));
+  renderPage();
+  const retry = await screen.findByRole('button', { name: '重新加载' });
+  const submit = screen.getByRole('button', { name: '创建私密链接' }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  expect(mocks.createPrivnote).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  await createAndExpectLink();
+});
+
+it('切回完整目录时不提交仅在定制报价中出现的盒规改价', async () => {
+  const product = { cigar_id: 7, name: '雪茄', brand: 'Test', can_preorder: true, wholesale_price: 300 };
+  mocks.fetchQuoteProducts.mockImplementation(async mode => mode === 'custom'
+    ? [{ ...product, box_size: 10 }, { ...product, box_size: 25, can_preorder: false }]
+    : [{ ...product, box_size: 10 }]);
+  renderPage();
+  fireEvent.click(getByGuide('privnote-quote-mode-custom'));
+  fireEvent.change(await screen.findByLabelText('雪茄 25 支报价'), { target: { value: '700' } });
+  fireEvent.click(screen.getByText('完整目录'));
+  await screen.findByLabelText('雪茄 10 支报价');
+  expect(screen.queryByLabelText('雪茄 25 支报价')).toBeNull();
+  await createAndExpectLink();
+  expect(mocks.createPrivnote.mock.calls[0][0].has('custom_prices')).toBe(false);
 });

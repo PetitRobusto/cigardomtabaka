@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { PriceBookContext } from '../../features/pricing/references';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { fetchInventoryPurchases, fetchPreorderSource, fetchSalesOrder, updateSalesOrder } from '../../api';
+import { fetchPriceBook, fetchInventoryPurchases, fetchPreorderSource, fetchSalesOrder, updateSalesOrder } from '../../api';
 import type { SalesOrder, SearchCigarResult } from '../../types';
 import SalesDraftItemsEditor from './SalesDraftItemsEditor';
 import SalesOrderWorkbench from './SalesOrderWorkbench';
 
 vi.mock('../../api', async original => ({ ...await original<typeof import('../../api')>(),
-  fetchSalesOrder: vi.fn(), updateSalesOrder: vi.fn(), fetchInventoryPurchases: vi.fn(), fetchPreorderSource: vi.fn(),
+  fetchPriceBook: vi.fn(), fetchSalesOrder: vi.fn(), updateSalesOrder: vi.fn(), fetchInventoryPurchases: vi.fn(), fetchPreorderSource: vi.fn(),
 }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 const order = {
@@ -92,8 +94,13 @@ it('loads the latest draft, protects dirty selection and survives filter refresh
   const props = { orders: [order, other], selectedId: 19, accounts: [], onSelect: vi.fn(), onChanged: vi.fn(), onCustomer: vi.fn() };
   vi.mocked(fetchSalesOrder).mockResolvedValue({ ...order, draft_revision: 45 });
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  const screen = render(<SalesOrderWorkbench {...props} />);
+  vi.mocked(fetchPriceBook).mockResolvedValue({ 1: { 25: { wholesale: 400, retail: 450, cost: null, transit: false } } });
+  const client = new QueryClient();
+  const screen = render(<SalesOrderWorkbench {...props} />, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
   fireEvent.click(screen.getByRole('button', { name: '编辑商品' }));
+  expect((await screen.findByLabelText('单价（元/盒）') as HTMLInputElement).value).toBe('100');
   fireEvent.change(await screen.findByLabelText('数量（盒）'), { target: { value: '4' } });
   expect(screen.queryByRole('button', { name: '确认订单' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /SO-000020/ }));
@@ -150,21 +157,28 @@ it.each(['添加', '替换'])('%s现货通过共用 autocomplete 只搜索库存
 });
 
 
-it('offers only actual inventory packaging and resets price when changing an available specification', async () => {
+it('仅提供实际库存规格，切换盒规带入对应批发价，散支清空且允许手填', async () => {
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ results: [{ id: 8, name: 'D 4', brand: 'Partagás', brand_cn: '帕特加斯',
     packaging_sizes: [10, 25, 50], stock_qty: 77, box_options: [{ box_size: 25, available_boxes: 1 }, { box_size: 50, available_boxes: 1 }], available_sticks: 2 }] }), { status: 200 })));
-  const screen = render(<SalesDraftItemsEditor order={order} {...callbacks()} />);
+  const screen = render(<PriceBookContext.Provider value={{ 8: {
+    25: { wholesale: 300, retail: 420, cost: null, transit: false },
+    50: { wholesale: 580, retail: 820, cost: null, transit: false },
+  } }}><SalesDraftItemsEditor order={order} {...callbacks()} /></PriceBookContext.Provider>);
   fireEvent.click(screen.getByRole('button', { name: '＋ 添加商品' }));
   fireEvent.focus(screen.getByPlaceholderText('输入品牌、中文名或英文名'));
   fireEvent.click(await screen.findByRole('button', { name: /帕特加斯 D 4/ }));
   const row = within(screen.getByRole('region', { name: '商品 3' }));
   expect(row.getAllByRole('option').map(option => option.textContent)).toEqual(['25 支/盒', '50 支/盒', '散支']);
+  expect((row.getByLabelText('单价（元/盒）') as HTMLInputElement).value).toBe('300');
   fireEvent.change(row.getByLabelText('数量（盒）'), { target: { value: '2' } });
   fireEvent.change(row.getByLabelText('单价（元/盒）'), { target: { value: '100' } });
   fireEvent.change(row.getByLabelText('选择库存规格'), { target: { value: 'box:50' } });
   expect((row.getByLabelText('数量（盒）') as HTMLInputElement).value).toBe('1');
-  expect((row.getByLabelText('单价（元/盒）') as HTMLInputElement).value).toBe('');
+  expect((row.getByLabelText('单价（元/盒）') as HTMLInputElement).value).toBe('580');
+  fireEvent.change(row.getByLabelText('选择库存规格'), { target: { value: 'stick:' } });
+  expect((row.getByLabelText('单价（元/支）') as HTMLInputElement).value).toBe('');
+  fireEvent.change(row.getByLabelText('选择库存规格'), { target: { value: 'box:50' } });
   fireEvent.change(row.getByLabelText('单价（元/盒）'), { target: { value: '200' } });
   vi.mocked(updateSalesOrder).mockResolvedValue(order);
   fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));

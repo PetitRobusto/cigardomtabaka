@@ -26,6 +26,7 @@ import {
   eligiblePaymentOrders,
   paymentOrderSummary,
 } from "./privnotePayment";
+import { BoxPrices } from "../features/pricing/StaffPrices";
 import { selectedIdsOnCustomEntry, type QuoteMode } from "./privnoteQuote";
 import AccessRecords from "../components/privnote/AccessRecords";
 import PrivnoteResult from "../components/privnote/PrivnoteResult";
@@ -225,12 +226,13 @@ export default function PrivnotePage() {
   const [shippingIncluded, setShippingIncluded] = useState(false);
   const [quoteSearchQ, setQuoteSearchQ] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[] | null>([]);
-  const [customPrices, setCustomPrices] = useState<Record<string, number>>({});
+  const [customPrices, setCustomPrices] = useState<Record<string, string>>({});
   const [quoteCustomerName, setQuoteCustomerName] = useState("");
 
-  const { data: quoteProducts } = useQuery({
-    queryKey: ["quote-products"],
-    queryFn: fetchQuoteProducts,
+  const { data: quoteProducts, isSuccess: quoteReady, isError: quoteFailed, refetch: retryQuote } = useQuery({
+    queryKey: ["quote-products", quoteMode],
+    staleTime: 0,
+    queryFn: () => fetchQuoteProducts(quoteMode),
     enabled: activeTab === "quote",
   });
 
@@ -249,6 +251,11 @@ export default function PrivnotePage() {
     [quoteProducts],
   );
   const visibleSelectedIds = selectedIds ?? defaultSelectedIds;
+  const eligibleKeys = new Set((quoteProducts ?? [])
+    .filter(p => quoteMode === 'full' || visibleSelectedIds.includes(p.cigar_id))
+    .map(p => p.cigar_id + ':' + p.box_size));
+  const priceOverrides = Object.entries(customPrices).filter(([key]) => eligibleKeys.has(key));
+  const invalidOverride = priceOverrides.some(([, raw]) => !/^[1-9]\d{0,8}$/.test(raw));
 
   if (!user?.is_staff) {
     return (
@@ -301,8 +308,8 @@ export default function PrivnotePage() {
       if (quoteCustomerName.trim()) {
         form.append("customer_name", quoteCustomerName.trim());
       }
-      if (quoteMode === "custom" && Object.keys(customPrices).length > 0) {
-        form.append("custom_prices", JSON.stringify(customPrices));
+      if (priceOverrides.length > 0) {
+        form.append("custom_prices", JSON.stringify(Object.fromEntries(priceOverrides.map(([key, raw]) => [key, Number(raw)]))));
       }
     }
 
@@ -351,6 +358,7 @@ export default function PrivnotePage() {
         messageImages.images.length > 0
       );
     if (activeTab === "quote") {
+      if (!quoteReady || invalidOverride) return false;
       if (quoteMode === "full") return true;
       return visibleSelectedIds.length > 0;
     }
@@ -360,7 +368,9 @@ export default function PrivnotePage() {
   const actionHint = () => {
     if (activeTab === "inventory") return "将生成当前可售库存展示链接";
     if (activeTab === "quote") {
-      if (quoteMode === "full") return "将生成包含全部 72 款雪茄的完整报价单";
+      if (!quoteReady) return quoteFailed ? '报价商品加载失败，请重试' : '正在读取报价商品…';
+      if (invalidOverride) return "手填报价须为正整数，请检查已修改的单价";
+      if (quoteMode === "full") return `将生成包含全部 ${quoteProducts?.length ?? 0} 个规格的完整报价单`;
       return visibleSelectedIds.length > 0
         ? `已选 ${visibleSelectedIds.length} 项商品`
         : "请勾选要包含在报价单中的雪茄";
@@ -604,7 +614,7 @@ export default function PrivnotePage() {
                           </div>
                           <div className="text-xs text-muted">
                             {shippingIncluded
-                              ? "开启 — 报价已包含运费"
+                              ? "开启后客户每支加收 ¥20，独立于定价表试算运费"
                               : "关闭 — 运费另行计算"}
                           </div>
                         </div>
@@ -626,6 +636,8 @@ export default function PrivnotePage() {
                       />
                     </div>
 
+                    {quoteFailed && <p role="alert" className="text-sm text-red-700">报价商品加载失败。
+                      <button type="button" className="underline" onClick={() => retryQuote()}>重新加载</button></p>}
                     {quoteMode === "full" && (
                       <p className="text-sm text-fg leading-relaxed">
                         将生成包含全部{" "}
@@ -640,8 +652,9 @@ export default function PrivnotePage() {
                       </p>
                     )}
 
-                    {quoteMode === "custom" && (
-                      <div className="space-y-3">
+                    <div className="space-y-3">
+                        <p className="text-xs text-muted">{quoteMode === 'custom' && '勾选型号将包含其全部启用盒规。'}默认跟随最新批发价。手填或选择零售后固定该盒规的价格，恢复批发后重新跟随。{burn && "需要客户反复查看时，请关闭阅后即焚。"}</p>
+                        {invalidOverride && <p role="alert" className="text-xs text-red-700">手填报价须为 1 至 9 位正整数</p>}
                         <div className="relative">
                           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted" />
                           <input
@@ -676,7 +689,7 @@ export default function PrivnotePage() {
                                           .includes(quoteSearchQ.toLowerCase()),
                                     )
                                   : quoteProducts
-                              ).filter((p) => p.can_preorder || p.in_stock);
+                              );
                               const byBrand: Record<string, QuoteProduct[]> =
                                 {};
                               filtered.forEach((p) => {
@@ -692,81 +705,42 @@ export default function PrivnotePage() {
                                     <div className="px-3 py-2 bg-accent-light text-xs font-semibold text-fg sticky top-0 uppercase tracking-wider">
                                       {items[0]?.brand_cn || brand}
                                     </div>
-                                    {items.map((p) => (
-                                      <label
-                                        key={`${p.cigar_id}-${p.box_size}`}
-                                        className="flex items-center gap-3 px-3 py-2.5 hover:bg-accent-light cursor-pointer border-b border-border last:border-0"
-                                      >
-                                        <input
-                                          data-guide="privnote-quote-product"
-                                          type="checkbox"
-                                          className="w-4 h-4 accent-accent shrink-0 cursor-pointer"
-                                          checked={visibleSelectedIds.includes(
-                                            p.cigar_id,
-                                          )}
-                                          onChange={(e) => {
-                                            if (e.target.checked) {
-                                              setSelectedIds((prev) => [
-                                                ...(prev ?? defaultSelectedIds),
-                                                p.cigar_id,
-                                              ]);
-                                            } else {
-                                              setSelectedIds((prev) =>
-                                                (
-                                                  prev ?? defaultSelectedIds
-                                                ).filter(
-                                                  (id) => id !== p.cigar_id,
-                                                ),
-                                              );
-                                            }
-                                          }}
-                                        />
-                                        <div className="flex-1 min-w-0">
-                                          <div className="text-sm font-medium truncate">
-                                            {p.name}
-                                          </div>
-                                          <div className="text-xs text-muted font-display italic">
-                                            {p.english_name}
-                                          </div>
-                                        </div>
-                                        <div className="flex items-center gap-3 shrink-0">
-                                          <input
-                                            type="number"
-                                            min={1}
-                                            value={
-                                              customPrices[
-                                                `${p.cigar_id}:${p.box_size}`
-                                              ] ?? p.wholesale_price
-                                            }
-                                            onChange={(e) => {
-                                              const val =
-                                                parseInt(e.target.value) ||
-                                                p.wholesale_price;
-                                              setCustomPrices((prev) => ({
-                                                ...prev,
-                                                [`${p.cigar_id}:${p.box_size}`]:
-                                                  val,
-                                              }));
-                                            }}
-                                            onClick={(e) => e.stopPropagation()}
-                                            className="w-20 px-2 py-1 border border-border rounded-sm text-sm text-right focus:outline-none focus:border-accent"
-                                            title="自定义批发价"
-                                          />
-                                          <div className="text-right shrink-0 w-24">
-                                            <div className="text-sm font-mono font-semibold text-accent">
-                                              {formatDisplayPrice(
-                                                customPrices[
-                                                  `${p.cigar_id}:${p.box_size}`
-                                                ] ?? p.wholesale_price
-                                              )}
+                                    {items.map((p) => {
+                                      const key = p.cigar_id + ':' + p.box_size;
+                                      const price = customPrices[key] ?? String(p.wholesale_price);
+                                      const change = (value: string) => setCustomPrices(prev => ({ ...prev, [key]: value }));
+                                      const selected = quoteMode === 'full' || visibleSelectedIds.includes(p.cigar_id);
+                                      const reset = () => setCustomPrices(prev => {
+                                        const next = { ...prev };
+                                        delete next[key];
+                                        return next;
+                                      });
+                                      return <div key={key} className="flex items-start gap-3 border-b border-border px-3 py-3 last:border-0 hover:bg-cream">
+                                        {quoteMode === 'custom' && <input data-guide="privnote-quote-product" type="checkbox"
+                                          className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-accent"
+                                          aria-label={'选择' + p.name} checked={selected}
+                                          onChange={e => setSelectedIds(e.target.checked
+                                            ? [...visibleSelectedIds, p.cigar_id]
+                                            : visibleSelectedIds.filter(id => id !== p.cigar_id))} />}
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <div className="min-w-0">
+                                              <div className="text-sm font-medium">{p.name} · {p.box_size} 支/盒</div>
+                                              <div className="truncate font-display text-xs italic text-muted">{p.english_name}</div>
                                             </div>
-                                            <div className="text-xs text-muted">
-                                              {p.box_size}支/盒
-                                            </div>
+                                            <label className="shrink-0 text-right text-xs text-muted">¥
+                                              <input inputMode="numeric" value={price} aria-label={p.name + ' ' + p.box_size + ' 支报价'}
+                                                onChange={e => change(e.target.value)} disabled={!selected}
+                                                className="ml-1 w-24 rounded-sm border border-border px-2 py-1 text-right font-mono text-sm text-fg focus:border-accent disabled:bg-cream" />
+                                              {shippingIncluded && /^[1-9]\d{0,8}$/.test(price) &&
+                                                <span className="mt-1 block">含运费 ¥{Number(price) + 20 * p.box_size}</span>}
+                                            </label>
                                           </div>
+                                          {selected && <BoxPrices id={p.cigar_id} size={p.box_size} price={price} change={change}
+                                            fixed={customPrices[key] != null} reset={reset} surcharge={shippingIncluded ? p.box_size * 20 : 0} />}
                                         </div>
-                                      </label>
-                                    ))}
+                                      </div>;
+                                    })}
                                   </div>
                                 ),
                               );
@@ -774,7 +748,7 @@ export default function PrivnotePage() {
                           </div>
                         )}
 
-                        <div className="flex items-center justify-between pt-3 border-t border-border">
+                        {quoteMode === "custom" && <div className="flex items-center justify-between pt-3 border-t border-border">
                           <span className="text-sm text-muted">
                             已选 {visibleSelectedIds.length} 项
                           </span>
@@ -785,7 +759,6 @@ export default function PrivnotePage() {
                                 const preorderIds = [
                                   ...new Set(
                                     (quoteProducts || [])
-                                      .filter((p) => p.can_preorder)
                                       .map((p) => p.cigar_id),
                                   ),
                                 ];
@@ -803,9 +776,8 @@ export default function PrivnotePage() {
                               取消全选
                             </button>
                           </div>
-                        </div>
+                        </div>}
                       </div>
-                    )}
                   </div>
                 </div>
               </div>

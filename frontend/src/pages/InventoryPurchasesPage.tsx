@@ -1,3 +1,4 @@
+import { StaffPrices } from '../features/pricing/StaffPrices';
 import DateField from '../components/DateField';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -442,11 +443,11 @@ export default function InventoryPurchasesPage() {
       </section>
     </div>}
 
-    {preorderPurchaseId !== null && <PreorderOrderModal purchaseId={preorderPurchaseId} onClose={() => setPreorderPurchaseId(null)} onCreated={order => {
+    {preorderPurchaseId !== null && <StaffPrices><PreorderOrderModal purchaseId={preorderPurchaseId} onClose={() => setPreorderPurchaseId(null)} onCreated={order => {
       queryClient.invalidateQueries({ queryKey: ['sales-orders'] });
       setPreorderPurchaseId(null);
       navigate(`/sales?order=${order.id}`);
-    }} />}
+    }} /></StaffPrices>}
     {modal && <ModalFrame editor={modal.kind === 'editor'} onClose={() => !saving && setModal(null)}>
       {modal.kind === 'editor' && <DraftEditor
         draft={modal.draft}

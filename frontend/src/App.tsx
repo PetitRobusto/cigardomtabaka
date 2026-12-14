@@ -31,6 +31,8 @@ const PrivnotePage = lazy(() => import('./pages/PrivnotePage'));
 const PrivnoteViewPage = lazy(() => import('./pages/PrivnoteViewPage'));
 
 // Price tracker (existing pages)
+const StaffPrices = lazy(() => import('./features/pricing/StaffPrices').then(module => ({ default: module.StaffPrices })));
+const PricingPage = lazy(() => import('./pages/PricingPage'));
 const PriceDashboard = lazy(() => import('./pages/Dashboard'));
 const PriceCigarDetail = lazy(() => import('./pages/CigarDetail'));
 const AlertsPage = lazy(() => import('./pages/Alerts'));
@@ -225,12 +227,13 @@ function AppRoutes() {
           <Route path="/help" element={<StaffHelpRoute />} />
 
           {/* Price Tracker */}
+          <Route path="/prices/manage" element={<StaffGate><PricingPage /></StaffGate>} />
           <Route path="/prices" element={<StaffGate><PriceDashboard /></StaffGate>} />
           <Route path="/prices/cigar/:id/:slug?" element={<StaffGate><PriceCigarDetail /></StaffGate>} />
           <Route path="/prices/alerts" element={<StaffGate><AlertsPage /></StaffGate>} />
 
           {/* Privnote */}
-          <Route path="/privnote" element={<StaffGate><PrivnotePage /></StaffGate>} />
+          <Route path="/privnote" element={<StaffGate><StaffPrices><PrivnotePage /></StaffPrices></StaffGate>} />
           <Route path="/p/:token" element={<PrivnoteViewPage />} />
 
           {/* Auth */}

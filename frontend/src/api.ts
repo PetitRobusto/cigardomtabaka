@@ -51,6 +51,20 @@ function unwrapResults<T>(value: unknown): T[] {
   return Array.isArray(results) ? results as T[] : [];
 }
 
+// 员工内部价格，客户文档单独读取对外报价。
+import type { Batch, Directory, HistoryEntry, Spec } from './features/pricing/pricing';
+import type { PriceBook } from './features/pricing/references';
+
+export const fetchPricing = (): Promise<Directory> => api.get('/product-prices/').then(r => r.data);
+export const fetchPriceBook = (): Promise<PriceBook> => api.get('/product-prices/', { params: { references: 1 } }).then(r => r.data);
+export const fetchPricingHistory = (id: string): Promise<HistoryEntry[]> =>
+  api.get('/product-prices/', { params: { history: id } }).then(r => r.data.history);
+export function savePricing(specs: Spec[]): Promise<Batch> {
+  const rows = specs.map(({ cigarId, boxQty, version, wholesale, retail, rub, active, presale, ord }) =>
+    ({ cigarId, boxQty, version, wholesale, retail, rub, active, presale, ord }));
+  return writeWithIdempotency<Batch>('product-prices', { rows }, config => api.post('/product-prices/', { rows }, config));
+}
+
 // Price tracker APIs
 export const fetchSources = (): Promise<Source[]> =>
   api.get<unknown>('/prices/sources/').then(r => unwrapResults<Source>(r.data));
@@ -639,13 +653,17 @@ export const previewInventoryPrivnote = (): Promise<{ preview: InventoryViewData
 export const searchCustomers = (q: string): Promise<CustomerResult[]> =>
   fetchSalesCustomers(q);
 
-export const fetchQuoteProducts = (): Promise<QuoteProduct[]> =>
-  fetch('/privnote/api/quote-products/', {
+export const fetchQuoteProducts = (mode: 'full' | 'custom' = 'full'): Promise<QuoteProduct[]> =>
+  fetch('/privnote/api/quote-products/?mode=' + mode, {
     credentials: 'same-origin',
     headers: { 'X-CSRFToken': getCSRFToken() },
   })
-    .then(r => r.json())
-    .then(d => Array.isArray(d?.products) ? d.products : []);
+    .then(async response => {
+      if (!response.ok) throw Error('报价商品加载失败');
+      const data = await response.json();
+      if (!Array.isArray(data?.products)) throw Error('报价商品格式错误');
+      return data.products;
+    });
 
 export const uploadPrivnoteImage = (file: File): Promise<{ url: string; name: string }> => {
   const form = new FormData();

@@ -419,11 +419,11 @@ def list_quote_products(request):
     """GET /privnote/api/quote-products/ — 返回可预购或有现货的雪茄"""
     in_stock_cigar_ids = get_in_stock_cigar_ids()
 
-    qs = CigarPrice.objects.filter(
-        is_active=True
-    ).filter(
-        Q(can_preorder=True) | Q(cigar_id__in=in_stock_cigar_ids)
-    ).select_related('cigar')
+    active = CigarPrice.objects.filter(is_active=True)
+    eligible = active.filter(Q(can_preorder=True) | Q(cigar_id__in=in_stock_cigar_ids))
+    # 定制链接按型号展示所有启用盒规，员工必须能逐项核对这些报价。
+    qs = active.filter(cigar_id__in=eligible.values('cigar_id')) if request.GET.get('mode') == 'custom' else eligible
+    qs = qs.select_related('cigar').prefetch_related('cigar__images')
 
     # 批量查询品牌信息，避免 N+1
     brand_map = get_brand_info_map()

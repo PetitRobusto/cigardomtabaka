@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
+import { PriceBookContext, type PriceBook } from '../../features/pricing/references';
 import PreorderOrderModal from './PreorderOrderModal';
 import { createSalesOrder, fetchPreorderSource } from '../../api';
 import type { PreorderSource, SalesOrder } from '../../types';
@@ -15,11 +16,11 @@ const source: PreorderSource = {
   purchase_order_id: 5, order_number: 'PO-000005', status: 'draft', can_create: true,
   items: [{ cigar_id: 1, cigar_name: '测试雪茄', cigar_brand: 'Partagás', cigar_brand_cn: '帕特加斯', cigar_english_name: 'Serie D No. 4', sale_unit: 'box', box_size: 25, purchase_quantity: 250, committed_quantity: 50, remaining_quantity: 200 }],
 };
-function setup(data = source) {
+function setup(data = source, book: PriceBook = {}) {
   vi.mocked(fetchPreorderSource).mockResolvedValue(data);
   const created = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><PreorderOrderModal purchaseId={5} onClose={vi.fn()} onCreated={created} /></QueryClientProvider>);
+  render(<QueryClientProvider client={client}><PriceBookContext.Provider value={book}><PreorderOrderModal purchaseId={5} onClose={vi.fn()} onCreated={created} /></PriceBookContext.Provider></QueryClientProvider>);
   return created;
 }
 async function options() {
@@ -176,4 +177,15 @@ it('相同商品不同盒规分别选择，键盘跳过无额度商品且提交�
   fireEvent.click(screen.getByRole('button', { name: '保存草稿并查看' }));
   await waitFor(() => expect(created).toHaveBeenCalled());
   expect(createSalesOrder).toHaveBeenCalledWith(expect.objectContaining({ items: [expect.objectContaining({ cigar_id: 1, box_size: 10, quantity: 20, sale_quantity: 2 })] }));
+});
+
+it('采购单预售默认按盒带入批发价，可改零售价和手填', async () => {
+  setup(source, { 1: { 25: { wholesale: 1100, retail: 1500, cost: 960, transit: true } } });
+  fireEvent.click((await options())[0]);
+  const price = screen.getByLabelText('测试雪茄 25 单价') as HTMLInputElement;
+  expect(price.value).toBe('1100');
+  fireEvent.click(screen.getByRole('button', { name: '零售 ¥1500' }));
+  expect(price.value).toBe('1500');
+  fireEvent.change(price, { target: { value: '1200' } });
+  expect(screen.getByText('≈20.00%')).toBeTruthy();
 });

@@ -13,7 +13,7 @@ from urllib.parse import urlencode, urlsplit
 from cigars import views
 from cigars import agent_api
 from cigars import sales_api
-from cigars import inventory_api
+from cigars import inventory_api, product_pricing
 from cigars.auth_views import api_login, api_logout, api_me
 from cigars.guide_views import guide_status, guide_complete, guide_replay
 from privnote.access import access_notes, access_detail, access_event
@@ -47,7 +47,7 @@ SPA_PAGE_PATHS = frozenset({
     '/accounting', '/accounting/day1',
     '/accounting/reports/monthly', '/accounting/reports/contributions',
     '/reports/monthly', '/reports/contributions',
-    '/help', '/prices', '/prices/alerts', '/privnote', '/login',
+    '/help', '/prices', '/prices/manage', '/prices/alerts', '/privnote', '/login',
 })
 SPA_PARAMETER_PATH = re.compile(r'/(?:prices/cigar/[0-9]+(?:/[^/]+)?|p/[^/]+)')
 LIBRARY_PATH = re.compile(r'/library(?:/brand/[^/]+|/cigar/[0-9]+(?:/[^/]+)?)?')
@@ -154,6 +154,7 @@ urlpatterns = [
     path('api/brands/', views.api_brand_list, name='api_brand_list'),
     path('api/brands/<slug:slug>/', views.api_brand_detail, name='api_brand_detail'),
     path('api/cigars/<int:cigar_id>/', views.api_cigar_detail, name='api_cigar_detail'),
+    path('api/product-prices/', product_pricing.product_prices, name='product_prices'),
     path('api/inventory/', views.api_inventory, name='api_inventory'),
     path('api/agent/search/', agent_api.search_inventory, name='agent_search_inventory'),
     path('api/agent/stock/', agent_api.stock_query, name='agent_stock_query'),

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PriceBookContext } from '../../features/pricing/references';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { searchCigars } from '../../api';
@@ -60,4 +61,24 @@ it('只有散支时显示真实散支库存，不虚构整盒', async () => {
   expect(screen.getByText('散支 8 支')).toBeTruthy();
   expect(screen.queryByLabelText('选择包装支数')).toBeNull();
   expect((screen.getByLabelText('销售单位') as HTMLSelectElement).value).toBe('stick');
+});
+
+it('新增整盒用对应批发价，可切零售或手改，换盒规重取，散支留空', async () => {
+  const book = { 281: {
+    10: { wholesale: 1800, retail: 2300, cost: 1400, transit: false },
+    25: { wholesale: 4000, retail: null, cost: null, transit: false },
+  } };
+  const { container } = render(<PriceBookContext.Provider value={book}><SalesOrderForm onSubmit={vi.fn()} /></PriceBookContext.Provider>);
+  await selectCigar({ ...cigar, box_options: [{ box_size: 10, available_boxes: 1 }, { box_size: 25, available_boxes: 2 }] });
+  const price = container.querySelector<HTMLInputElement>('[data-guide="sales-order-item-price"]')!;
+  expect(price.value).toBe('1800');
+  fireEvent.click(screen.getByRole('button', { name: '零售 ¥2300' }));
+  expect(price.value).toBe('2300');
+  fireEvent.change(price, { target: { value: '2000' } });
+  expect(screen.getByText('30.00%')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('选择包装支数'), { target: { value: '25' } });
+  expect(price.value).toBe('4000');
+  fireEvent.change(screen.getByLabelText('销售单位'), { target: { value: 'stick' } });
+  expect(price.value).toBe('');
+  expect(screen.queryByText('批发 ¥4000')).toBeNull();
 });

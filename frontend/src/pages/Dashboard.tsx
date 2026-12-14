@@ -76,12 +76,17 @@ export default function Dashboard() {
     [cigars, activeBrand, query, status]
   );
 
-  if (isLoading) return <LoadingState text="加载价格数据…" />;
-  if (error) return <ErrorState message="数据加载失败，请刷新重试" onRetry={() => refetch()} />;
-  if (filtered.length === 0) return <EmptyState title="暂无价格数据" description="等待价格数据抓取完成后自动显示" />;
+  const manage = <div className="mb-4 flex items-center justify-between">
+    <h1 className="font-display text-2xl font-semibold">价格追踪</h1>
+    <button className="rounded bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover" onClick={() => navigate('/prices/manage')}>商品定价</button>
+  </div>;
+  if (isLoading) return <>{manage}<LoadingState text="加载价格数据…" /></>;
+  if (error) return <>{manage}<ErrorState message="数据加载失败，请刷新重试" onRetry={() => refetch()} /></>;
+  if (filtered.length === 0) return <>{manage}<EmptyState title="暂无价格数据" description="等待价格数据抓取完成后自动显示" /></>;
 
   return (
     <div data-guide="prices-dashboard">
+        {manage}
         <StatsBar
           snapshotCount={cigars.reduce((sum, c) => sum + c.sources.length, 0)}
           cigarCount={cigars.length}

@@ -1,3 +1,5 @@
+import { boxDefault, usePriceBook } from '../../features/pricing/references';
+import { BoxPrices } from '../../features/pricing/StaffPrices';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiErrorMessage, updateSalesOrder } from '../../api';
 import type { SalesOrder } from '../../types';
@@ -10,6 +12,7 @@ export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStat
   order: SalesOrder; onSaved: (order: SalesOrder) => void; onCancel: () => void;
   onStateChange: (state: { dirty: boolean; busy: boolean }) => void;
 }) {
+  const book = usePriceBook();
   const [original] = useState(() => draftProducts(order));
   const [rows, setRows] = useState(original);
   const [picker, setPicker] = useState<number | 'add' | null>(null);
@@ -22,7 +25,8 @@ export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStat
   useEffect(() => { onStateChange({ dirty, busy }); }, [dirty, busy, onStateChange]);
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   const update = (index: number, patch: Partial<DraftProduct>) => setRows(current => current.map((row, i) => i === index ? { ...row, ...patch } : row));
-  const selectProduct = (row: DraftProduct) => {
+  const selectProduct = (product: DraftProduct) => {
+    const row = { ...product, unitPrice: boxDefault(book, product.cigarId, product.saleUnit, Number(product.boxSize)) };
     setRows(current => picker === 'add' ? [...current, row] : current.map((item, index) => index === picker ? row : item));
     setPicker(null);
   };
@@ -55,12 +59,18 @@ export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStat
           <div className="min-w-0 text-xs text-muted">包装
             {(row.packagingOptions?.length ?? 0) > 1 ? <select aria-label="选择库存规格" value={`${row.saleUnit}:${row.boxSize}`} onChange={event => {
               const packaging = row.packagingOptions?.find(option => `${option.saleUnit}:${option.boxSize}` === event.target.value);
-              if (packaging) update(index, { ...packaging, quantity: '1', unitPrice: '' });
+              if (packaging) update(index, {
+                ...packaging, quantity: '1',
+                unitPrice: boxDefault(book, row.cigarId, packaging.saleUnit, Number(packaging.boxSize)),
+              });
             }} className={inputClass}>{row.packagingOptions?.map(option => <option key={`${option.saleUnit}:${option.boxSize}`} value={`${option.saleUnit}:${option.boxSize}`}>{option.saleUnit === 'box' ? `${option.boxSize} 支/盒` : '散支'}</option>)}</select> : <strong className="mt-2 block font-normal text-fg">{row.saleUnit === 'box' ? `${row.boxSize} 支/盒` : '散支'}</strong>}
             <span className="mt-1 block">{(row.packagingOptions?.length ?? 0) > 1 ? '按现有库存规格选择' : '换包装请点「替换商品」'}</span>
           </div>
           <label className="block min-w-0 text-xs text-muted">数量（{unit}）<input inputMode="numeric" value={row.quantity} onChange={event => update(index, { quantity: event.target.value })} className={inputClass} /></label>
-          <label className="block min-w-0 text-xs text-muted">单价（元/{unit}）<input inputMode="decimal" value={row.unitPrice} placeholder="填写售价" onChange={event => update(index, { unitPrice: event.target.value })} className={inputClass} /></label>
+          <div><label className="block min-w-0 text-xs text-muted">单价（元/{unit}）<input inputMode="decimal" value={row.unitPrice} placeholder="填写售价" onChange={event => update(index, { unitPrice: event.target.value })} className={inputClass} /></label>
+            {row.saleUnit === 'box' && <BoxPrices id={row.cigarId} size={Number(row.boxSize)} price={row.unitPrice}
+              change={unitPrice => update(index, { unitPrice })} />}
+          </div>
           <div className="min-w-0 text-xs text-muted">小计<strong className="mt-3 block break-all font-mono text-sm text-fg">{line === null ? '待填写' : formatCny(line / 100)}</strong></div>
         </section>;
       })}

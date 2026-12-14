@@ -1,3 +1,4 @@
+import { StaffPrices } from '../features/pricing/StaffPrices';
 import DateField from '../components/DateField';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChartColumn, Plus, RefreshCw, Search, SlidersHorizontal, UserPlus, X } from 'lucide-react';
@@ -244,7 +245,7 @@ function SalesOrders() {
       </nav>
     </div>
 
-    {createOpen && <div role="dialog" aria-modal="true" aria-label="新建销售单" className="fixed inset-0 z-50 grid place-items-center bg-fg/30 p-3" onMouseDown={event => { if (event.target === event.currentTarget) setCreateOpen(false); }}><div className="relative max-h-[calc(100vh-1.5rem)] w-full max-w-4xl overflow-y-auto"><button type="button" aria-label="关闭新建销售单" onClick={() => setCreateOpen(false)} className="absolute right-5 top-5 z-10 text-muted"><X className="h-4 w-4" /></button><SalesOrderForm onSubmit={create} busy={creating} error={formError} /></div></div>}
+    {createOpen && <div role="dialog" aria-modal="true" aria-label="新建销售单" className="fixed inset-0 z-50 grid place-items-center bg-fg/30 p-3" onMouseDown={event => { if (event.target === event.currentTarget) setCreateOpen(false); }}><div className="relative max-h-[calc(100vh-1.5rem)] w-full max-w-4xl overflow-y-auto"><button type="button" aria-label="关闭新建销售单" onClick={() => setCreateOpen(false)} className="absolute right-5 top-5 z-10 text-muted"><X className="h-4 w-4" /></button><StaffPrices><SalesOrderForm onSubmit={create} busy={creating} error={formError} /></StaffPrices></div></div>}
     {customerModal && <SalesCustomerModal customerId={customerModal.id} mode={customerModal.mode} onClose={() => setCustomerModal(null)} onCreated={() => setCustomerModal(null)} />}
   </div>;
 }

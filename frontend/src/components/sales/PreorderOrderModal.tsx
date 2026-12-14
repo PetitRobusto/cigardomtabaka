@@ -1,3 +1,5 @@
+import { boxDefault, usePriceBook } from '../../features/pricing/references';
+import { BoxPrices } from '../../features/pricing/StaffPrices';
 import { useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
@@ -42,7 +44,10 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
   onSave: (payload: SalesOrderPayload) => Promise<void>; onClose: () => void;
 }) {
   const [customer, setCustomer] = useState<CustomerSelection>({ customerId: null, name: '' });
-  const [rows, setRows] = useState<PreorderSelection[]>(() => source.items.map(() => ({ selected: false, quantity: '1', unitPrice: '' })));
+  const book = usePriceBook();
+  const [rows, setRows] = useState<PreorderSelection[]>(() => source.items.map(item => ({
+    selected: false, quantity: '1', unitPrice: boxDefault(book, item.cigar_id, item.sale_unit, item.box_size),
+  })));
   const [transport, setTransport] = useState('0');
   const [note, setNote] = useState('');
   const [validation, setValidation] = useState('');
@@ -76,7 +81,10 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
           <p className="my-2 text-xs leading-relaxed text-muted">采购 {preorderUnitQuantity(item, item.purchase_quantity)} {unit} · 已确认预售 {preorderUnitQuantity(item, item.committed_quantity)} {unit} · 剩余可预售 {remaining} {unit}</p>
           <div className="grid grid-cols-2 gap-3">
             <label className="text-xs text-muted">本次预售（{unit}）<input aria-label={`${item.cigar_name} ${item.box_size || '散支'} 数量`} type="number" min="1" max={remaining} step="1" value={rows[index].quantity} disabled={!rows[index].selected} onChange={event => update(index, { quantity: event.target.value })} className="mt-1.5 w-full min-w-0 rounded border border-border px-3 py-2 text-sm text-fg disabled:bg-cream" /></label>
-            <label className="text-xs text-muted">单价 CNY / {unit}<input aria-label={`${item.cigar_name} ${item.box_size || '散支'} 单价`} type="number" min="0" step="0.01" value={rows[index].unitPrice} disabled={!rows[index].selected} onChange={event => update(index, { unitPrice: event.target.value })} className="mt-1.5 w-full min-w-0 rounded border border-border px-3 py-2 text-sm text-fg disabled:bg-cream" /></label>
+            <div><label className="text-xs text-muted">单价 CNY / {unit}<input aria-label={`${item.cigar_name} ${item.box_size || '散支'} 单价`} type="number" min="0" step="0.01" value={rows[index].unitPrice} disabled={!rows[index].selected} onChange={event => update(index, { unitPrice: event.target.value })} className="mt-1.5 w-full min-w-0 rounded border border-border px-3 py-2 text-sm text-fg disabled:bg-cream" /></label>
+              {item.sale_unit === 'box' && item.box_size && <BoxPrices id={item.cigar_id} size={item.box_size} price={rows[index].unitPrice}
+                change={unitPrice => update(index, { unitPrice })} />}
+            </div>
           </div>
         </section>;
       })}

@@ -8,7 +8,7 @@ import type { SalesOrder, SalesOrderListResponse } from '../types';
 import SalesPage from './SalesPage';
 
 vi.mock('../api', async original => ({ ...await original<typeof import('../api')>(),
-  fetchAccountingAccounts: vi.fn(), fetchSalesOrder: vi.fn(), fetchSalesOrderList: vi.fn(), updateSalesOrder: vi.fn(),
+  fetchPriceBook: async () => ({}), fetchAccountingAccounts: vi.fn(), fetchSalesOrder: vi.fn(), fetchSalesOrderList: vi.fn(), updateSalesOrder: vi.fn(),
 }));
 const meta = vi.hoisted(() => ({ setMeta: vi.fn() }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => meta }));

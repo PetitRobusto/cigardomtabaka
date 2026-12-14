@@ -1,14 +1,19 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchPriceBook } from '../../api';
 import { Margin } from './Fields';
 import { parseFreightFen, readFreight } from './pricing';
 import { PriceBookContext, usePriceBook } from './references';
 
-export function StaffPrices({ children }: { children: ReactNode }) {
+export function StaffPrices({ children, waitForPrices = true }: { children: ReactNode; waitForPrices?: boolean }) {
   const prices = useQuery({ queryKey: ['price-book'], queryFn: fetchPriceBook,
     staleTime: 0, refetchOnMount: 'always', refetchOnWindowFocus: true, retry: 1, gcTime: 0 });
-  if (prices.isLoading && !prices.errorUpdateCount) return <p className="p-4 text-sm text-muted">正在读取商品定价…</p>;
+  // 表单一旦显示，重连、重试都不能卸载它，否则会丢失未提交的草稿。
+  const [opened, setOpened] = useState(!waitForPrices || !prices.isLoading);
+  if (!opened) {
+    if (prices.isLoading) return <p className="p-4 text-sm text-muted">正在读取商品定价…</p>;
+    setOpened(true);
+  }
   return <PriceBookContext.Provider value={prices.data ?? {}}>
     {prices.isError && <p role="alert" className="mb-3 text-sm text-red-700">商品定价加载失败，请核对单价。
       <button type="button" className="underline" onClick={() => prices.refetch()}>重试</button></p>}

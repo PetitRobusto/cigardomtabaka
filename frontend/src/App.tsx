@@ -233,7 +233,7 @@ function AppRoutes() {
           <Route path="/prices/alerts" element={<StaffGate><AlertsPage /></StaffGate>} />
 
           {/* Privnote */}
-          <Route path="/privnote" element={<StaffGate><StaffPrices><PrivnotePage /></StaffPrices></StaffGate>} />
+          <Route path="/privnote" element={<StaffGate><StaffPrices waitForPrices={false}><PrivnotePage /></StaffPrices></StaffGate>} />
           <Route path="/p/:token" element={<PrivnoteViewPage />} />
 
           {/* Auth */}

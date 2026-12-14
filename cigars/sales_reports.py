@@ -10,17 +10,20 @@ from accounting.business_time import moscow_business_date
 from cigars.models import OrderEvent, SalesOrder, SalesOrderItem, SalesReceipt, StockAllocation
 
 
-def pending_collection_summary(orders=None):
-    if orders is None:
-        orders = SalesOrder.objects.all()
-    orders = orders.filter(
+def pending_collection_orders(orders):
+    return orders.filter(
         deleted_at__isnull=True,
+        amount_due_cny__gt=0,
         fulfillment_status__in=(
             SalesOrder.FulfillmentStatus.CONFIRMED,
             SalesOrder.FulfillmentStatus.SHIPPED,
         ),
         payment_status__in=(SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL),
     )
+
+
+def pending_collection_summary(orders=None):
+    orders = pending_collection_orders(SalesOrder.objects.all() if orders is None else orders)
     receipts = SalesReceipt.objects.filter(sales_order_id=OuterRef('pk'), reversed_at__isnull=True).order_by().values('sales_order_id').annotate(total=Sum('amount_cny')).values('total')
     money = DecimalField(max_digits=14, decimal_places=2)
     totals = orders.annotate(_received_cny=Coalesce(Subquery(receipts, output_field=money), Value(Decimal('0.00')), output_field=money)).aggregate(

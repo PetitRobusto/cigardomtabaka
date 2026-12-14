@@ -90,6 +90,8 @@ def _render_order(kind: str, snapshot: dict) -> str:
         "cancelled": "🛑 <b>订单已取消</b>",
     }
     paid = {"paid": "已收款", "partial": "部分收款"}.get(snapshot["payment_status"], "未收款")
+    if kind in ("waiting_shipment", "shipped") and Decimal(snapshot["amount_due"]) == 0:
+        paid = "无需收款"
     if kind == "received":
         amount_line = f"实收 <b>{_money(snapshot['amount'])}</b> · {paid}"
     else:

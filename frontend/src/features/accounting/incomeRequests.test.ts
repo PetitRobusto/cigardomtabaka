@@ -25,6 +25,25 @@ describe('收入请求持久化恢复', () => {
     expect(pendingIncomeRequest(incomeCreateScope)).toBeNull();
   });
 
+  it('借款在其他页面确认后，原页面和恢复页面均不能将旧操作作为新借款发送', async () => {
+    const scope = 'operating-loan';
+    const onKey = vi.fn();
+    const timeout = vi.fn().mockRejectedValue(new Error('timeout'));
+    await expect(writeIncomeRequest(scope, payload, timeout, { onKey })).rejects.toThrow('timeout');
+    const retryKey = pendingIncomeRequest(scope)!.key;
+    expect(onKey).toHaveBeenCalledWith(retryKey);
+    const send = vi.fn().mockResolvedValue({ data: 'ok' });
+    await writeIncomeRequest(scope, payload, send, { retryKey });
+    expect(send).toHaveBeenCalledExactlyOnceWith({ headers: { 'Idempotency-Key': retryKey } });
+    await expect(writeIncomeRequest(scope, payload, send, { retryKey })).rejects.toThrow('核对');
+    await expect(writeIncomeRequest(scope, payload, timeout)).rejects.toThrow('timeout');
+    const next = pendingIncomeRequest(scope);
+    expect(next?.key).not.toBe(retryKey);
+    await expect(writeIncomeRequest(scope, payload, send, { retryKey })).rejects.toThrow('核对');
+    expect(pendingIncomeRequest(scope)).toEqual(next);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('旧标签页迟到的成功响应不能清除另一笔新请求', async () => {
     let finish!: (value: { data: string }) => void;
     const slow = new Promise<{ data: string }>(resolve => { finish = resolve; });

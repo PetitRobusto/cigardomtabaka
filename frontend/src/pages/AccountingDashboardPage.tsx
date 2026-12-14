@@ -115,7 +115,7 @@ export default function AccountingDashboardPage() {
         <Stat label="月度经营净利润" to={report + profitMonth} value={profit == null ? '—' : formatSignedCny(profit)}
           tone={profit == null ? '' : Number(profit) < 0 ? 'text-accent' : 'text-success'} note={`${profitMonth} · 含其他收入、库存及对账调整`} />
         <Stat label="库存成本" value={moneyStat(stats?.inventory_book_cost_cny)} />
-        <Stat label="待收金额" value={moneyStat(stats?.pending_collection_cny)}
+        <Stat label="待收金额" to={month === moscowBusinessMonth() ? '/sales?payment=pending_collection' : undefined} value={moneyStat(stats?.pending_collection_cny)}
           note={stats?.pending_collection_order_count != null ? `${stats.pending_collection_order_count} 笔已确认未收清订单` : stats ? '历史订单日期不完整' : undefined} />
         <Stat label="综合卢布汇率" value={stats?.rub_exchange_rate?.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') ?? '—'} note="RUB / CNY · 统计日卢布余额 ÷ 人民币账面成本" />
       </section>

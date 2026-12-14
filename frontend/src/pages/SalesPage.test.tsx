@@ -18,6 +18,16 @@ vi.mock('../components/sales/SalesOrderWorkbench', () => ({ default: ({ orders, 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('销售动作后的查询刷新', () => {
+  it('财务待收入口查询所有日期的待收订单', async () => {
+    mocks.fetchSalesOrderList.mockResolvedValue({ results: [] });
+    mocks.fetchAccountingAccounts.mockResolvedValue([]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/sales?payment=pending_collection']}><SalesPage /></MemoryRouter></QueryClientProvider>);
+    await waitFor(() => expect(mocks.fetchSalesOrderList).toHaveBeenLastCalledWith(expect.objectContaining({
+      payment_status: 'pending_collection', page: 1, recent_only: 0, date_from: undefined, date_to: undefined,
+    })));
+  });
+
   it('从采购预售入口跳转后自动选中新单，日期不隐藏目标订单', async () => {
     mocks.fetchSalesOrderList.mockResolvedValue({ results: [{ id: 19, items: [], fulfillment_status: 'draft', available_actions: [], amount_due_cny: 3000 }] });
     mocks.fetchAccountingAccounts.mockResolvedValue([]);
@@ -99,7 +109,7 @@ describe('销售动作后的查询刷新', () => {
     expect((screen.getByLabelText('结束日期') as HTMLInputElement).value).toBe('');
     expect(screen.getByRole('button', { name: '最近 60 条' }).className).toContain('bg-fg');
     expect(screen.getByText('¥88.00')).toBeTruthy();
-    expect(screen.getByText('2 笔已确认未收款订单')).toBeTruthy();
+    expect(screen.getByText('2 笔待收订单，含部分收款')).toBeTruthy();
   });
 
   it('刷新所有关联缓存，包括非活动收款单、客户列表；保留筛选和选单', async () => {

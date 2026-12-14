@@ -66,7 +66,7 @@ describe('财务默认动作及刷新', () => {
     for (const key of purchaseRelatedKeys) client.setQueryData(key, { old: true });
     render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/accounting']}><GuideNavigation /><AccountingDashboardPage /></MemoryRouter></QueryClientProvider>);
     await screen.findByRole('heading', { name: '记录经营费用' });
-    expect(screen.getByText('待收金额')).toBeTruthy();
+    expect(screen.getByText('待收金额').closest('a')?.getAttribute('href')).toBe('/sales?payment=pending_collection');
     const operatingAssetsCard = screen.getByText('经营资产').closest('.finance-stat') as HTMLElement;
     expect(await within(operatingAssetsCard).findByText('¥70.00')).toBeTruthy();
     expect(within(operatingAssetsCard).getByText('资金账面成本 + 库存 + 在途采购 + 应收款 − 客户预收款；分红实际支付后扣减')).toBeTruthy();
@@ -95,6 +95,7 @@ describe('财务默认动作及刷新', () => {
     const month = screen.getByLabelText('明细月份') as HTMLSelectElement;
     const chosenMonth = month.options[1].value;
     fireEvent.change(month, { target: { value: chosenMonth } });
+    expect(screen.getByText('待收金额').closest('a')).toBeNull();
     expect(screen.getByRole('link', { name: '月度经营报告' }).getAttribute('href')).toBe('/accounting/reports/monthly?month=' + chosenMonth);
     expect(screen.getByText('月度经营净利润').closest('a')?.getAttribute('href')).toBe('/accounting/reports/monthly?month=' + chosenMonth);
     expect(api.fetchAccountingExpenses).not.toHaveBeenCalledWith(chosenMonth, 1);

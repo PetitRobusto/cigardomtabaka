@@ -21,7 +21,7 @@ from accounting.services import LedgerError, _acquire_sqlite_writer_gate
 
 from .models import Customer, IdempotencyRecord, SalesOrder
 from .sales_pricing import PriceConflictError, change_sales_prices
-from .sales_reports import pending_collection_summary, sales_list_stats
+from .sales_reports import pending_collection_orders, pending_collection_summary, sales_list_stats
 
 
 from .services import (
@@ -254,10 +254,16 @@ def sales_orders(request):
         if fulfillment not in SalesOrder.FulfillmentStatus.values:
             return _error("履约状态无效", 400)
         orders = orders.filter(fulfillment_status=fulfillment)
-    if payment:
+    if payment == "pending_collection":
+        orders = pending_collection_orders(orders)
+    elif payment:
         if payment not in SalesOrder.PaymentStatus.values:
             return _error("付款状态无效", 400)
         orders = orders.filter(payment_status=payment)
+        if payment == SalesOrder.PaymentStatus.UNPAID:
+            orders = orders.exclude(amount_due_cny=0, fulfillment_status__in=(
+                SalesOrder.FulfillmentStatus.CONFIRMED, SalesOrder.FulfillmentStatus.SHIPPED,
+            ))
     query = request.GET.get("q", "").strip()
     if query:
         if query.isdigit():

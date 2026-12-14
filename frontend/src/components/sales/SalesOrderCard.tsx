@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { ChevronRight, CircleDollarSign, PackageCheck, RotateCcw, Truck, X } from 'lucide-react';
 import type { FundAccount, SalesOrder } from '../../types';
 import { apiErrorMessage, cancelSalesOrder, confirmSalesOrder, receiveSalesOrder, recordSalesTransportCost, refundSalesOrder, returnSalesOrder, shipSalesOrder } from '../../api';
-import { actionLabel, actionNeedsFundAccount, formatCny, initialActionAmount, orderDisplayStatus, receiveAmountWithinRemaining, salesActionBlockedByAccount, statusLabel, validateMoneyInput } from './salesState';
+import { actionLabel, actionNeedsFundAccount, formatCny, initialActionAmount, orderDisplayStatus, paymentLabel, receiveAmountWithinRemaining, salesActionBlockedByAccount, validateMoneyInput } from './salesState';
 import { salesFundAccountError, salesOrderActionBusinessDate, salesOrderFinancialView, salesOrderItemCostView, selectActiveCnyAccountId } from './SalesOrderCard.logic';
 
 interface Props { order: SalesOrder; accounts: FundAccount[]; accountsError?: string; onChanged: () => void; }
@@ -58,7 +58,7 @@ export default function SalesOrderCard({ order, accounts: allAccounts, accountsE
     <button data-guide="sales-fulfillment" type="button" aria-expanded={open} aria-controls={`sales-order-detail-${order.id}`} onClick={() => setOpen(value => !value)} className="grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 px-5 py-4 text-left hover:bg-[#FFFCF9] sm:grid-cols-[minmax(0,1.3fr)_0.8fr_0.8fr_auto]">
       <span><span className="font-mono text-[11px] font-semibold text-accent">{order.order_number || `SO-${order.id}`}</span><span className="mt-1 block font-semibold">{order.customer_name || '散客'}</span><span className="mt-0.5 block text-[11px] text-muted">{order.created_at?.slice(0, 10) || '—'} · {order.items.length} 项</span></span>
       <span className="hidden text-xs text-muted sm:block">{orderDisplayStatus(order)}</span>
-      <span className="text-right font-mono text-sm font-semibold">{formatCny(order.amount_due_cny)}<span className={`mt-1 ml-auto block w-fit rounded-full px-2 py-0.5 text-[10px] font-bold ${tone}`}>{order.fulfillment_status === 'draft' ? '草稿' : statusLabel(order.payment_status)}</span></span>
+      <span className="text-right font-mono text-sm font-semibold">{formatCny(order.amount_due_cny)}<span className={`mt-1 ml-auto block w-fit rounded-full px-2 py-0.5 text-[10px] font-bold ${tone}`}>{order.fulfillment_status === 'draft' ? '草稿' : paymentLabel(order)}</span></span>
       <ChevronRight className={`h-5 w-5 text-muted transition-transform ${open ? 'rotate-90' : ''}`} />
     </button>
     {open && <div id={`sales-order-detail-${order.id}`} className="bg-[#FFFDFA] px-5 pb-5">

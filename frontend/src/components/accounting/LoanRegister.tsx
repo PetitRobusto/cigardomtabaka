@@ -75,10 +75,10 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
   const [amount, setAmount] = useState('');
   const [interest, setInterest] = useState('0');
   const [advance, setAdvance] = useState(0);
-  const [preview, setPreview] = useState<{ payload: Payload; summary: string } | null>(() => {
+  const [preview, setPreview] = useState<{ payload: Payload; summary: string; retryKey?: string } | null>(() => {
     try {
       const pending = pendingIncomeRequest<Payload>('operating-loan');
-      return pending ? { payload: pending.payload, summary: '上次操作结果待确认。重试将沿用原内容和操作编号。' } : null;
+      return pending ? { retryKey: pending.key, payload: pending.payload, summary: '上次操作结果待确认。重试将沿用原内容和操作编号。' } : null;
     } catch { return null; }
   });
   const [busy, setBusy] = useState(false);
@@ -123,9 +123,17 @@ function LoanDialog({ data, error, initialHandler, accounts, onClose, onChanged 
     inFlight.current = true;
     setBusy(true);
     try {
-      await recordOperatingLoan(preview.payload); setUncertain(false); setPreview(null); setAction(null); setMessage('已入账'); onChanged();
-    } catch (err) { setUncertain(isRetryableIncomeWriteError(err)); setMessage(apiErrorMessage(err, '入账失败')); }
-    finally { inFlight.current = false; setBusy(false); }
+      await recordOperatingLoan(preview.payload, {
+        retryKey: preview.retryKey,
+        onKey: retryKey => setPreview(current => current && { ...current, retryKey }),
+      });
+      setUncertain(false); setPreview(null); setAction(null); setMessage('已入账'); onChanged();
+    } catch (err) {
+      const retryable = isRetryableIncomeWriteError(err);
+      setUncertain(retryable);
+      if (!retryable) setPreview(null);
+      setMessage(apiErrorMessage(err, '入账失败'));
+    } finally { inFlight.current = false; setBusy(false); }
   };
   return <AccountDialog title="经营借款台账" busy={busy} onClose={onClose}>
       {message && <p role="status">{message}</p>}

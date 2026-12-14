@@ -50,7 +50,7 @@ def set_receipt_status(order, total):
     if order.fulfillment_status == SalesOrder.FulfillmentStatus.CONFIRMED:
         order.status = 'paid' if order.payment_status == SalesOrder.PaymentStatus.PAID else 'pending_payment'
     else:
-        order.status = 'completed' if order.payment_status == SalesOrder.PaymentStatus.PAID else 'shipped'
+        order.status = 'completed' if order.no_payment_required or order.payment_status == SalesOrder.PaymentStatus.PAID else 'shipped'
 
 
 def _shipment_settlement(order, before_sequence=None, price_delta=Decimal('0.00')):
@@ -316,7 +316,7 @@ def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note
     order.total_profit = (amount_due - total_cost).quantize(MONEY_PLACES)
     order.contribution_profit_cny = order.total_profit
     order.fulfillment_status = SalesOrder.FulfillmentStatus.SHIPPED
-    order.status = "completed" if order.payment_status == SalesOrder.PaymentStatus.PAID else "shipped"
+    order.status = "completed" if order.no_payment_required or order.payment_status == SalesOrder.PaymentStatus.PAID else "shipped"
     order.save(update_fields=[
         "total_cost", "fifo_cost_cny", "total_profit", "contribution_profit_cny",
         "fulfillment_status", "status",

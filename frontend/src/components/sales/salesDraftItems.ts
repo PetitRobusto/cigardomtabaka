@@ -55,6 +55,15 @@ export function moneyCents(value: string): number | null {
   return Number.isSafeInteger(cents) ? cents : null;
 }
 
+const maxSalesCents = 999_999_999_999;
+
+export function draftAmounts(order: SalesOrder, rows: DraftProduct[]) {
+  const goods = draftGoodsCents(rows);
+  const transport = order.transport_payer === 'company' ? 0 : moneyCents(String(order.customer_transport_fee_cny));
+  const total = goods !== null && transport !== null && goods + transport <= maxSalesCents ? goods + transport : null;
+  return { goods, transport, total };
+}
+
 function positiveInteger(value: string): number | null {
   const parsed = Number(value);
   return /^\d+$/.test(value) && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
@@ -67,7 +76,7 @@ export function draftGoodsCents(rows: DraftProduct[]): number | null {
     const count = positiveInteger(row.quantity);
     if (price === null || count === null) return null;
     total += price * count;
-    if (!Number.isSafeInteger(total)) return null;
+    if (total > maxSalesCents) return null;
   }
   return total;
 }
@@ -79,9 +88,10 @@ export function draftItemsPayload(order: SalesOrder, rows: DraftProduct[]): Sale
   const items = rows.map((row, index) => {
     const count = positiveInteger(row.quantity);
     const size = row.saleUnit === 'box' ? positiveInteger(row.boxSize) : 1;
-    if (count === null || size === null || !Number.isSafeInteger(count * size)) {
+    if (count === null || size === null) {
       throw new Error(`第 ${index + 1} 项：数量和盒规必须是正整数`);
     }
+    if (count * size > 2_147_483_647) throw new Error('商品数量超出可记录范围');
     const cents = moneyCents(row.unitPrice);
     if (cents === null) throw new Error(`第 ${index + 1} 项：请填写非负、最多两位小数的售价`);
     return { cigar_id: row.cigarId, sale_unit: row.saleUnit, quantity: count * size,
@@ -90,6 +100,6 @@ export function draftItemsPayload(order: SalesOrder, rows: DraftProduct[]): Sale
       unit_price: (cents / 100).toFixed(2), fulfillment_type: row.fulfillmentType,
       source_purchase_order_id: row.fulfillmentType === 'preorder' ? row.sourceId : undefined };
   });
-  if (draftGoodsCents(rows) === null) throw new Error('商品金额超出可保存范围');
+  if (draftAmounts(order, rows).total === null) throw new Error('订单金额超出可保存范围（含客户人肉费最高 9,999,999,999.99 元）');
   return { items, items_only: true, expected_revision: order.draft_revision };
 }

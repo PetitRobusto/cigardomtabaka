@@ -18,13 +18,21 @@ function readPending<T>(storage: Storage, location: string): PendingIncome<T> | 
   const raw = storage.getItem(location);
   if (!raw) return null;
   const value = JSON.parse(raw) as PendingIncome<T>;
-  if (!value || typeof value.key !== 'string' || !value.payload) throw new Error('待确认收入记录无法读取，请先核对原入账结果。');
+  if (!value || typeof value.key !== 'string' || !value.key.trim() || !value.payload) throw new Error('待确认收入记录无法读取，请先核对原入账结果。');
   return value;
 }
 
 const fingerprint = (value: object) => JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
 
-export async function writeIncomeRequest<T, P extends object>(scope: string, payload: P, request: (config: WriteRequestConfig) => Promise<{ data: T }>): Promise<T> {
+export interface IncomeWriteOptions {
+  retryKey?: string;
+  onKey?: (key: string) => void;
+}
+
+export async function writeIncomeRequest<T, P extends object>(
+  scope: string, payload: P, request: (config: WriteRequestConfig) => Promise<{ data: T }>,
+  options: IncomeWriteOptions = {},
+): Promise<T> {
   // Capture identity before awaiting: a subsequent login must not clear another user's request.
   const location = storageKey(scope);
   let storage: Storage;
@@ -35,6 +43,10 @@ export async function writeIncomeRequest<T, P extends object>(scope: string, pay
     // Only lock acquisition/persistence; concurrent retries may send the SAME key.
     key = await navigator.locks.request(location, () => {
       const pending = readPending<P>(storage, location);
+      // An open confirmation may outlive its storage entry in another tab.
+      if (options.retryKey !== undefined && pending?.key !== options.retryKey) {
+        throw new Error('原操作的待确认记录已变更，请刷新台账核对结果。');
+      }
       if (pending && fingerprint(pending.payload) !== fingerprint(payload)) throw new Error('还有一笔收入操作尚未确认，请先重试原内容，勿重新登记。');
       const chosen = pending?.key || `${scope}-${crypto.randomUUID()}`;
       storage.setItem(location, JSON.stringify({ key: chosen, payload }));
@@ -48,6 +60,7 @@ export async function writeIncomeRequest<T, P extends object>(scope: string, pay
     if (readPending<P>(storage, location)?.key === key) storage.removeItem(location);
   });
   try {
+    options.onKey?.(key);
     const response = await request({ headers: { 'Idempotency-Key': key } });
     await clear();
     return response.data;

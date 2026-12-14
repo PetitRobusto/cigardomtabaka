@@ -68,6 +68,26 @@ class PaymentSubmissionWorkflowTest(TestCase):
             {'files': self._image()}, HTTP_IDEMPOTENCY_KEY=key,
         )
 
+    def test_zero_due_disables_existing_payment_link_and_new_requests(self):
+        from privnote.services.payment_requests import PaymentRequestError
+        note = self._note(with_qr=True)
+        url = f'/api/privnote/{note.token}/'
+        SalesOrder.objects.filter(pk=self.order.pk).update(amount_due_cny=0, goods_amount_cny=0)
+        self.assertEqual(self.staff_client.get('/privnote/api/payment-orders/').json()['orders'], [])
+        legacy = self.staff_client.post('/privnote/create/', {
+            'note_type': 'payment', 'sales_order_id': self.order.id, 'payment_method_id': '1',
+        })
+        self.assertEqual(legacy.status_code, 400)
+        self.assertIn('只有已确认', legacy.json()['error'])
+        self.assertEqual(self.client.get(url).status_code, 410)
+        self.assertEqual(self.client.get(url + 'payment-images/qr/').status_code, 404)
+        self.assertEqual(self._submit(note).status_code, 409)
+        self.assertFalse(PaymentSubmission.objects.exists())
+        with self.assertRaisesMessage(PaymentRequestError, '只有已确认'):
+            self._note()
+        SalesOrder.objects.filter(pk=self.order.pk).update(amount_due_cny=120, goods_amount_cny=120)
+        self.assertEqual(self.client.get(url).status_code, 200)
+
     def test_temporary_request_is_repeat_viewable_and_snapshots_only_internal_account_id(self):
         note = self._note()
         self.assertFalse(note.burn_after_read)

@@ -18,6 +18,7 @@ from django.views.decorators.http import require_GET
 
 from cigars.display_names import branded_name
 from cigars.receipt_totals import received_amount, remaining_amount
+from cigars.sales_reports import pending_collection_orders
 from cigars.models import Cigar, CigarPrice, Customer, IdempotencyRecord, PurchaseBatch, SalesOrder, User
 from accounting.models import FundAccount
 from accounting.services import _acquire_sqlite_writer_gate, _retry_sqlite_locked
@@ -234,13 +235,7 @@ def create(request):
             order = SalesOrder.objects.select_for_update().get(pk=sales_order_id)
         except SalesOrder.DoesNotExist:
             return JsonResponse({'error': '销售单不存在'}, status=400)
-        if (
-            order.fulfillment_status not in (
-                SalesOrder.FulfillmentStatus.CONFIRMED,
-                SalesOrder.FulfillmentStatus.SHIPPED,
-            )
-            or order.payment_status not in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL)
-        ):
+        if not order.can_collect_payment:
             return JsonResponse({'error': '只有已确认或已出库且未收款的销售单才能创建收款单'}, status=400)
 
         active_note = next((
@@ -498,14 +493,7 @@ def payment_method_action(request, method_id, action):
 def list_payment_orders(request):
     """GET /privnote/api/payment-orders/ — 可生成收款单的销售单。"""
     orders = (
-        SalesOrder.objects
-        .filter(
-            fulfillment_status__in=(
-                SalesOrder.FulfillmentStatus.CONFIRMED,
-                SalesOrder.FulfillmentStatus.SHIPPED,
-            ),
-            payment_status__in=(SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL),
-        )
+        pending_collection_orders(SalesOrder.objects.all())
         .select_related('customer')
         .prefetch_related('items__cigar', 'sales_receipts')
         .order_by('-created_at', '-id')
@@ -621,7 +609,8 @@ def api_privnote(request, token):
     if note.note_type == 'payment' and note.sales_order:
         order = note.sales_order
         if (
-            order.fulfillment_status not in (
+            order.no_payment_required
+            or order.fulfillment_status not in (
                 SalesOrder.FulfillmentStatus.CONFIRMED,
                 SalesOrder.FulfillmentStatus.SHIPPED,
             )
@@ -784,13 +773,7 @@ def payment_image(request, token, image_id):
     storage_name = ''
     content_type = 'application/octet-stream'
     order = note.sales_order
-    if order and (
-        order.payment_status not in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL)
-        or order.fulfillment_status not in (
-            SalesOrder.FulfillmentStatus.CONFIRMED,
-            SalesOrder.FulfillmentStatus.SHIPPED,
-        )
-    ):
+    if order and not order.can_collect_payment:
         # Links may show the safe terminal confirmation page after a formal
         # receipt, but previously exposed QR/proof URLs must stop working.
         raise Http404

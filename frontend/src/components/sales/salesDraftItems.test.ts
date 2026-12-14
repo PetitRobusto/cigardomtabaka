@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import type { SalesOrder, SearchCigarResult } from '../../types';
-import { catalogProduct, canEditDraft, draftGoodsCents, draftItemsPayload, draftProducts, moneyCents } from './salesDraftItems';
+import { catalogProduct, canEditDraft, draftGoodsCents, draftItemsPayload, draftProducts, moneyCents, type DraftProduct } from './salesDraftItems';
 
 const order = { id: 1, draft_revision: 42, fulfillment_status: 'draft', payment_status: 'unpaid', locked: false,
+  transport_payer: 'customer', customer_transport_fee_cny: 3,
   items: [{ id: 2, cigar_id: 3, cigar_name: '预售雪茄', sale_unit: 'box', sale_quantity: 2, quantity: 50, box_size: 25,
     unit_price: 100.01, fulfillment_type: 'preorder', source_purchase_order_id: 9, allocations: [] }] } as unknown as SalesOrder;
 
@@ -42,4 +43,16 @@ it('uses loose stock directly without inventing a box from catalog packaging', (
   const product = catalogProduct({ id: 1, name: 'D 4', brand: 'Partagás', brand_cn: '帕特加斯',
     box_options: [], packaging_sizes: [25], available_sticks: 3 } as unknown as SearchCigarResult);
   expect(product).toMatchObject({ saleUnit: 'stick', boxSize: '', packagingOptions: [{ saleUnit: 'stick', boxSize: '' }] });
+});
+
+const row: DraftProduct = { cigarId: 1, name: '商品', saleUnit: 'stick', quantity: '1',
+  boxSize: '', fulfillmentType: 'in_stock', unitPrice: '5000000000' };
+
+it('限制单行、累计、含运费的总额和盒装支数，接受刚好达到上限的草稿', () => {
+  expect(draftGoodsCents([{ ...row, quantity: '2' }])).toBeNull();
+  expect(() => draftItemsPayload(order, [row, row])).toThrow('范围');
+  expect(() => draftItemsPayload(order, [{ ...row, unitPrice: '9999999997' }])).toThrow('范围');
+  expect(() => draftItemsPayload(order, [{ ...row, saleUnit: 'box', quantity: '100000000', boxSize: '25', unitPrice: '0' }])).toThrow('数量');
+  const payload = draftItemsPayload(order, [{ ...row, unitPrice: '9999999996.99' }]);
+  expect(payload.items[0].unit_price).toBe('9999999996.99');
 });

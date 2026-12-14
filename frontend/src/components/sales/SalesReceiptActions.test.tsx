@@ -30,6 +30,15 @@ const props = {
   onSelect: vi.fn(), onChanged: vi.fn(), onCustomer: vi.fn(),
 };
 
+it('应收为零时不展示待收提示、收款按钮或创建付款链接入口', () => {
+  const order = { ...baseOrder, amount_due_cny: 0, goods_amount_cny: 0, customer_transport_fee_cny: 0,
+    remaining_amount_cny: 0, available_actions: ['ship', 'cancel'] };
+  const view = render(<SalesOrderWorkbench {...props} orders={[order]} />);
+  expect(view.getAllByText('无需收款').length).toBeGreaterThan(0);
+  expect(view.queryByText(/待收款|待收 ¥0/)).toBeNull();
+  expect(view.queryByRole('button', { name: /^(收款|创建收款单|复制收款单)$/ })).toBeNull();
+});
+
 it('确认后按盒改价，预览含运费和已收款，并按打开时版本保存', async () => {
   const { changeSalesPrices } = await import('../../api');
   const order = { ...baseOrder, price_revision: '7:90.00', payment_status: 'partial', received_amount_cny: 90,

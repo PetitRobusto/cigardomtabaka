@@ -4,7 +4,7 @@ import type { SalesOrder } from '../../types';
 import { formatCny } from './salesState';
 import DraftProductPicker from './DraftProductPicker';
 import DraftNavigationGuard from './DraftNavigationGuard';
-import { draftGoodsCents, draftItemsPayload, draftProducts, moneyCents, type DraftProduct } from './salesDraftItems';
+import { draftAmounts, draftGoodsCents, draftItemsPayload, draftProducts, type DraftProduct } from './salesDraftItems';
 
 export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStateChange }: {
   order: SalesOrder; onSaved: (order: SalesOrder) => void; onCancel: () => void;
@@ -18,9 +18,7 @@ export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStat
   const errorRef = useRef<HTMLParagraphElement>(null);
   const inFlight = useRef(false);
   const dirty = JSON.stringify(rows) !== JSON.stringify(original);
-  const goods = draftGoodsCents(rows);
-  const transport = order.transport_payer === 'company' ? 0 : moneyCents(String(order.customer_transport_fee_cny));
-  const total = goods !== null && transport !== null && Number.isSafeInteger(goods + transport) ? goods + transport : null;
+  const { goods, transport, total } = draftAmounts(order, rows);
   useEffect(() => { onStateChange({ dirty, busy }); }, [dirty, busy, onStateChange]);
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   const update = (index: number, patch: Partial<DraftProduct>) => setRows(current => current.map((row, i) => i === index ? { ...row, ...patch } : row));

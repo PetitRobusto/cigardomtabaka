@@ -1,6 +1,6 @@
 import type { FundAccount, SalesOrder, SalesOrderItem } from '../../types';
 import { moscowBusinessDate } from '../../utils/businessDate';
-import { actionNeedsFundAccount } from './salesState';
+import { actionNeedsFundAccount, noPaymentRequired } from './salesState';
 
 // 销售动作统一使用 Moscow 业务日，避免 UTC 日界造成错期。
 export const salesOrderActionBusinessDate = () => moscowBusinessDate();
@@ -90,7 +90,7 @@ export const salesOrderFinancialView = (order: SalesOrder): OrderFinancialView =
       profitLabel: transportPending ? '当前贡献利润' : '订单贡献利润',
       note: transportPending
         ? '已出库，利润已确认；实际人肉成本尚未录入，录入后将扣减。'
-        : order.payment_status === 'unpaid'
+        : !noPaymentRequired(order) && order.payment_status === 'unpaid'
           ? '已出库，未收款形成应收款，不影响利润确认。'
           : '已出库，收入和商品成本已确认。',
     };

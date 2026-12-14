@@ -9,13 +9,29 @@ vi.mock('../../api', () => ({
   fetchLoanRegister: vi.fn(), recordOperatingLoan: vi.fn(),
   apiErrorMessage: (error: Error) => error.message,
 }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); vi.clearAllMocks(); });
+
+it('恢复借款核对页面后即使其他标签页清空缓存，也保留原操作编号', async () => {
+  const payload = { action: 'borrow', amount: '123.45' };
+  localStorage.setItem('cdt:income-pending:v1:session:operating-loan', JSON.stringify({ key: 'original', payload }));
+  vi.mocked(fetchLoanRegister).mockResolvedValue({ initialized: false, loans: [], receipts: [], handlers: [] });
+  vi.mocked(recordOperatingLoan).mockResolvedValue({ command_id: 3 });
+  render(<QueryClientProvider client={new QueryClient()}><LoanRegisterCard open onOpen={vi.fn()} onClose={vi.fn()}
+    onChanged={vi.fn()} accounts={[]} /></QueryClientProvider>);
+  const retry = await screen.findByRole('button', { name: '重试原操作' });
+  localStorage.clear();
+  fireEvent.click(retry);
+  await waitFor(() => expect(recordOperatingLoan).toHaveBeenCalledWith(payload, expect.objectContaining({ retryKey: 'original' })));
+});
 
 it('在整批期初确认中保留建账前亏损和依据', async () => {
   vi.mocked(fetchLoanRegister).mockResolvedValue({
     initialized: false, loans: [], receipts: [], handlers: [{ id: 5, name: '甲' }],
   });
-  vi.mocked(recordOperatingLoan).mockResolvedValue({ command_id: 2 });
+  vi.mocked(recordOperatingLoan).mockImplementationOnce(async (_, options) => {
+    options?.onKey?.('first-attempt');
+    throw new Error('timeout');
+  }).mockResolvedValue({ command_id: 2 });
   render(<QueryClientProvider client={new QueryClient()}><LoanRegisterCard open onOpen={vi.fn()} onClose={vi.fn()}
     onChanged={vi.fn()} accounts={[]} /></QueryClientProvider>);
   fireEvent.click(await screen.findByText('登记期初借款'));
@@ -27,7 +43,12 @@ it('在整批期初确认中保留建账前亏损和依据', async () => {
   fireEvent.click(screen.getByRole('button', { name: '确认入账' }));
   await waitFor(() => expect(recordOperatingLoan).toHaveBeenCalledWith(expect.objectContaining({
     action: 'opening', opening_loss_cny: '2.35', opening_loss_note: '经营者确认',
-  })));
+  }), expect.objectContaining({ onKey: expect.any(Function) })));
+  fireEvent.click(await screen.findByRole('button', { name: '重试原操作' }));
+  await screen.findByText('已入账');
+  expect(recordOperatingLoan).toHaveBeenLastCalledWith(expect.objectContaining({
+    action: 'opening', opening_loss_cny: '2.35',
+  }), expect.objectContaining({ retryKey: 'first-attempt' }));
 });
 
 it('借款核对后返回仍保留原日期、债权人和收款账户，确认只写入一次', async () => {
@@ -56,5 +77,5 @@ it('借款核对后返回仍保留原日期、债权人和收款账户，确认�
   expect(recordOperatingLoan).toHaveBeenCalledWith(expect.objectContaining({
     action: 'borrow', creditor: '示例债权人', handler_id: 3, business_date: '2026-08-25',
     amount: '123.45', account_id: 7,
-  }));
+  }), expect.objectContaining({ onKey: expect.any(Function) }));
 });

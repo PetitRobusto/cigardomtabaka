@@ -65,6 +65,13 @@ class BusinessNotificationTest(TestCase):
         self.assertIn("入账账户 A&amp;B", message)
         self.assertIn("高希霸", message)
 
+    def test_zero_due_order_needs_no_payment_before_or_after_shipping(self):
+        order, operator, items = fake_order()
+        order.amount_due_cny = "0.00"
+        snapshot = business._order_snapshot(order, operator, items=items)
+        for kind in ("waiting_shipment", "shipped"):
+            self.assertIn("· 无需收款", business._render_order(kind, snapshot))
+
     def test_rolled_back_transaction_does_not_dispatch(self):
         order, operator, items = fake_order()
         with patch("internal_notifications.business.dispatch") as dispatch_mock:

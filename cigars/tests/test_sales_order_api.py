@@ -122,6 +122,107 @@ class SalesOrderApiTest(TestCase):
         self.login()
         return self.request("post", "/api/sales/orders/", body or self.body(), key)
 
+    def test_draft_rejects_unsafe_amounts_without_replacing_items(self):
+        draft = self.create_order().json()["sales_order"]
+        base = f"/api/sales/orders/{draft['id']}/"
+        item = self.body(quantity=1)["items"][0]
+        half = dict(item, unit_price="5000000000")
+        for index, items in enumerate([
+            [dict(item, unit_price="10000000000")],
+            [dict(half, quantity=2)], [half, half],
+            [dict(item, unit_price="9999999997")],  # 加客户人肉费后超限
+            [dict(item, unit_price="NaN")],
+            [dict(item, sale_unit="box", sale_quantity=100000000, box_size=25, quantity=2500000000)],
+        ]):
+            with self.subTest(items=items):
+                create = self.create_order(f"invalid-create-{index}", dict(self.body(), items=items))
+                self.assertEqual(create.status_code, 400, create.content)
+                update = self.request("patch", base, {
+                    "items_only": True, "expected_revision": draft["draft_revision"], "items": items,
+                }, f"invalid-edit-{index}")
+                self.assertEqual(update.status_code, 400, update.content)
+                self.assertEqual(SalesOrder.objects.count(), 1)
+                current = self.client.get(base).json()["sales_order"]
+                self.assertEqual(current["items"], draft["items"])
+                self.assertEqual(current["draft_revision"], draft["draft_revision"])
+                self.assertFalse(StockMovement.objects.exists())
+        updated = self.request("patch", base, {
+            "items_only": True, "expected_revision": draft["draft_revision"],
+            "items": [dict(item, unit_price="9999999996.99")],
+        }, "maximum")
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(self.client.get(base).json()["sales_order"]["amount_due_cny"], 9999999999.99)
+
+    def test_zero_due_repricing_shipping_and_return_without_receipt(self):
+        self.create_batch()
+        body = dict(self.body(), customer_transport_fee_cny="0")
+        order_id = self.create_order(body=body).json()["sales_order"]["id"]
+        base = f"/api/sales/orders/{order_id}/"
+        order = self.request("post", base + "confirm/", {}, "confirm").json()["sales_order"]
+        for index, price in enumerate(["0", "12", "0"]):
+            response = self.request("post", base + "prices/", {
+                "expected_revision": order["price_revision"],
+                "items": [{"id": order["items"][0]["id"], "unit_price": price}],
+            }, f"price-{index}")
+            self.assertEqual(response.status_code, 200, response.content)
+            order = response.json()["sales_order"]
+            self.assertEqual("receive" in order["available_actions"], price != "0")
+            pending = self.client.get("/api/sales/orders/?payment_status=pending_collection").json()
+            self.assertEqual(len(pending["results"]), int(price != "0"))
+            self.assertEqual(pending["pending_collection"]["order_count"], int(price != "0"))
+        self.assertIn("无需收款", order["display_status"])
+        self.assertIn("ship", order["available_actions"])
+        shipped = self.request("post", base + "ship/", {"business_date": "2026-11-27"}, "ship")
+        self.assertEqual(shipped.status_code, 200, shipped.content)
+        result = shipped.json()["sales_order"]
+        self.assertNotIn("receive", result["available_actions"])
+        self.assertEqual(result["display_status"], "已完成")
+        self.assertEqual(result["total_profit"], -20)
+        for price, status in (("10", "shipped"), ("0", "completed")):
+            response = self.request("post", base + "prices/", {
+                "expected_revision": result["price_revision"],
+                "items": [{"id": result["items"][0]["id"], "unit_price": price}],
+            }, f"post-ship-{price}")
+            self.assertEqual(response.status_code, 200, response.content)
+            result = response.json()["sales_order"]
+            self.assertEqual(result["status"], status)
+            self.assertEqual("receive" in result["available_actions"], price != "0")
+        returned = self.request("post", base + "return/", {
+            "business_date": "2026-11-28", "reason": "退回赠品",
+        }, "return")
+        self.assertEqual(returned.status_code, 200, returned.content)
+        self.assertNotIn("refund", returned.json()["sales_order"]["available_actions"])
+        self.assertFalse(SalesReceipt.objects.exists())
+
+    def test_zero_goods_only_requires_collection_for_customer_transport(self):
+        self.create_batch()
+        for fee in ("0", "3"):
+            body = dict(self.body(), customer_transport_fee_cny=fee)
+            body["items"][0]["unit_price"] = "0"
+            order_id = self.create_order(f"create-{fee}", body).json()["sales_order"]["id"]
+            base = f"/api/sales/orders/{order_id}/"
+            order = self.request("post", base + "confirm/", {}, f"confirm-{fee}").json()["sales_order"]
+            self.assertEqual("receive" in order["available_actions"], fee == "3")
+            cancelled = self.request("post", base + "cancel/", {"reason": "测试取消"}, f"cancel-{fee}")
+            self.assertEqual(cancelled.status_code, 200, cancelled.content)
+            self.assertNotIn("refund", cancelled.json()["sales_order"]["available_actions"])
+
+    def test_workbench_pending_collection_filter(self):
+        ids = [self.create_order(key=f'collection-{index}').json()['sales_order']['id'] for index in range(4)]
+        SalesOrder.objects.filter(pk=ids[0]).update(fulfillment_status='confirmed', payment_status='unpaid')
+        SalesOrder.objects.filter(pk=ids[1]).update(fulfillment_status='shipped', payment_status='partial')
+        SalesOrder.objects.filter(pk=ids[2]).update(fulfillment_status='shipped', payment_status='paid')
+        self.login()
+        response = self.client.get('/api/sales/orders/?payment_status=pending_collection')
+        self.assertEqual({row['id'] for row in response.json()['results']}, set(ids[:2]))
+        self.assertEqual(response.json()['pending_collection']['order_count'], 2)
+        url = '/api/sales/orders/?payment_status=pending_collection&limit=1&page='
+        pages = [self.client.get(url + str(page)).json() for page in [1, 2]]
+        self.assertEqual({page['results'][0]['id'] for page in pages}, set(ids[:2]))
+        for page in pages:
+            self.assertEqual(page['stats']['order_count'], 2)
+            self.assertEqual(page['pending_collection'], response.json()['pending_collection'])
+
     def test_non_staff_get_is_forbidden_json(self):
         self.login(self.non_staff)
         response = self.client.get("/api/sales/orders/")

@@ -2,7 +2,7 @@ import { ChevronRight, X } from 'lucide-react';
 import type { SalesOrder } from '../../types';
 import { formatShanghaiDateTime } from '../../utils/businessDate';
 import { salesPreorderLabel, salesPreorderStage } from './preorderState';
-import { formatCny, statusLabel } from './salesState';
+import { formatCny, noPaymentRequired, statusLabel } from './salesState';
 
 const tones: Record<string, { row: string; status: string }> = {
   draft: { row: 'border-l-[#9A8E77] bg-[#F6F3ED]', status: 'bg-[#F1EDE6] text-[#6E6353]' },
@@ -16,6 +16,7 @@ const tones: Record<string, { row: string; status: string }> = {
 function paymentText(order: SalesOrder): string | null {
   if (order.fulfillment_status === 'draft') return null;
   if (['cancelled', 'returned'].includes(order.fulfillment_status) && order.payment_status === 'unpaid') return null;
+  if (noPaymentRequired(order)) return '无需收款';
   if (order.payment_status === 'paid') return '已收清';
   if (['unpaid', 'partial'].includes(order.payment_status) && order.remaining_amount_cny != null) {
     return `${order.payment_status === 'partial' ? '部分收款 · ' : ''}待收 ${formatCny(order.remaining_amount_cny)}`;

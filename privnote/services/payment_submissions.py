@@ -160,10 +160,7 @@ def submit_payment_evidence(*, note: Privnote, files: Iterable[UploadedFile], id
                 if existing.request_hash != request_hash:
                     raise PaymentSubmissionError("幂等键已用于不同的付款凭证", status=409)
                 return existing, True
-            if (
-                order.payment_status not in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL)
-                or order.fulfillment_status not in (SalesOrder.FulfillmentStatus.CONFIRMED, SalesOrder.FulfillmentStatus.SHIPPED)
-            ):
+            if not order.can_collect_payment:
                 raise PaymentSubmissionError("订单当前不能继续提交付款凭证", status=409)
             if PaymentSubmission.objects.filter(sales_order=order, status=PaymentSubmission.Status.PENDING).exists():
                 raise PaymentSubmissionError("该订单已有待核实的付款凭证", status=409)

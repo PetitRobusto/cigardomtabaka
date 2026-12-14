@@ -1226,7 +1226,23 @@ class SalesOrder(models.Model):
 
 
     @property
+    def no_payment_required(self):
+        return self.amount_due_cny == 0 and self.fulfillment_status in (
+            self.FulfillmentStatus.CONFIRMED, self.FulfillmentStatus.SHIPPED,
+        )
+
+    @property
+    def can_collect_payment(self):
+        return (
+            self.deleted_at is None and self.amount_due_cny > 0
+            and self.fulfillment_status in (self.FulfillmentStatus.CONFIRMED, self.FulfillmentStatus.SHIPPED)
+            and self.payment_status in (self.PaymentStatus.UNPAID, self.PaymentStatus.PARTIAL)
+        )
+
+    @property
     def display_status(self):
+        if self.no_payment_required:
+            return '已完成' if self.fulfillment_status == self.FulfillmentStatus.SHIPPED else '待出库，无需收款'
         statuses = {
             (self.FulfillmentStatus.DRAFT, self.PaymentStatus.UNPAID): '草稿',
             (self.FulfillmentStatus.CONFIRMED, self.PaymentStatus.UNPAID): '待出库',

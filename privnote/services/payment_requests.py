@@ -109,10 +109,7 @@ def create_payment_request(*, sales_order_id, duration_hours, password: str,
         order = SalesOrder.objects.select_for_update().get(pk=int(sales_order_id))
     except (SalesOrder.DoesNotExist, TypeError, ValueError):
         raise PaymentRequestError('销售单不存在')
-    if (
-        order.payment_status not in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL)
-        or order.fulfillment_status not in (SalesOrder.FulfillmentStatus.CONFIRMED, SalesOrder.FulfillmentStatus.SHIPPED)
-    ):
+    if not order.can_collect_payment:
         raise PaymentRequestError('只有已确认或已出库且未收款的销售单才能创建收款单')
     active = next((note for note in Privnote.objects.select_for_update().filter(
         sales_order=order, note_type=Privnote.NoteType.PAYMENT,

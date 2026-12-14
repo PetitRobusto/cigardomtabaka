@@ -43,6 +43,12 @@ export interface SalesOrderSummaryInput {
 export interface SalesOrderStateInput {
   fulfillment_status: SalesStatus;
   payment_status: SalesStatus;
+  amount_due_cny?: number | string | null;
+}
+
+export function noPaymentRequired(order: SalesOrderStateInput): boolean {
+  return ["confirmed", "shipped"].includes(order.fulfillment_status)
+    && order.amount_due_cny != null && Number(order.amount_due_cny) === 0;
 }
 
 export interface SalesAmountSummary {
@@ -99,7 +105,7 @@ export function summarizeSalesOrders(
     const paymentSummary =
       active && payment === "paid"
         ? summary.paid
-        : active && ["unpaid", "partial"].includes(payment)
+        : active && !noPaymentRequired(order) && ["unpaid", "partial"].includes(payment)
           ? summary.unpaid
           : undefined;
     if (paymentSummary) {
@@ -152,6 +158,10 @@ export function statusLabel(status: string): string {
   );
 }
 
+export function paymentLabel(order: SalesOrderStateInput): string {
+  return noPaymentRequired(order) ? "无需收款" : statusLabel(order.payment_status);
+}
+
 export function statusTagTone(status: string): string {
   return (
     {
@@ -186,6 +196,7 @@ export function orderDisplayStatus(
         : order.fulfillment_status === "shipped"
           ? "已出库"
           : statusLabel(order.fulfillment_status);
+  if (noPaymentRequired(order)) return fulfillment + " · 无需收款";
   const payment =
     order.payment_status === "paid"
       ? "已收款"
@@ -200,12 +211,12 @@ export function orderDisplayStatus(
 export function availableActions(order: SalesOrderStateInput): string[] {
   if (order.fulfillment_status === "draft") return ["confirm", "cancel"];
   if (order.fulfillment_status === "confirmed") {
-    return ["unpaid", "partial"].includes(order.payment_status)
+    return !noPaymentRequired(order) && ["unpaid", "partial"].includes(order.payment_status)
       ? ["ship", "receive", "cancel"]
       : ["ship", "cancel"];
   }
   if (order.fulfillment_status === "shipped") {
-    return ["unpaid", "partial"].includes(order.payment_status)
+    return !noPaymentRequired(order) && ["unpaid", "partial"].includes(order.payment_status)
       ? ["return", "receive", "transport_cost"]
       : ["return", "transport_cost"];
   }

@@ -16,7 +16,7 @@ from .models import SalesOrder, SalesOrderItem, StockAllocation
 from .receipt_totals import received_amount
 from .sales_accounting import _cny_posting, set_receipt_status, shipment_matches_order
 from .services import (
-    OrderServiceError, _record_order_event, _require_operator, _sales_event_metadata,
+    MAX_SALES_AMOUNT, OrderServiceError, _record_order_event, _require_operator, _sales_event_metadata,
     sales_price_revision,
 )
 
@@ -96,7 +96,7 @@ def change_sales_prices(*, order_id, items, expected_revision, operator, context
     if not changes:
         raise OrderServiceError("商品单价没有变化")
     due = goods + transport_fee
-    if due > Decimal("9999999999.99"):
+    if due > MAX_SALES_AMOUNT:
         raise OrderServiceError("订单金额超出可记录范围")
     paid = received_amount(order)
     if due < paid:

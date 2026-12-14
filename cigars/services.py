@@ -52,6 +52,8 @@ from .models import (
 
 
 MONEY_PLACES = Decimal('0.01')
+# 明细收入、商品收入合计和出库利润均为 DecimalField(12, 2)。
+MAX_SALES_AMOUNT = Decimal('9999999999.99')
 EXCHANGE_RATE_PLACES = Decimal('0.0001')
 
 
@@ -74,6 +76,8 @@ def _to_money(raw, field_name):
     try:
         value = Decimal(str(raw)).quantize(MONEY_PLACES, rounding=ROUND_HALF_UP)
     except (InvalidOperation, TypeError, ValueError):
+        raise OrderServiceError(f'{field_name}必须是有效金额')
+    if not value.is_finite():
         raise OrderServiceError(f'{field_name}必须是有效金额')
     if value < 0:
         raise OrderServiceError(f'{field_name}不能为负数')
@@ -100,7 +104,7 @@ def _to_exchange_rate(raw, field_name):
 def _to_positive_int(raw, field_name):
     try:
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise OrderServiceError(f'{field_name}必须是正整数')
     if value <= 0:
         raise OrderServiceError(f'{field_name}必须是正整数')
@@ -168,13 +172,6 @@ def _serialize_payment_notes(order):
         notes = Privnote.objects.filter(
             sales_order=order, note_type=Privnote.NoteType.PAYMENT,
         ).order_by('-created_at', '-id')
-    can_pay = (
-        order.payment_status in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL)
-        and order.fulfillment_status in (
-            SalesOrder.FulfillmentStatus.CONFIRMED,
-            SalesOrder.FulfillmentStatus.SHIPPED,
-        )
-    )
     base_url = getattr(settings, 'PRIVNOTE_BASE_URL', '').strip().rstrip('/')
     return [{
         'id': note.id,
@@ -186,7 +183,7 @@ def _serialize_payment_notes(order):
         'burn_after_read': note.burn_after_read,
         'is_expired': note.is_expired,
         'is_destroyed': note.is_destroyed,
-        'is_active': can_pay and note.is_accessible,
+        'is_active': order.can_collect_payment and note.is_accessible,
     } for note in notes]
 
 
@@ -306,7 +303,7 @@ def serialize_sales_order(order):
         'note': order.note,
         'items': items,
         'payment_notes': _serialize_payment_notes(order),
-        'payment_review': _serialize_payment_review(order),
+        'payment_review': None if order.no_payment_required else _serialize_payment_review(order),
         'preorder_preparation': ({
             'id': preparation.pk,
             'business_date': preparation.metadata.get('business_date'),
@@ -375,7 +372,7 @@ def _sales_order_available_actions(order):
             and item.source_purchase_order.deleted_at is None
         ) for item in preorders):
             actions.append('ship')
-        if order.payment_status in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL):
+        if order.can_collect_payment:
             actions.append('receive')
         if (
             order.payment_status in (SalesOrder.PaymentStatus.PAID, SalesOrder.PaymentStatus.PARTIAL)
@@ -385,7 +382,7 @@ def _sales_order_available_actions(order):
         actions.append('cancel')
     if order.fulfillment_status == SalesOrder.FulfillmentStatus.SHIPPED:
         actions.append('return')
-        if order.payment_status in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL):
+        if order.can_collect_payment:
             actions.append('receive')
         if not hasattr(order, 'sales_transport_cost'):
             actions.append('transport_cost')
@@ -496,40 +493,9 @@ def _transport_payer(raw_payer, customer_fee):
     return payer
 
 
-@transaction.atomic
-def create_sales_order_draft(*, items, operator, customer=None, customer_id=None,
-                             customer_name="", payment_method_id=None,
-                             payment_manual=None, customer_transport_fee_cny=0,
-                             transport_payer=None, note="", agent_context=None, business_date=None):
-    """创建可编辑的销售草稿，不预留库存。"""
-    operator = _require_operator(operator)
-    context = agent_context or AgentContext(command_name="create_sales_order_draft")
-    _acquire_sqlite_writer_gate()
-    if not isinstance(items, list) or not items:
-        raise OrderServiceError("至少需要一个商品")
-
-    customer_obj = customer or _get_customer(customer_id)
-    if customer_obj and not customer_name:
-        customer_name = customer_obj.name
-    transport_fee = _to_money(customer_transport_fee_cny, "客户人肉费")
-    selected_transport_payer = _transport_payer(transport_payer, transport_fee)
-    selected_payment_method_id = (
-        _to_positive_int(payment_method_id, "收款方式ID")
-        if payment_method_id not in (None, "") else None
-    )
-    order = SalesOrder.objects.create(
-        customer=customer_obj,
-        customer_name=customer_name or "",
-        operator=operator,
-        fulfillment_status=SalesOrder.FulfillmentStatus.DRAFT,
-        payment_status=SalesOrder.PaymentStatus.UNPAID,
-        status="draft",
-        locked=False,
-        note=note or "",
-        payment_method_id=selected_payment_method_id,
-        payment_manual=payment_manual or {},
-    )
-
+def _draft_items(items, transport_fee):
+    """创建和编辑共用校验，先核对完整金额再写入订单和明细。"""
+    snapshots = []
     goods_amount = Decimal("0.00")
     for idx, raw_item in enumerate(items, start=1):
         if not isinstance(raw_item, dict):
@@ -555,17 +521,63 @@ def create_sales_order_draft(*, items, operator, customer=None, customer_id=None
             quantity = _to_positive_int(raw_item.get("quantity"), f"第{idx}个商品数量")
             sale_quantity = quantity
             box_size = None
-        revenue = (sale_unit_price * sale_quantity).quantize(MONEY_PLACES)
-        SalesOrderItem.objects.create(
-            sales_order=order, cigar=cigar, quantity=quantity,
+        if quantity > 2_147_483_647:
+            raise OrderServiceError(f"第{idx}个商品数量超出可记录范围")
+        revenue = sale_unit_price * sale_quantity
+        if revenue > MAX_SALES_AMOUNT:
+            raise OrderServiceError(f"第{idx}个商品金额超出可记录范围")
+        snapshots.append(SalesOrderItem(
+            cigar=cigar, quantity=quantity,
             unit_price=sale_unit_price,
             unit_cost=Decimal("0.00"), revenue=revenue, cost=Decimal("0.00"), profit=Decimal("0.00"),
             fulfillment_type=fulfillment_type, sale_unit=sale_unit,
             sale_quantity=sale_quantity, box_size=box_size,
             source_purchase_order_id=_source_purchase_id(raw_item.get("source_purchase_order_id")),
-        )
+        ))
         goods_amount += revenue
+        if goods_amount + transport_fee > MAX_SALES_AMOUNT:
+            raise OrderServiceError("订单金额超出可记录范围")
+    return snapshots, goods_amount
 
+
+@transaction.atomic
+def create_sales_order_draft(*, items, operator, customer=None, customer_id=None,
+                             customer_name="", payment_method_id=None,
+                             payment_manual=None, customer_transport_fee_cny=0,
+                             transport_payer=None, note="", agent_context=None, business_date=None):
+    """创建可编辑的销售草稿，不预留库存。"""
+    operator = _require_operator(operator)
+    context = agent_context or AgentContext(command_name="create_sales_order_draft")
+    _acquire_sqlite_writer_gate()
+    if not isinstance(items, list) or not items:
+        raise OrderServiceError("至少需要一个商品")
+
+    customer_obj = customer or _get_customer(customer_id)
+    if customer_obj and not customer_name:
+        customer_name = customer_obj.name
+    transport_fee = _to_money(customer_transport_fee_cny, "客户人肉费")
+    selected_transport_payer = _transport_payer(transport_payer, transport_fee)
+    selected_payment_method_id = (
+        _to_positive_int(payment_method_id, "收款方式ID")
+        if payment_method_id not in (None, "") else None
+    )
+    snapshots, goods_amount = _draft_items(items, transport_fee)
+    order = SalesOrder.objects.create(
+        customer=customer_obj,
+        customer_name=customer_name or "",
+        operator=operator,
+        fulfillment_status=SalesOrder.FulfillmentStatus.DRAFT,
+        payment_status=SalesOrder.PaymentStatus.UNPAID,
+        status="draft",
+        locked=False,
+        note=note or "",
+        payment_method_id=selected_payment_method_id,
+        payment_manual=payment_manual or {},
+    )
+
+    for item in snapshots:
+        item.sales_order = order
+        item.save()
     from .preorders import validate_sources
     validate_sources(list(order.items.all()))
     goods_amount = goods_amount.quantize(MONEY_PLACES)
@@ -635,47 +647,14 @@ def update_sales_order_draft(*, sales_order_id, items, operator, customer=None, 
     transport_fee = _to_money(customer_transport_fee_cny, "客户人肉费")
     selected_transport_payer = _transport_payer(transport_payer, transport_fee)
 
-    snapshots = []
-    for idx, raw_item in enumerate(items, start=1):
-        if not isinstance(raw_item, dict):
-            raise OrderServiceError(f"第{idx}个商品格式错误")
-        try:
-            cigar = Cigar.objects.get(id=_to_positive_int(raw_item.get("cigar_id"), f"第{idx}个商品ID"))
-        except Cigar.DoesNotExist:
-            raise OrderServiceError(f"第{idx}个商品不存在")
-        fulfillment_type = str(raw_item.get("fulfillment_type") or SalesOrderItem.FulfillmentType.IN_STOCK)
-        if fulfillment_type not in SalesOrderItem.FulfillmentType.values:
-            raise OrderServiceError(f"第{idx}个商品履约类型错误")
-        sale_unit = str(raw_item.get("sale_unit") or SalesOrderItem.SaleUnit.STICK)
-        if sale_unit not in SalesOrderItem.SaleUnit.values:
-            raise OrderServiceError(f"第{idx}个商品销售单位错误")
-        sale_unit_price = _to_money(raw_item.get("unit_price"), f"第{idx}个商品单价")
-        if sale_unit == SalesOrderItem.SaleUnit.BOX:
-            sale_quantity = _to_positive_int(raw_item.get("sale_quantity"), f"第{idx}个商品销售盒数")
-            box_size = _to_positive_int(raw_item.get("box_size"), f"第{idx}个商品包装支数")
-            quantity = sale_quantity * box_size
-            if raw_item.get("quantity") not in (None, "") and _to_positive_int(raw_item.get("quantity"), f"第{idx}个商品数量") != quantity:
-                raise OrderServiceError(f"第{idx}个商品盒装数量与包装快照不一致")
-        else:
-            quantity = _to_positive_int(raw_item.get("quantity"), f"第{idx}个商品数量")
-            sale_quantity, box_size = quantity, None
-        revenue = (sale_unit_price * sale_quantity).quantize(MONEY_PLACES)
-        snapshots.append((cigar, quantity, sale_unit, sale_quantity, box_size, sale_unit_price, revenue, fulfillment_type, _source_purchase_id(raw_item.get("source_purchase_order_id"))))
-
+    snapshots, goods_amount = _draft_items(items, transport_fee)
     customer_obj = customer or _get_customer(customer_id)
     if customer_obj and not customer_name:
         customer_name = customer_obj.name
     order.items.all().delete()
-    goods_amount = Decimal("0.00")
-    for cigar, quantity, sale_unit, sale_quantity, box_size, sale_unit_price, revenue, fulfillment_type, source_purchase_order_id in snapshots:
-        SalesOrderItem.objects.create(
-            sales_order=order, cigar=cigar, quantity=quantity,
-            unit_price=sale_unit_price,
-            unit_cost=Decimal("0.00"), revenue=revenue, cost=Decimal("0.00"), profit=Decimal("0.00"),
-            fulfillment_type=fulfillment_type, sale_unit=sale_unit, sale_quantity=sale_quantity, box_size=box_size,
-            source_purchase_order_id=source_purchase_order_id,
-        )
-        goods_amount += revenue
+    for item in snapshots:
+        item.sales_order = order
+        item.save()
     from .preorders import validate_sources
     validate_sources(list(order.items.all()), allow_received=True)
     order.customer, order.customer_name = customer_obj, customer_name or ""

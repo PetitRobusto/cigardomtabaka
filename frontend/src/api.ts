@@ -1,6 +1,6 @@
 import type { ExchangeActionPayload, AccountingExpense, ExpenseRefundPayload, FundReceipt, FundReceiptPayload, FundReceiptsResponse, OtherIncome, OtherIncomePayload, OtherIncomesResponse } from './types';
 import { privnoteDeviceHeaders } from './api/privnoteAccess';
-import { incomeCreateScope, incomeReverseScope, writeIncomeRequest } from './features/accounting/incomeRequests';
+import { incomeCreateScope, incomeReverseScope, type IncomeWriteOptions, writeIncomeRequest } from './features/accounting/incomeRequests';
 import type { HistoryRange } from './types';
 import axios from 'axios';
 import type {
@@ -204,11 +204,15 @@ export const fetchFundReceipts = (page = 1): Promise<FundReceiptsResponse> =>
   api.get('/accounting/fund-receipts/', { params: { page } }).then(r => r.data);
 
 export const fetchLoanRegister = (): Promise<import('./types').LoanRegister> =>
-  api.get('/accounting/loans/').then(r => r.data);
+  api.get<import('./types').LoanRegister>('/accounting/loans/').then(({ data }) => {
+    if (!Array.isArray(data?.loans) || !Array.isArray(data.handlers) || !Array.isArray(data.receipts)
+      || typeof data.initialized !== 'boolean') throw new Error('借款台账数据不完整，请重新加载');
+    return data;
+  });
 
-export const recordOperatingLoan = (payload: Record<string, unknown>) =>
+export const recordOperatingLoan = (payload: Record<string, unknown>, options?: IncomeWriteOptions) =>
   writeIncomeRequest<{ command_id: number }, typeof payload>('operating-loan', payload, config =>
-    api.post('/accounting/loans/', payload, config));
+    api.post('/accounting/loans/', payload, config), options);
 
 export const fetchAccountingActivity = (month: string, page: number, scope?: { accountId: number; through: string }): Promise<{
   transactions: (AccountingTransaction & { label: string })[]; next_page: number | null;

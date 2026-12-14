@@ -31,6 +31,8 @@ import {
   actionNeedsFundAccount,
   formatCny,
   receiveAmountWithinRemaining,
+  noPaymentRequired,
+  paymentLabel,
   statusLabel,
   validatePositiveMoneyInput,
 } from "./salesState";
@@ -232,9 +234,9 @@ export default function SalesOrderWorkbench({
                 accountsError={accountsError}
                 onChanged={onChanged}
               />
-              <div className="mt-4">
+              {!noPaymentRequired(selected) && <div className="mt-4">
                 <ReceiptPanel key={selected.id} order={selected} accounts={allAccounts} onChanged={onChanged} />
-              </div></div>}
+              </div>}</div>}
               {editing && <p className="order-2 px-4 pt-3 text-xs text-muted lg:px-0">{editing.customer_name || '散客'} · 正在编辑商品，请保存或放弃修改后再确认订单。</p>}
               {editError && <p role="alert" className="order-2 px-4 pt-3 text-sm text-accent lg:px-0">{editError}</p>}
             </div>
@@ -336,7 +338,7 @@ function Overview({
             label="订单状态"
             value={statusLabel(order.fulfillment_status)}
           />
-          <Info label="付款状态" value={statusLabel(order.payment_status)} />
+          <Info label="付款状态" value={paymentLabel(order)} />
           <Info label="应收金额" value={formatCny(order.amount_due_cny)} /><Info label="累计已收" value={formatCny(order.received_amount_cny ?? 0)} /><Info label="剩余待收" value={formatCny(order.remaining_amount_cny ?? order.amount_due_cny)} />
           <Info
             label={financial.profitLabel}

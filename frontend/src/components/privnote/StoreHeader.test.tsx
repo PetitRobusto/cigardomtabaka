@@ -20,7 +20,9 @@ describe('StoreHeader', () => {
     render(<StoreHeader compact />);
 
     expect(screen.queryByRole('img', { name: 'Habanos Specialist' })).toBeNull();
-    expect(screen.getByRole('img', { name: 'CigarDomTabaka' })).not.toBeNull();
+    const logo = screen.getByRole('img', { name: 'CigarDomTabaka' });
+    expect(logo.getAttribute('src')).toMatch(/\/logo-motion\.webp$/);
+    expect(logo.getAttribute('width')).toBe('80');
     expect(screen.queryByText('莫斯科持证雪茄服务商')).toBeNull();
   });
 });

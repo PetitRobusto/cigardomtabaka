@@ -1,16 +1,16 @@
 import { MapPin, Phone, MessageCircle } from "lucide-react";
-import { brandLogoUrl } from "../../utils/brandAssets";
+import { brandDockLogoUrl, brandLogoUrl } from "../../utils/brandAssets";
 
 export default function StoreHeader({ compact = false }: { compact?: boolean }) {
   return (
     <div className="bg-accent-light border border-accent/20 rounded-sm px-5 py-5 mb-6 text-center">
       <div className="mb-3 flex items-center justify-center gap-3">
         <img
-          src={brandLogoUrl}
+          src={compact ? brandDockLogoUrl : brandLogoUrl}
           alt="CigarDomTabaka"
-          width="120"
-          height="120"
-          className={`${compact ? "h-12 w-12" : "h-24 w-24 sm:h-[120px] sm:w-[120px]"} object-contain`}
+          width={compact ? 80 : 120}
+          height={compact ? 66 : 120}
+          className={`${compact ? "h-auto w-20" : "h-24 w-24 sm:h-[120px] sm:w-[120px]"} object-contain`}
         />
       </div>
       <h2 className="text-lg font-bold tracking-wide text-fg mb-2">

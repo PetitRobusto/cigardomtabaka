@@ -7,6 +7,16 @@ import PaymentView from "../privnote/PaymentView";
 import { useFilePreview } from "../../hooks/useFilePreview";
 import StoreHeader from "../privnote/StoreHeader";
 
+function paymentItemName(item: SalesOrder["items"][number]) {
+  const name = item.cigar_name.trim();
+  const brand = item.cigar_brand_cn || item.cigar_brand;
+  // 和客户页的 branded_name 一样，忽略重音和标点判断已有的品牌前缀。
+  const key = (text: string) => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const nameKey = key(name);
+  const hasBrand = [brand, item.cigar_brand].some(prefix => prefix && nameKey.startsWith(key(prefix)));
+  return brand && !hasBrand ? `${brand} ${name}` : name;
+}
+
 export default function PaymentRequestModal({
   order, source, setSource, methods, methodId, setMethodId, accounts,
   temporaryType, setTemporaryType, temporaryAccountId, setTemporaryAccountId,
@@ -42,7 +52,7 @@ export default function PaymentRequestModal({
     mode: "payment", customer_name: order.customer_name, total: Number(order.goods_amount_cny),
     grand_total: Number(order.amount_due_cny), received_amount_cny: order.received_amount_cny, remaining_amount_cny: order.remaining_amount_cny, extra_total: Number(order.customer_transport_fee_cny),
     extra_fees: Number(order.customer_transport_fee_cny) ? [{ name: "人肉费", amount: Number(order.customer_transport_fee_cny) }] : [],
-    items: order.items.map(item => ({ name: item.cigar_name, english_name: "", vitola: "", thumb_url: "",
+    items: order.items.map(item => ({ name: paymentItemName(item), english_name: "", vitola: "", thumb_url: "",
       quantity: item.quantity, sale_quantity: item.sale_quantity, sale_unit: item.sale_unit, box_size: item.box_size,
       unit_price: Number(item.unit_price), subtotal: Number(item.revenue) })),
     payment_methods: method ? [method] : [], remark,

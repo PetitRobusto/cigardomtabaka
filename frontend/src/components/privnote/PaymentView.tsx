@@ -41,6 +41,26 @@ function Step({ number, title, children }: { number: string; title: string; chil
   </section>;
 }
 
+function PaymentItemRow({ item }: { item: PaymentData['items'][number] }) {
+  const boxed = item.sale_unit === 'box';
+  const unit = boxed ? '盒' : '支';
+  const quantity = boxed && item.sale_quantity == null
+    ? `${item.quantity} 支`
+    : `${item.sale_quantity ?? item.quantity} ${unit}`;
+  return <div className="flex justify-between gap-3 py-3 text-sm">
+    <div className="min-w-0 break-words">
+      <span>{item.name}</span>
+      <p className="mt-1 text-xs text-muted">
+        {quantity}{boxed && item.box_size ? ` · ${item.box_size} 支/盒` : ''}
+      </p>
+    </div>
+    <div className="shrink-0 text-right font-mono">
+      <strong className="font-semibold">{formatCny(item.subtotal)}</strong>
+      <p className="mt-1 text-xs text-muted">{formatCny(item.unit_price)}/{unit}</p>
+    </div>
+  </div>;
+}
+
 /** Both the customer route and the staff preview render this same component. */
 export default function PaymentView({ data, token = '', onZoom, onSubmitted, preview = false, onAccess }: {
   data: PaymentData; token?: string; onZoom: (url: string) => void;
@@ -85,8 +105,8 @@ export default function PaymentView({ data, token = '', onZoom, onSubmitted, pre
       <div className="flex items-center justify-between gap-3"><h1 className="font-display text-lg font-semibold">订单付款</h1><span className={`rounded-full px-3 py-1 text-xs font-semibold ${flow === 'accepted' ? 'bg-green-50 text-green-800' : flow === 'pending' || flow === 'needs_more' ? 'bg-orange-50 text-orange-800' : 'bg-accent-light text-muted'}`}>{status}</span></div>
       {data.customer_name && <p className="mt-2 text-sm text-muted">{data.customer_name}</p>}
       <div className="mt-5 flex items-baseline justify-between gap-3"><span className="text-sm text-muted">{flow === 'accepted' ? '已收金额' : '剩余待付'}</span><strong className="font-mono text-3xl font-semibold text-accent">{formatCny(flow === 'accepted' ? (data.received_amount_cny ?? data.grand_total) : (data.remaining_amount_cny ?? data.grand_total))}</strong></div><p className="mt-2 text-xs text-muted">订单总额 {formatCny(data.grand_total)} · 已收 {formatCny(data.received_amount_cny ?? 0)}</p>
-      <details className="mt-4 border-t border-border pt-3"><summary className="cursor-pointer text-xs font-semibold text-muted">查看订单明细 · {data.items.length} 项商品</summary><div className="mt-2 divide-y divide-border">
-        {data.items.map((item, index) => <div key={index} className="flex justify-between gap-3 py-3 text-sm"><div className="min-w-0"><strong>{item.name}</strong><p className="mt-1 text-xs text-muted">{item.sale_unit === 'box' ? `${item.sale_quantity ?? item.quantity} 盒 · ${item.box_size ?? '—'} 支/盒` : `${item.sale_quantity ?? item.quantity} 支`}</p></div><span className="shrink-0 font-mono">{formatCny(item.subtotal)}</span></div>)}
+      <details open className="mt-4 border-t border-border pt-3"><summary className="cursor-pointer text-xs font-semibold text-muted">订单明细 · {data.items.length} 项商品</summary><div className="mt-2 divide-y divide-border">
+        {data.items.map((item, index) => <PaymentItemRow key={index} item={item} />)}
         {data.extra_fees?.map((fee, index) => <div key={index} className="flex justify-between gap-3 py-2 text-xs text-muted"><span>{fee.name}</span><span className="font-mono">{formatCny(fee.amount)}</span></div>)}
       </div></details>
     </section>

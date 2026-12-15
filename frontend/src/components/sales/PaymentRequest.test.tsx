@@ -40,12 +40,22 @@ it('账户异步到达后默认选择启用人民币账户，保留用户切换'
 
 it('客户预览在独立窗口展示付款流程且不创建链接', async () => {
   const { createPrivnote } = await import('../../api');
-  const screen = render(<SalesOrderWorkbench {...props} accounts={accounts} />);
+  const item = {
+    id: 1, cigar_id: 1, cigar_brand: 'Cohiba', cigar_brand_cn: '高希霸', cigar_name: '世纪二号',
+    quantity: 1, sale_quantity: 1, sale_unit: 'stick', box_size: null, unit_price: 50,
+    revenue: 50, cost: 0, unit_cost: 0, profit: 50, fulfillment_type: 'stock', allocations: [],
+  };
+  const items = [item, {
+    ...item, id: 2, cigar_id: 2, cigar_brand: 'Partagás', cigar_brand_cn: '帕特加斯', cigar_name: 'Partagas Serie D No. 4',
+  }];
+  const screen = render(<SalesOrderWorkbench {...props} orders={[{ ...order, items }]} accounts={accounts} />);
   fireEvent.click(screen.getByRole('button', { name: '创建收款单' }));
   await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
   expect(screen.queryByLabelText(/微信号|支付宝账号/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '预览客户页' }));
   const preview = screen.getByRole('dialog', { name: '客户页面预览' });
+  expect(within(preview).getByText('高希霸 世纪二号').closest('details')?.open).toBe(true);
+  expect(within(preview).getByText('Partagas Serie D No. 4')).toBeTruthy();
   expect(within(preview).getByText('保存付款截图')).toBeTruthy();
   expect(within(preview).getByRole('button', { name: /预览中不可提交/ }).hasAttribute('disabled')).toBe(true);
   expect(createPrivnote).not.toHaveBeenCalled();

@@ -24,6 +24,24 @@ const submission: Awaited<ReturnType<typeof submitPaymentEvidence>> = {
 };
 const file = new File(['image'], '付款截图.png', { type: 'image/png' });
 
+it('订单明细默认展开，可手动收起，盒装和散支分别显示成交单价和小计', () => {
+  const product = { english_name: '', vitola: 'Robusto', thumb_url: '' };
+  const screen = render(<PaymentView data={{ ...data, items: [
+    { ...product, name: '帕特加斯 D 系列 4 号', sale_unit: 'box', sale_quantity: 2, box_size: 10, quantity: 20, unit_price: 35, subtotal: 70 },
+    { ...product, name: '高希霸 世纪二号', sale_unit: 'stick', quantity: 3, unit_price: 10, subtotal: 30 },
+  ] }} onZoom={vi.fn()} />);
+  const summary = screen.getByText('订单明细 · 2 项商品');
+  const details = summary.closest('details')!;
+  expect(details.open).toBe(true);
+  const rows = within(details);
+  for (const text of ['2 盒 · 10 支/盒', '¥35.00/盒', '¥70.00', '3 支', '¥10.00/支', '¥30.00', '人肉费']) {
+    expect(rows.getByText(text)).toBeTruthy();
+  }
+  expect(rows.queryByText(/Robusto/)).toBeNull();
+  fireEvent.click(summary);
+  expect(details.open).toBe(false);
+});
+
 it('局域网 HTTP 缺少 randomUUID 时仍能上传，失败重试沿用幂等键', async () => {
   vi.mocked(submitPaymentEvidence).mockRejectedValueOnce(new Error('网络中断')).mockResolvedValueOnce(submission);
   const onSubmitted = vi.fn();

@@ -1,7 +1,8 @@
-import type { PreorderSource, SalesOrder, SalesOrderPayload, SearchCigarResult } from '../../types';
+import type { ConfirmedOrderItemInput, PreorderSource, SalesOrder, SalesOrderPayload, SearchCigarResult } from '../../types';
 import { cigarSearchDisplayName } from '../../utils/cigarSearchDisplay';
 
 export interface DraftProduct {
+  itemId?: number;
   cigarId: number;
   name: string;
   saleUnit: 'box' | 'stick';
@@ -19,8 +20,14 @@ export function canEditDraft(order: SalesOrder): boolean {
     && !order.locked && !order.items.some(item => item.allocations.length > 0);
 }
 
+export function canEditItems(order: SalesOrder): boolean {
+  return canEditDraft(order) || (order.fulfillment_status === 'confirmed' && !order.sales_shipment
+    && !!order.price_revision && ['unpaid', 'partial', 'paid'].includes(order.payment_status));
+}
+
 export function draftProducts(order: SalesOrder): DraftProduct[] {
   return order.items.map(item => ({
+    itemId: item.id,
     cigarId: item.cigar_id, name: cigarSearchDisplayName({ name: item.cigar_name, brand: item.cigar_brand ?? '', brand_cn: item.cigar_brand_cn }),
     saleUnit: item.sale_unit === 'box' ? 'box' : 'stick',
     boxSize: String(item.box_size ?? ''),
@@ -85,6 +92,18 @@ export function draftItemsPayload(order: SalesOrder, rows: DraftProduct[]): Sale
   if (!canEditDraft(order)) throw new Error('当前订单不能编辑草稿');
   if (order.draft_revision == null) throw new Error('请重新打开草稿后编辑商品');
   if (!rows.length) throw new Error('至少保留一个商品');
+  return { items: validatedItems(order, rows), items_only: true, expected_revision: order.draft_revision };
+}
+
+export function confirmedItems(order: SalesOrder, rows: DraftProduct[]): ConfirmedOrderItemInput[] {
+  if (!rows.length) throw new Error('至少保留一个商品，清空请取消订单');
+  return validatedItems(order, rows).map((row, index) => {
+    const id = rows[index].itemId;
+    return id ? { id, sale_quantity: row.sale_quantity ?? row.quantity } : row;
+  });
+}
+
+function validatedItems(order: SalesOrder, rows: DraftProduct[]) {
   const items = rows.map((row, index) => {
     const count = positiveInteger(row.quantity);
     const size = row.saleUnit === 'box' ? positiveInteger(row.boxSize) : 1;
@@ -101,5 +120,5 @@ export function draftItemsPayload(order: SalesOrder, rows: DraftProduct[]): Sale
       source_purchase_order_id: row.fulfillmentType === 'preorder' ? row.sourceId : undefined };
   });
   if (draftAmounts(order, rows).total === null) throw new Error('订单金额超出可保存范围（含客户人肉费最高 9,999,999,999.99 元）');
-  return { items, items_only: true, expected_revision: order.draft_revision };
+  return items;
 }

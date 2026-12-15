@@ -22,6 +22,7 @@ import {
   API_CLIENT_CONFIG,
   apiErrorMessage,
   cancelPurchaseOrder,
+  changeSalesItems,
   confirmReconciliation,
   confirmSalesOrder,
   confirmDividend,
@@ -156,6 +157,11 @@ describe('accounting action API contracts', () => {
     expect(client.post).toHaveBeenNthCalledWith(1, '/sales/orders/', { items: [] }, expect.anything());
     expect(client.patch).toHaveBeenCalledWith('/sales/orders/61/', { items: [], note: 'updated' }, expect.anything());
     expect(client.post).toHaveBeenNthCalledWith(2, '/sales/orders/61/confirm/', {}, expect.anything());
+    client.post.mockReturnValueOnce(response({ sales_order: { id: 61, amount_due_cny: 240 } }));
+    const items = [{ id: 81, sale_quantity: 2 }, { cigar_id: 9, sale_unit: 'stick', quantity: 1, unit_price: '40.00' }];
+    await expect(changeSalesItems(61, '5:0.00', items)).resolves.toMatchObject({ id: 61, amount_due_cny: 240 });
+    expect(client.post).toHaveBeenLastCalledWith('/sales/orders/61/items/', { expected_revision: '5:0.00', items },
+      expect.objectContaining({ headers: { 'Idempotency-Key': expect.any(String) } }));
   });
 
   it('unwraps reconciliation responses for create and confirm', async () => {

@@ -14,7 +14,7 @@ import json
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import Prefetch, Q, Sum
 from django.utils import timezone
 from uuid import uuid4
 from accounting.business_time import moscow_business_date
@@ -211,6 +211,16 @@ def _serialize_payment_review(order):
     }
 
 
+def sales_item_prefetches():
+    return (
+        Prefetch('items', queryset=SalesOrderItem.objects.select_related('cigar', 'source_purchase_order').order_by('pk')),
+        'items__allocations__purchase_batch',
+        Prefetch('events', queryset=OrderEvent.objects.filter(
+            command_name__in=['prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items'],
+        ).order_by('id'), to_attr='item_events'),
+    )
+
+
 def serialize_sales_order(order):
     items = []
     if hasattr(order, '_prefetched_objects_cache') and 'items' in order._prefetched_objects_cache:
@@ -218,8 +228,16 @@ def serialize_sales_order(order):
     else:
         order_items = order.items.select_related('cigar').prefetch_related('allocations__purchase_batch').all()
     order_items = list(order_items)
-    preorder_events = list(order.events.filter(command_name__in=['prepare_sales_preorder', 'reserve_sales_preorder']).order_by('id')) if any(item.fulfillment_type == 'preorder' for item in order_items) else []
-    preparation = next((event for event in reversed(preorder_events) if event.command_name == 'prepare_sales_preorder'), None)
+    item_events = getattr(order, 'item_events', None)
+    if item_events is None:
+        item_events = list(order.events.filter(command_name__in=[
+            'prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items',
+        ]).order_by('id'))
+    preparations = [{
+        'id': event.pk, 'business_date': event.metadata.get('business_date'),
+        'item_ids': event.metadata.get('item_ids', []),
+    } for event in item_events if event.command_name == 'prepare_sales_preorder']
+    prepared_ids = {pk for preparation in preparations for pk in preparation['item_ids']}
     for item in order_items:
         if hasattr(item, '_prefetched_objects_cache') and 'allocations' in item._prefetched_objects_cache:
             item_allocations = item._prefetched_objects_cache['allocations']
@@ -259,7 +277,7 @@ def serialize_sales_order(order):
             'source_purchase_order_id': item.source_purchase_order_id,
             'source_purchase_order_number': f'PO-{item.source_purchase_order_id:06d}' if item.source_purchase_order_id else None,
             'preorder_reserved': bool(allocations) and all(a['status'] in ('reserved', 'fulfilled') for a in allocations) and sum(a['quantity'] for a in allocations) == item.quantity,
-            'preorder_prepared': preparation is not None and item.pk in preparation.metadata.get('item_ids', []),
+            'preorder_prepared': item.pk in prepared_ids,
             'allocations': allocations,
         })
     receipt_history = _sales_receipt_history(order)
@@ -304,13 +322,15 @@ def serialize_sales_order(order):
         'items': items,
         'payment_notes': _serialize_payment_notes(order),
         'payment_review': None if order.no_payment_required else _serialize_payment_review(order),
-        'preorder_preparation': ({
-            'id': preparation.pk,
-            'business_date': preparation.metadata.get('business_date'),
-            'item_ids': preparation.metadata.get('item_ids', []),
-        } if preparation else None),
+        'preorder_preparation': preparations[-1] if preparations else None,
+        'preorder_preparations': preparations,
         'preorder_reservations': [{'id': event.pk, 'business_date': event.metadata.get('business_date'),
-            'item_ids': event.metadata.get('item_ids', [])} for event in preorder_events if event.command_name == 'reserve_sales_preorder'],
+            'item_ids': event.metadata.get('item_ids', [])} for event in item_events if event.command_name == 'reserve_sales_preorder'],
+        'item_changes': [{
+            'at': event.created_at.isoformat(), 'before': event.metadata['before'],
+            'removed_ids': event.metadata['removed_ids'], 'removed': event.metadata['removed'], 'added': event.metadata['added'],
+            'old_due': event.metadata['old_amount_due_cny'], 'new_due': event.metadata['new_amount_due_cny'],
+        } for event in item_events if event.command_name == 'change_sales_items'],
         'sales_shipment': ({
             'id': order.sales_shipment.id,
             'business_date': order.sales_shipment.business_date.isoformat(),

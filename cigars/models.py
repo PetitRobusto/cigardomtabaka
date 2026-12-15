@@ -1260,8 +1260,17 @@ class SalesOrder(models.Model):
         }
         return statuses.get((self.fulfillment_status, self.payment_status), '状态异常')
 
+class ActiveSalesItems(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(archived_at__isnull=True)
+
+
 class SalesOrderItem(models.Model):
     """销售明细"""
+    objects = ActiveSalesItems()
+    all_objects = models.Manager()
+    archived_at = models.DateTimeField('变更归档时间', null=True, editable=False)
+
     class SaleUnit(models.TextChoices):
         BOX = 'box', '盒'
         STICK = 'stick', '支'

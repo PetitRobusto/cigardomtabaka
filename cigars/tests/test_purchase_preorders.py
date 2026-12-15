@@ -66,6 +66,52 @@ class PurchasePreorderTest(TestCase):
     def receive(self, order, amount):
         return receive_sales_order_payment(order_id=order.pk, amount_cny=str(amount), fund_account=self.cny, business_date=self.day, operator=self.operator, idempotency_key=self.key())
 
+    def edit_quantity(self, order, units):
+        self.client.force_login(self.operator)
+        initial = serialize_sales_order(order)
+        return self.client.post(f'/api/sales/orders/{order.pk}/items/', {
+            'expected_revision': initial['price_revision'],
+            'items': [{'id': initial['items'][0]['id'], 'sale_quantity': units}],
+        }, content_type='application/json', HTTP_IDEMPOTENCY_KEY=self.key())
+
+    @patch('cigars.sales_items.moscow_business_date', return_value=day)
+    def test_change_preorder_before_and_after_arrival(self, _today):
+        from cigars.inventory_audit import audit_inventory
+        from cigars.preorders import inventory_preorder_quantities
+        source = self.source(10)
+        order = self.confirm(self.draft(source))
+        self.confirm(self.draft(source, 3))
+        self.assertEqual(self.edit_quantity(order, 8).status_code, 400)
+        self.assertEqual(self.edit_quantity(order, 7).status_code, 200)
+        self.assertEqual(source_options(source)['items'][0]['remaining_quantity'], 0)
+        self.assertFalse(StockAllocation.objects.exists())
+        self.arrive(source)
+        self.prepare(order)
+        previous_id = order.items.get().pk
+        result = self.edit_quantity(order, 4)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertTrue(result.json()['sales_order']['items'][0]['preorder_reserved'])
+        self.assertEqual(inventory_preorder_quantities()[self.cigar.pk]['preorder_prepared_quantity'], 0)
+        self.assertEqual(source_options(source)['items'][0]['remaining_quantity'], 3)
+        self.assertEqual(order.items.get().allocations.get().quantity, 4)
+        data = serialize_sales_order(self.prepare(order))
+        self.assertEqual([p['item_ids'] for p in data['preorder_preparations']], [[previous_id], [order.items.get().pk]])
+        self.assertEqual(data['preorder_preparation'], data['preorder_preparations'][-1])
+        self.assertTrue(data['items'][0]['preorder_prepared'])
+        ship_sales_order(order_id=order.pk, business_date=self.day, operator=self.operator, idempotency_key=self.key())
+        return_sales_order(order_id=order.pk, business_date=self.day, operator=self.operator,
+                           idempotency_key=self.key(), reason='退货')
+        self.assertEqual(audit_inventory().issues, ())
+
+    def test_change_prepared_legacy_preorder_preserves_reservation(self):
+        self.arrive(self.source())
+        order = self.confirm(self.draft(None, 5))
+        self.prepare(order)
+        self.assertEqual(self.edit_quantity(order, 11).status_code, 409)
+        self.assertEqual(order.items.get().allocations.get().quantity, 5)
+        self.assertEqual(self.edit_quantity(order, 4).status_code, 200)
+        self.assertEqual(order.items.get().allocations.get().quantity, 4)
+
     def test_purchase_draft_prepaid_then_arrival_direct_ship_tail_same_order(self):
         source = self.source()
         order = self.confirm(self.draft(source))

@@ -52,7 +52,7 @@ import SalesOrderListItem from "./SalesOrderListItem";
 import { salesPreorderLabel } from "./preorderState";
 import SalesPriceEditor from './SalesPriceEditor';
 import SalesDraftItemsEditor from './SalesDraftItemsEditor';
-import { canEditDraft } from './salesDraftItems';
+import { canEditItems } from './salesDraftItems';
 import { discardDraftMessage } from './DraftNavigationGuard';
 import { DelayedAppSkeleton } from '../layout/AppSkeleton';
 
@@ -123,8 +123,10 @@ export default function SalesOrderWorkbench({
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [editError, setEditError] = useState('');
   const listed = orders.find((order) => order.id === selectedId) || null;
-  const selected = editing || (saved?.id === selectedId && listed?.fulfillment_status === 'draft'
-    && (listed.draft_revision ?? -1) < (saved?.draft_revision ?? 0) ? saved : listed);
+  const newerSave = saved && listed && saved.id === listed.id && saved.fulfillment_status === listed.fulfillment_status
+    && ((listed.fulfillment_status === 'draft' && (listed.draft_revision ?? -1) < (saved.draft_revision ?? 0))
+      || (listed.fulfillment_status === 'confirmed' && Number(listed.price_revision?.split(':')[0]) < Number(saved.price_revision?.split(':')[0])));
+  const selected = editing || (newerSave ? saved : listed);
   const closeEditor = () => {
     if (editState.busy || loadingEdit) return false;
     if (editState.dirty && !window.confirm(discardDraftMessage)) return false;
@@ -140,9 +142,10 @@ export default function SalesOrderWorkbench({
     setLoadingEdit(true); setEditError('');
     try {
       const current = await fetchSalesOrder(selected.id);
-      if (!canEditDraft(current) || current.draft_revision == null) throw new Error('当前订单不能编辑草稿，请刷新后重试');
+      if (!canEditItems(current) || current.fulfillment_status !== selected.fulfillment_status
+        || (current.fulfillment_status === 'draft' && current.draft_revision == null)) throw new Error('订单状态已变化，请刷新后重试');
       setEditState({ dirty: false, busy: false }); setEditing(current);
-    } catch (failure) { setEditError(apiErrorMessage(failure, '草稿加载失败')); }
+    } catch (failure) { setEditError(apiErrorMessage(failure, '订单加载失败')); }
     finally { setLoadingEdit(false); }
   };
 
@@ -230,6 +233,7 @@ export default function SalesOrderWorkbench({
               </div>
               </div>
               {!editing && !loadingEdit && <div className="order-2 px-4 lg:px-0"><OrderActions
+                key={selected.id}
                 order={selected}
                 accounts={allAccounts}
                 accountsError={accountsError}
@@ -238,7 +242,7 @@ export default function SalesOrderWorkbench({
               {!noPaymentRequired(selected) && <div className="mt-4">
                 <ReceiptPanel key={selected.id} order={selected} accounts={allAccounts} onChanged={onChanged} />
               </div>}</div>}
-              {editing && <p className="order-2 px-4 pt-3 text-xs text-muted lg:px-0">{editing.customer_name || '散客'} · 正在编辑商品，请保存或放弃修改后再确认订单。</p>}
+              {editing && <p className="order-2 px-4 pt-3 text-xs text-muted lg:px-0">{editing.customer_name || '散客'} · 正在编辑商品，请先保存或放弃修改。</p>}
               {editError && <p role="alert" className="order-2 px-4 pt-3 text-sm text-accent lg:px-0">{editError}</p>}
             </div>
             <div className="contents lg:block lg:min-h-[360px] lg:max-h-[calc(100vh-24rem)] lg:space-y-6 lg:overflow-y-auto lg:p-5">
@@ -246,8 +250,8 @@ export default function SalesOrderWorkbench({
                 <Overview order={selected} onCustomer={onCustomer} />
               </DetailSection>}
               <section className="order-1 p-4 lg:p-0">
-                <div className="mb-3 flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">商品明细</h3>{!editing && canEditDraft(selected) && <button type="button" disabled={loadingEdit} onClick={() => { void beginEdit(); }} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-50">{loadingEdit ? '加载草稿…' : '编辑商品'}</button>}
-                  {['confirmed', 'shipped'].includes(selected.fulfillment_status) && selected.price_revision && <SalesPriceEditor key={selected.id} order={selected} onChanged={onChanged} />}
+                <div className="mb-3 flex flex-wrap items-center gap-2"><h3 className="mr-auto text-sm font-semibold">商品明细</h3>{!editing && canEditItems(selected) && <button type="button" disabled={loadingEdit} onClick={() => { void beginEdit(); }} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-50">{loadingEdit ? '加载中…' : '编辑商品'}</button>}
+                  {!editing && !loadingEdit && ['confirmed', 'shipped'].includes(selected.fulfillment_status) && selected.price_revision && <SalesPriceEditor key={selected.id} order={selected} onChanged={onChanged} />}
                 </div>
                 {editing ? <StaffPrices><SalesDraftItemsEditor key={editing.id} order={editing} onStateChange={setEditState} onCancel={closeEditor} onSaved={order => { setSaved(order); setEditing(null); setEditState({ dirty: false, busy: false }); onChanged(); }} /></StaffPrices> : <Items order={selected} />}
               </section>
@@ -741,6 +745,10 @@ function Facts({ order, accounts }: { order: SalesOrder; accounts: FundAccount[]
 function Timeline({ order, accounts }: { order: SalesOrder; accounts: FundAccount[] }) {
   const accountName = (id: number) => accounts.find(account => account.id === id)?.name || `账户 #${id}`;
   const itemSummary = order.items.map(item => `${item.cigar_name} × ${item.quantity} 支`).join("；");
+  const changes = order.item_changes ?? [];
+  const preparations = order.preorder_preparations ?? (order.preorder_preparation ? [order.preorder_preparation] : []);
+  const archived = new Map(changes.flatMap(change => change.removed_ids.map((id, i) => [id, change.removed[i]] as const)));
+  const historicalItems = (ids: number[]) => ids.flatMap(id => archived.has(id) ? [archived.get(id)] : []).join('；');
   const receipts = order.sales_receipts || (order.sales_receipt ? [{
     ...order.sales_receipt, reversed_at: null, reversal_business_date: null, reversal_reason: "",
   }] : []);
@@ -751,8 +759,14 @@ function Timeline({ order, accounts }: { order: SalesOrder; accounts: FundAccoun
     },
     order.confirmed_at && {
       label: "订单确认", date: order.confirmed_at,
-      detail: `${itemSummary || "无商品明细"} · ${order.items.some(item => item.fulfillment_type === 'in_stock') ? "现货已预留" : "预售订单已确认"}`,
+      detail: changes[0]?.before.join('；') || `${itemSummary || "无商品明细"} · ${order.items.some(item => item.fulfillment_type === 'in_stock') ? "现货已预留" : "预售订单已确认"}`,
     },
+    ...changes.map(change => ({
+      label: '修改商品', date: change.at,
+      detail: [change.removed.length && '移除 ' + change.removed.join('、'),
+        change.added.length && '添加 ' + change.added.join('、'),
+        `应收 ${formatCny(Number(change.old_due))} → ${formatCny(Number(change.new_due))}`].filter(Boolean).join(' · '),
+    })),
     ...receipts.flatMap(receipt => [
       {
         label: `登记收款记录 #${receipt.id}`, date: receipt.business_date,
@@ -772,13 +786,13 @@ function Timeline({ order, accounts }: { order: SalesOrder; accounts: FundAccoun
       label: "订单出库", date: order.sales_shipment.business_date,
       detail: `${itemSummary} · 出库成本 ${formatCny(order.sales_shipment.fifo_cost_cny)}`,
     },
-    order.preorder_preparation && {
-      label: "预售备货", date: order.preorder_preparation.business_date,
-      detail: order.items.filter(item => order.preorder_preparation?.item_ids.includes(item.id)).map(item => `${item.cigar_name} × ${item.quantity} 支${item.source_purchase_order_number ? ` · 来源 ${item.source_purchase_order_number}` : ''} · ${item.allocations.map(allocation => `批次 #${allocation.batch_id} × ${allocation.quantity} 支`).join('、')}`).join('；'),
-    },
+    ...preparations.map(preparation => ({
+      label: "预售备货", date: preparation.business_date,
+      detail: [historicalItems(preparation.item_ids), ...order.items.filter(item => preparation.item_ids.includes(item.id)).map(item => `${item.cigar_name} × ${item.quantity} 支${item.source_purchase_order_number ? ` · 来源 ${item.source_purchase_order_number}` : ''} · ${item.allocations.map(allocation => `批次 #${allocation.batch_id} × ${allocation.quantity} 支`).join('、')}`)].filter(Boolean).join('；'),
+    })),
     ...(order.preorder_reservations || []).map(reservation => ({
       label: '预售自动预留', date: reservation.business_date,
-      detail: order.items.filter(item => reservation.item_ids.includes(item.id)).map(item => `${item.cigar_name} × ${item.quantity} 支 · ${item.source_purchase_order_number || '预售'} · 已从可售库存预留`).join('；'),
+      detail: [historicalItems(reservation.item_ids), ...order.items.filter(item => reservation.item_ids.includes(item.id)).map(item => `${item.cigar_name} × ${item.quantity} 支 · ${item.source_purchase_order_number || '预售'} · 已从可售库存预留`)].filter(Boolean).join('；'),
     })),
     order.sales_transport_cost && {
       label: "登记人肉成本", date: order.sales_transport_cost.business_date,
@@ -839,6 +853,7 @@ function OrderActions({
     [allAccounts],
   );
   const [action, setAction] = useState("");
+  const [shipRevision, setShipRevision] = useState<string>();
   const [confirmReceipt, setConfirmReceipt] = useState(false);
   const [date, setDate] = useState(salesOrderActionBusinessDate());
   const [amount, setAmount] = useState("");
@@ -863,6 +878,7 @@ function OrderActions({
     receiveAmountWithinRemaining(amount, order.remaining_amount_cny ?? order.amount_due_cny);
 
   const open = (nextAction: string) => {
+    setShipRevision(order.price_revision ?? undefined);
     setAction(nextAction);
     setError("");
     setReason("");
@@ -878,7 +894,7 @@ function OrderActions({
     try {
       if (action === "confirm") await confirmSalesOrder(order.id);
       if (action === "cancel") await cancelSalesOrder(order.id);
-      if (action === "ship") await shipSalesOrder(order.id, date);
+      if (action === "ship") await shipSalesOrder(order.id, date, shipRevision);
       if (action === "receive")
         await receiveSalesOrder(order.id, {
           amount_cny: amount,

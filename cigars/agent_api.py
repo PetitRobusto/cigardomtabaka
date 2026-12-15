@@ -58,6 +58,7 @@ from .services import (
     reverse_stock_adjustment,
     serialize_purchase_order,
     serialize_sales_order,
+    sales_item_prefetches,
     update_sales_order_draft,
 )
 from .sales_accounting import (
@@ -348,7 +349,7 @@ def _sales_orders_queryset():
         'customer', 'sales_shipment', 'sales_refund',
         'sales_return', 'sales_transport_cost',
     ).prefetch_related(
-        'items__cigar', 'items__allocations__purchase_batch',
+        *sales_item_prefetches(),
         'sales_receipts__fund_account', 'sales_receipts__ledger_transaction',
         'sales_receipts__reversal_ledger_transaction',
     )

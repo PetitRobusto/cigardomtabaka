@@ -56,7 +56,7 @@ def _pending_at(order, cutoff):
                 return Decimal('0')
         elif event.command_name in ('cancel_confirmed_sales_order', 'cancel_sales_order'):
             cancelled = _event_day(event, order.cancelled_at)
-        elif event.command_name == 'change_sales_prices':
+        elif event.command_name in ('change_sales_prices', 'change_sales_items'):
             change = event.metadata
             # A shipped price correction posts both revenue and receivables on the shipment day.
             shipment_day = change.get('shipment_business_date')
@@ -93,7 +93,7 @@ def _pending_at(order, cutoff):
 
 def pending_collection_at(cutoff):
     commands = ('create_sales_order', 'confirm_sales_order', 'cancel_sales_order',
-                'cancel_confirmed_sales_order', 'change_sales_prices')
+                'cancel_confirmed_sales_order', 'change_sales_prices', 'change_sales_items')
     orders = SalesOrder.objects.exclude(fulfillment_status=SalesOrder.FulfillmentStatus.DRAFT).select_related(
         'sales_shipment', 'sales_return',
     ).prefetch_related(

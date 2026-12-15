@@ -4,7 +4,8 @@ import type { PreorderSource, PurchaseAction } from '../../types';
 import { CigarAutocomplete } from '../search';
 import { catalogProduct, sourceProduct, type DraftProduct } from './salesDraftItems';
 
-export default function DraftProductPicker({ initial, disabled, onSelect, onClose }: {
+export default function DraftProductPicker({ initial, confirmed, disabled, onSelect, onClose }: {
+  confirmed?: boolean;
   initial?: DraftProduct; disabled: boolean; onSelect: (product: DraftProduct) => void; onClose: () => void;
 }) {
   const [mode, setMode] = useState(initial?.fulfillmentType ?? 'in_stock');
@@ -53,7 +54,7 @@ export default function DraftProductPicker({ initial, disabled, onSelect, onClos
         {!source.items.length && <p className="text-xs text-muted">这张采购单暂无有效商品及包装。</p>}
         {!source.can_create && source.status !== 'received' && <p role="alert" className="text-xs text-accent">这张采购单当前不能用于预售。</p>}
       </div>}
-      <p className="text-xs text-muted">草稿不占预售额度；同一来源的数量合计超过当前剩余额度时将无法确认，确认订单时重新校验。</p>
+      <p className="text-xs text-muted">{confirmed ? '保存时校验预售额度。未到货商品需要等到货后才能整单出库。' : '草稿不占预售额度；同一来源的数量合计超过当前剩余额度时将无法确认，确认订单时重新校验。'}</p>
     </>}
     {initial && <p className="text-xs text-muted">更换商品或包装后，数量从 1 开始，售价需重新填写。</p>}
   </section>;

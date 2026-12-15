@@ -3,13 +3,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PriceBookContext } from '../../features/pricing/references';
 import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { fetchPriceBook, fetchInventoryPurchases, fetchPreorderSource, fetchSalesOrder, updateSalesOrder } from '../../api';
+import { changeSalesItems, fetchPriceBook, fetchInventoryPurchases, fetchPreorderSource, fetchSalesOrder, updateSalesOrder } from '../../api';
 import type { SalesOrder, SearchCigarResult } from '../../types';
 import SalesDraftItemsEditor from './SalesDraftItemsEditor';
 import SalesOrderWorkbench from './SalesOrderWorkbench';
 
 vi.mock('../../api', async original => ({ ...await original<typeof import('../../api')>(),
-  fetchPriceBook: vi.fn(), fetchSalesOrder: vi.fn(), updateSalesOrder: vi.fn(), fetchInventoryPurchases: vi.fn(), fetchPreorderSource: vi.fn(),
+  changeSalesItems: vi.fn(), fetchPriceBook: vi.fn(), fetchSalesOrder: vi.fn(), updateSalesOrder: vi.fn(), fetchInventoryPurchases: vi.fn(), fetchPreorderSource: vi.fn(),
 }));
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 const order = {
@@ -24,6 +24,51 @@ const order = {
     sale_unit: 'stick', sale_quantity: 1, box_size: null, fulfillment_type: 'in_stock', allocations: [] }],
 } as unknown as SalesOrder;
 const callbacks = () => ({ onSaved: vi.fn(), onCancel: vi.fn(), onStateChange: vi.fn() });
+
+const confirmed: SalesOrder = { ...order, fulfillment_status: 'confirmed', locked: true, payment_status: 'partial',
+  price_revision: '44:200.00', received_amount_cny: 200, draft_revision: null, available_actions: ['cancel'] };
+
+it('已确认订单沿用成交价，按盒增减并移除商品，按最新版本提交', async () => {
+  const props = { orders: [confirmed], selectedId: 19, accounts: [], onSelect: vi.fn(), onChanged: vi.fn(), onCustomer: vi.fn() };
+  vi.mocked(fetchSalesOrder).mockResolvedValue({ ...confirmed, price_revision: '45:200.00' });
+  vi.mocked(fetchPriceBook).mockResolvedValue({});
+  vi.mocked(changeSalesItems).mockResolvedValue({ ...confirmed, price_revision: '46:200.00', items: [confirmed.items[0]] });
+  const client = new QueryClient();
+  const screen = render(<SalesOrderWorkbench {...props} />, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  fireEvent.click(screen.getByRole('button', { name: '编辑商品' }));
+  const form = within(await screen.findByRole('form', { name: '编辑已确认订单商品' }));
+  expect(form.queryByLabelText('单价（元/盒）')).toBeNull();
+  expect(screen.queryByRole('button', { name: '修改单价' })).toBeNull();
+  fireEvent.click(form.getAllByRole('button', { name: '移除' })[1]);
+  fireEvent.change(form.getByLabelText('数量（盒）'), { target: { value: '1' } });
+  expect(form.getByRole('alert').textContent).toContain('不能低于已收款');
+  const save = form.getByRole('button', { name: '保存修改' }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.change(form.getByLabelText('数量（盒）'), { target: { value: '3' } });
+  expect(form.getByText(/待收 ¥110/)).toBeTruthy();
+  fireEvent.click(save);
+  await waitFor(() => expect(props.onChanged).toHaveBeenCalledOnce());
+  expect(changeSalesItems).toHaveBeenCalledWith(19, '45:200.00', [{ id: 40, sale_quantity: 3 }]);
+  expect(updateSalesOrder).not.toHaveBeenCalled();
+  expect(screen.queryByText(/现货商品/)).toBeNull();
+  const refreshed = { ...confirmed, price_revision: '47:250.00', received_amount_cny: 250,
+    items: [{ ...confirmed.items[0], cigar_name: '刷新后的商品' }] };
+  screen.rerender(<SalesOrderWorkbench {...props} orders={[refreshed]} />);
+  expect(screen.getAllByText(/刷新后的商品/).length).toBeGreaterThan(0);
+});
+
+it('有待核实凭证时阻止修改应收，已出库不再显示编辑入口', () => {
+  const pending = { ...confirmed, payment_review: { status: 'pending' } } as SalesOrder;
+  const screen = render(<SalesDraftItemsEditor order={pending} {...callbacks()} />);
+  fireEvent.change(screen.getByLabelText('数量（支）'), { target: { value: '3' } });
+  expect(screen.getByRole('alert').textContent).toContain('待核实');
+  expect((screen.getByRole('button', { name: '保存修改' }) as HTMLButtonElement).disabled).toBe(true);
+  screen.rerender(<SalesOrderWorkbench orders={[{ ...confirmed, fulfillment_status: 'shipped' }]}
+    selectedId={19} accounts={[]} onSelect={vi.fn()} onChanged={vi.fn()} onCustomer={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: '编辑商品' })).toBeNull();
+});
 
 it('saves exact box units and sources, retains inputs on failure and prevents duplicate submissions', async () => {
   const props = callbacks();

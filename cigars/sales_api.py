@@ -21,6 +21,7 @@ from accounting.services import LedgerError, _acquire_sqlite_writer_gate
 
 from .models import Customer, IdempotencyRecord, SalesOrder
 from .sales_pricing import PriceConflictError, change_sales_prices
+from .sales_items import ItemConflictError, change_sales_items
 from .sales_reports import pending_collection_orders, pending_collection_summary, sales_list_stats
 
 
@@ -32,6 +33,7 @@ from .services import (
     confirm_sales_order,
     create_sales_order_draft,
     serialize_sales_order,
+    sales_item_prefetches,
     update_sales_order_draft,
 )
 
@@ -145,7 +147,7 @@ def _write(request, command, handler, success_status=200):
             return _error("销售单不存在", 404)
         except ActionInputError as exc:
             return _error(str(exc), 400, getattr(exc, "details", None))
-        except (ActionConflictError, PriceConflictError) as exc:
+        except (ActionConflictError, PriceConflictError, ItemConflictError) as exc:
             return _error(str(exc), 409, getattr(exc, "details", None))
         except Day1IncompleteError as exc:
             return _error(str(exc), 409, getattr(exc, "details", None), exc.code)
@@ -300,7 +302,7 @@ def sales_orders(request):
             "customer", "sales_shipment", "sales_refund",
             "sales_return", "sales_transport_cost",
         ).prefetch_related(
-            "items__cigar", "items__allocations__purchase_batch", "privnote_set", "payment_submissions",
+            *sales_item_prefetches(), "privnote_set", "payment_submissions",
             "sales_receipts__fund_account", "sales_receipts__ledger_transaction",
             "sales_receipts__reversal_ledger_transaction",
         ).annotate(_order_revision=Max('events__id'))
@@ -351,7 +353,7 @@ def _customer_payload(customer, include_orders=False):
             "customer", "sales_shipment", "sales_refund",
             "sales_return", "sales_transport_cost",
         ).prefetch_related(
-            "items__cigar", "items__allocations__purchase_batch", "privnote_set",
+            *sales_item_prefetches(), "privnote_set",
             "sales_receipts__fund_account", "sales_receipts__ledger_transaction",
             "sales_receipts__reversal_ledger_transaction",
         )[:20]
@@ -548,6 +550,21 @@ def sales_order_detail(request, order_id):
     return _write(request, "update_sales_order_draft", handler)
 
 
+def sales_order_items(request, order_id):
+    denied = _denied(request) or _method(request, {"POST"})
+    if denied:
+        return denied
+
+    def handler(body, operator, context):
+        if body.keys() != {"items", "expected_revision"}:
+            raise ActionInputError("修改商品只接受商品明细和订单版本")
+        return _response(change_sales_items(
+            order_id=order_id, items=body["items"], expected_revision=body["expected_revision"],
+            operator=operator, context=context,
+        ))
+    return _write(request, "change_sales_items", handler)
+
+
 def sales_order_prices(request, order_id):
     denied = _denied(request) or _method(request, {"POST"})
     if denied:
@@ -656,6 +673,7 @@ def _action(request, order_id, command, handler):
 def sales_order_ship(request, order_id):
     return _action(request, order_id, "ship_sales_order", lambda body, operator, context: ship_sales_order(
         order_id=order_id, business_date=_business_date(body), operator=operator,
+        expected_revision=body.get("expected_revision"),
         idempotency_key=context.idempotency_key, note=_optional_note(body),
     ))
 

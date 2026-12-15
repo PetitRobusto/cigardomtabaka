@@ -389,11 +389,11 @@ def _reserve_sales_item(*, order, item, operator, context, note):
 
 @_retry_sqlite_locked
 @transaction.atomic
-def release_order(*, order, operator, context, note=""):
-    """释放销售单全部活动预留。"""
+def release_order(*, order, operator, context, note="", item_ids=None):
+    """取消时释放全部活动预留，改单时只释放被替换或移除的明细。"""
     _acquire_sqlite_writer_gate()
     now = timezone.now()
-    allocations = list(
+    reservations = (
         StockAllocation.objects.select_for_update()
         .filter(
             sales_order_item__sales_order=order,
@@ -402,6 +402,9 @@ def release_order(*, order, operator, context, note=""):
         .select_related("sales_order_item__cigar")
         .order_by("purchase_batch_id", "id")
     )
+    if item_ids is not None:
+        reservations = reservations.filter(sales_order_item_id__in=item_ids)
+    allocations = list(reservations)
     with inventory_mutation_scope(
         action="release", operator=operator,
         _capability=_INVENTORY_WRITE_CAPABILITY,
@@ -655,7 +658,7 @@ def _return_allocations(*, order, expected_cost_cny):
     items = list(order.items.select_for_update().order_by('id'))
     allocations = list(
         StockAllocation.objects.select_for_update()
-        .filter(sales_order_item__sales_order=order)
+        .filter(sales_order_item__in=items)
         .select_related('sales_order_item__cigar', 'purchase_batch')
         .order_by('id')
     )

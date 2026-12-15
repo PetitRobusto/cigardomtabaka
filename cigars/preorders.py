@@ -118,10 +118,6 @@ def has_reserved_inventory(item):
     return bool(allocations) and all(a.status in ['reserved', 'fulfilled'] for a in allocations) and sum(a.quantity for a in allocations) == item.quantity
 
 
-def picking_confirmed(order):
-    return order.events.filter(command_name='prepare_sales_preorder').exists()
-
-
 def reserve_preorders_for_shipment(*, order, items, business_date, operator, context):
     """在出库事务中检查来源和日期，并兼容尚未分配的历史预售。"""
     from . import inventory
@@ -202,7 +198,7 @@ def reserve_arrived_items(*, order, items, business_date, operator, context, not
 def reserve_purchase_preorders(*, purchase_order, business_date, operator, context):
     orders = SalesOrder.objects.select_for_update().filter(
         fulfillment_status=SalesOrder.FulfillmentStatus.CONFIRMED,
-        items__source_purchase_order=purchase_order,
+        items__source_purchase_order=purchase_order, items__archived_at__isnull=True,
     ).distinct().order_by('id')
     for order in orders:
         items = list(order.items.select_for_update().filter(source_purchase_order=purchase_order).select_related('source_purchase_order', 'cigar'))
@@ -217,12 +213,13 @@ def inventory_preorder_quantities():
     rows = list(StockAllocation.objects.filter(status=StockAllocation.Status.RESERVED,
         sales_order_item__fulfillment_type=SalesOrderItem.FulfillmentType.PREORDER,
         sales_order_item__sales_order__fulfillment_status=SalesOrder.FulfillmentStatus.CONFIRMED,
-    ).values('sales_order_item__cigar_id', 'sales_order_item__sales_order_id').annotate(quantity=Sum('quantity')))
-    picked = set(OrderEvent.objects.filter(command_name='prepare_sales_preorder',
-        sales_order_id__in=[row['sales_order_item__sales_order_id'] for row in rows]).values_list('sales_order_id', flat=True))
+    ).values('sales_order_item__cigar_id', 'sales_order_item__sales_order_id', 'sales_order_item_id').annotate(quantity=Sum('quantity')))
+    picks = OrderEvent.objects.filter(command_name='prepare_sales_preorder',
+        sales_order_id__in=[row['sales_order_item__sales_order_id'] for row in rows])
+    picked = {pk for metadata in picks.values_list('metadata', flat=True) for pk in metadata.get('item_ids', [])}
     totals = defaultdict(lambda: {'preorder_waiting_quantity': 0, 'preorder_prepared_quantity': 0})
     for row in rows:
-        field = 'preorder_prepared_quantity' if row['sales_order_item__sales_order_id'] in picked else 'preorder_waiting_quantity'
+        field = 'preorder_prepared_quantity' if row['sales_order_item_id'] in picked else 'preorder_waiting_quantity'
         totals[row['sales_order_item__cigar_id']][field] += row['quantity']
     return totals
 
@@ -251,8 +248,11 @@ def prepare_sales_preorder(*, order_id, business_date, operator, idempotency_key
     items = list(order.items.select_for_update().filter(fulfillment_type=SalesOrderItem.FulfillmentType.PREORDER).prefetch_related('allocations').order_by('id'))
     if not items:
         raise OrderServiceError('该销售单没有预售明细')
-    if picking_confirmed(order):
+    last_pick = order.events.filter(command_name='prepare_sales_preorder').order_by('-id').first()
+    if last_pick and {item.pk for item in items}.issubset(last_pick.metadata.get('item_ids', [])):
         raise OrderServiceError('预售商品已经完成备货，请勿重复操作')
+    if order.events.filter(command_name='change_sales_items', metadata__business_date__gt=business_date.isoformat()).exists():
+        raise OrderServiceError('备货日期不能早于商品变更日期')
     if order.events.filter(command_name='reserve_sales_preorder', metadata__business_date__gt=business_date.isoformat()).exists():
         raise OrderServiceError('备货日期不能早于预售预留日期')
     sources = lock_sources(items)

@@ -764,6 +764,105 @@ class SalesOrderApiTest(TestCase):
     def action_account(self, key="action-account"):
         return FundAccount.objects.create(name=f"API 动作账户 {key}", currency=FundAccount.Currency.CNY, custodian=self.operator, creation_idempotency_key=key)
 
+    def test_change_items_keeps_other_allocations_and_supports_shipment_and_return(self):
+        from privnote.services.payment import build_payment_data
+        from cigars.sales_reports import pending_collection_at
+        batch = self.create_batch(quantity=52)
+        body = self.body()
+        body["items"] += self.body(sale_unit="box", sale_quantity=2)["items"]
+        pk = self.create_order(body=body).json()["sales_order"]["id"]
+        base = f"/api/sales/orders/{pk}/"
+        with unittest.mock.patch('cigars.sales_reports.moscow_business_date', return_value=date(2026, 8, 10)):
+            order = self.request("post", base + "confirm/", {}, "confirm").json()["sales_order"]
+            stick, box = order["items"]
+            payload = {"items": [{"id": stick["id"], "sale_quantity": 2}, {"id": box["id"], "sale_quantity": 1}],
+                       "expected_revision": order["price_revision"]}
+            with unittest.mock.patch('cigars.sales_items.moscow_business_date', return_value=date(2026, 9, 1)):
+                response = self.request("post", base + "items/", payload, "edit")
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(pending_collection_at(date(2026, 8, 31))["amount_cny"], 83)
+            self.assertEqual(pending_collection_at(date(2026, 9, 1))["amount_cny"], 63)
+        edited = response.json()["sales_order"]
+        self.assertEqual(edited["items"][0], stick)
+        self.assertEqual(edited["items"][1]["quantity"], 25)
+        self.assertEqual(edited["amount_due_cny"], 63)
+        self.assertEqual(edited["item_changes"][0]["removed_ids"], [box["id"]])
+        self.assertEqual(self.client.get('/api/sales/orders/').json()['results'][0]['items'], edited['items'])
+        batch.refresh_from_db()
+        self.assertEqual((batch.remaining, batch.physical_remaining, batch.available_box_quantity), (25, 52, 1))
+        self.assertEqual(StockAllocation.objects.get(sales_order_item_id=box["id"]).status, 'released')
+        sales_order = SalesOrder.objects.get(pk=pk)
+        payment = build_payment_data(sales_order)
+        self.assertEqual((payment["grand_total"], len(payment["items"])), (63, 2))
+        self.assertFalse(LedgerPosting.objects.exists())
+        self.assertEqual(self.request("post", base + "items/", payload, "edit").json(), response.json())
+        self.assertEqual(self.request("post", base + "items/", payload, "stale").status_code, 409)
+        self.assertEqual(self.request("post", base + "items/", dict(payload, items=[]), "edit").status_code, 409)
+        self.assertEqual(sales_order.events.filter(command_name="change_sales_items").count(), 1)
+        self.assertEqual(self.request("post", base + "ship/", {"business_date": "2026-08-31"}, "early").status_code, 409)
+        ship = {"business_date": "2026-09-02", "expected_revision": order["price_revision"]}
+        self.assertEqual(self.request("post", base + "ship/", ship, "stale-ship").status_code, 409)
+        ship["expected_revision"] = edited["price_revision"]
+        result = self.request("post", base + "ship/", ship, "ship")
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()["sales_order"]["fifo_cost"], 270)
+        self.assertEqual(self.request("post", base + "items/", payload, "late").status_code, 409)
+        returned = self.request("post", base + "return/", {"business_date": "2026-09-03", "reason": "全部退回"}, "ret")
+        self.assertEqual(returned.status_code, 200, returned.content)
+        batch.refresh_from_db()
+        self.assertEqual((batch.remaining, batch.physical_remaining), (52, 52))
+
+    def test_add_remove_items_after_prepayment_and_cancel(self):
+        pk = self.action_order()
+        base = f"/api/sales/orders/{pk}/"
+        old = self.client.get(base).json()["sales_order"]
+        paid = self.request("post", base + "receive/", {"amount_cny": "43", "business_date": "2026-08-10",
+            "fund_account_id": self.action_account().pk}, "paid").json()["sales_order"]
+        ledger = list(LedgerPosting.objects.values())
+        keep = {"id": paid["items"][0]["id"], "sale_quantity": 2}
+        payload = {"expected_revision": old["price_revision"], "items": [keep, self.body(quantity=3)["items"][0]]}
+        self.assertEqual(self.request("post", base + "items/", payload, "old").status_code, 409)
+        payload["expected_revision"] = paid["price_revision"]
+        result = self.request("post", base + "items/", payload, "add").json()["sales_order"]
+        self.assertEqual((result["payment_status"], result["remaining_amount_cny"]), ("partial", 60))
+        payload.update(expected_revision=result["price_revision"], items=[dict(keep, sale_quantity=1)])
+        self.assertEqual(self.request("post", base + "items/", payload, "too-low").status_code, 409)
+        payload["items"] = [keep]
+        reduced = self.request("post", base + "items/", payload, "reduce").json()["sales_order"]
+        self.assertEqual((reduced["payment_status"], reduced["items"]), ("paid", paid["items"]))
+        self.assertEqual(list(LedgerPosting.objects.values()), ledger)
+        self.assertEqual(self.request("post", base + "cancel/", {}, "cancel").status_code, 200)
+        self.assertEqual(PurchaseBatch.objects.get().remaining, 10)
+        self.assertEqual(self.request("post", base + "items/", payload, "cancelled").status_code, 409)
+
+    def test_change_items_rejects_invalid_or_pending_and_rolls_back_shortage(self):
+        from privnote.models import PaymentSubmission, Privnote
+        pk = self.action_order()
+        base = f"/api/sales/orders/{pk}/"
+        original = self.client.get(base).json()["sales_order"]
+        original_movements = list(StockMovement.objects.values())
+        row = {"id": original["items"][0]["id"], "sale_quantity": 1}
+        payload = {"items": [row], "expected_revision": original["price_revision"]}
+        self.login(self.non_staff)
+        self.assertEqual(self.request("post", base + "items/", payload, "denied").status_code, 403)
+        self.login()
+        self.assertEqual(self.request("post", base + "items/", payload).status_code, 400)
+        new = self.body(quantity=1)["items"][0]
+        for items in ([], [row, row], [dict(row, id=500)], [dict(row, unit_price=0)],
+                      [dict(row, sale_quantity=0)], [dict(row, sale_quantity=1.1)],
+                      [dict(new, quantity=True)], [dict(new, unit_price="0.001")], [dict(new, fulfillment_type="preorder")]):
+            with self.subTest(items=items):
+                self.assertEqual(self.request("post", base + "items/", dict(payload, items=items), "bad").status_code, 400)
+        shortage = dict(payload, items=[row, dict(new, quantity=10)])
+        self.assertEqual(self.request("post", base + "items/", shortage, "short").status_code, 409)
+        note = Privnote.create(note_type="payment", sales_order_id=pk)
+        PaymentSubmission.objects.create(sales_order_id=pk, privnote=note, fund_account=self.action_account(),
+            amount_cny=43, idempotency_key="proof", request_hash="proof")
+        self.assertEqual(self.request("post", base + "items/", payload, "pending").status_code, 409)
+        self.assertEqual(self.client.get(base).json()["sales_order"]["items"], original["items"])
+        self.assertEqual(list(StockMovement.objects.values()), original_movements)
+        self.assertEqual(PurchaseBatch.objects.get().remaining, 8)
+
     def test_reprice_boxes_and_legacy_sticks_preserves_reservations_and_ships_at_new_price(self):
         self.create_batch(quantity=52, box_size=25)
         body = self.body(quantity=2)

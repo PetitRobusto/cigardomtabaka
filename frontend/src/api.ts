@@ -9,7 +9,7 @@ import type {
   InventoryResponse, PrivnoteResponse,
   PaymentMethod, SearchCigarResult, InventoryViewData,
   CustomerResult, SalesCustomer, SalesCustomerDirectory, QuoteProduct, RecentChangesResponse,
-  SalesOrder, SalesOrderListResponse, PaymentOrder, SalesOrderPayload, FundAccount, MonthlyProfitReport, MonthlyBusinessReport, PaymentSubmission,
+  SalesOrder, SalesOrderListResponse, PaymentOrder, SalesOrderPayload, ConfirmedOrderItemInput, FundAccount, MonthlyProfitReport, MonthlyBusinessReport, PaymentSubmission,
   AccountingSummary, AccountingDashboard, DashboardMonthSnapshot, Reconciliation,
   Day1State,
 } from './types';
@@ -155,10 +155,13 @@ const salesAction = (id: number, action: string, payload: Record<string, unknown
   ).then(r => r.sales_order);
 
 export const confirmSalesOrder = (id: number): Promise<SalesOrder> => salesAction(id, 'confirm');
+export const changeSalesItems = (id: number, expected_revision: string, items: ConfirmedOrderItemInput[]) =>
+  salesAction(id, 'items', { expected_revision, items });
 export const changeSalesPrices = (id: number, expected_revision: string, items: { id: number; unit_price: string }[]) =>
   salesAction(id, 'prices', { expected_revision, items });
 export const cancelSalesOrder = (id: number): Promise<SalesOrder> => salesAction(id, 'cancel');
-export const shipSalesOrder = (id: number, business_date: string): Promise<SalesOrder> => salesAction(id, 'ship', { business_date });
+export const shipSalesOrder = (id: number, business_date: string, expected_revision?: string): Promise<SalesOrder> =>
+  salesAction(id, 'ship', { business_date, ...(expected_revision ? { expected_revision } : {}) });
 export const prepareSalesPreorder = (id: number, business_date: string): Promise<SalesOrder> => salesAction(id, 'prepare-preorder', { business_date });
 export const fetchPreorderSource = (id: number): Promise<import('./types').PreorderSource> => api.get(`/sales/preorder-sources/${id}/`).then(response => response.data);
 export const receiveSalesOrder = (id: number, payload: { amount_cny: string; fund_account_id: number; business_date: string }): Promise<SalesOrder> => salesAction(id, 'receive', payload);

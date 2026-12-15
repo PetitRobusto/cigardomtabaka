@@ -22,7 +22,7 @@ const order = {
 const props = { selectedId: 19, accounts: [], onSelect: vi.fn(), onChanged: vi.fn(), onCustomer: vi.fn() };
 
 it('已预留预售直接出库，失败保留日期且不出现备货动作', async () => {
-  const reserved = { ...order, available_actions: ['ship'], items: order.items.map(item => ({ ...item, preorder_reserved: true })) };
+  const reserved = { ...order, price_revision: '5:0.00', available_actions: ['ship'], items: order.items.map(item => ({ ...item, preorder_reserved: true })) };
   vi.mocked(shipSalesOrder).mockRejectedValueOnce(new Error('出库日期不能早于预售预留日期')).mockResolvedValueOnce(reserved);
   const screen = render(<SalesOrderWorkbench {...props} orders={[reserved]} />);
   expect(screen.queryByRole('button', { name: '备货' })).toBeNull();
@@ -34,7 +34,7 @@ it('已预留预售直接出库，失败保留日期且不出现备货动作', a
   expect(props.onChanged).not.toHaveBeenCalled();
   fireEvent.click(modal.getByRole('button', { name: '确认执行' }));
   await waitFor(() => expect(props.onChanged).toHaveBeenCalledTimes(1));
-  expect(shipSalesOrder).toHaveBeenLastCalledWith(19, '2026-10-21');
+  expect(shipSalesOrder).toHaveBeenLastCalledWith(19, '2026-10-21', '5:0.00');
 });
 
 it('未到货不显示出库，也隐藏旧缓存中的备货动作', () => {
@@ -54,6 +54,19 @@ it('历史备货仍可出库，时间线保留原备货记录', () => {
   screen.rerender(<SalesOrderWorkbench {...props} orders={[{ ...prepared, fulfillment_status: 'shipped', available_actions: [] }]} />);
   expect(screen.getByText('预售 · 已出库')).toBeTruthy();
   expect(screen.getByText('来源采购单 PO-000005')).toBeTruthy();
+});
+
+it('预售改量后再次备货，时间线保留新旧两次备货', () => {
+  const latest = { id: 2, business_date: '2026-10-22', item_ids: [40] };
+  const edited = { ...order, preorder_preparation: latest,
+    preorder_preparations: [{ id: 1, business_date: '2026-10-21', item_ids: [39] }, latest],
+    item_changes: [{ at: '2026-10-22T00:00:00Z', before: ['预售商品 × 1 盒'], removed_ids: [39],
+      removed: ['预售商品 × 1 盒'], added: ['预售商品 × 2 盒'], old_due: '1500', new_due: '3000' }] };
+  const screen = render(<SalesOrderWorkbench {...props} orders={[edited]} />);
+  const timeline = within(screen.getByRole('list', { name: '订单时间线' }));
+  expect(timeline.getAllByText('预售备货')).toHaveLength(2);
+  expect(timeline.getByText('预售商品 × 1 盒')).toBeTruthy();
+  expect(timeline.getByText(/预售商品 × 50 支 · 来源 PO-000005/)).toBeTruthy();
 });
 
 it('自动预留后直接显示出库动作，时间线记录预留数量', () => {

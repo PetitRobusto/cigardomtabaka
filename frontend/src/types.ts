@@ -656,6 +656,7 @@ export interface SalesOrderItem {
 }
 
 export interface SalesOrder {
+  item_changes?: { at: string; before: string[]; removed_ids: number[]; removed: string[]; added: string[]; old_due: string; new_due: string }[];
   price_revision?: string | null;
   draft_revision?: number | null;
   id: number;
@@ -705,6 +706,7 @@ export interface SalesOrder {
   } | null;
   sales_shipment: { id: number; business_date: string; fifo_cost_cny: number } | null;
   preorder_preparation?: { id: number; business_date: string; item_ids: number[] } | null;
+  preorder_preparations?: { id: number; business_date: string; item_ids: number[] }[];
   preorder_reservations?: { id: number; business_date: string; item_ids: number[] }[];
   sales_receipt: { id: number; amount_cny: number; business_date: string; fund_account_id: number } | null;
   sales_receipts?: {
@@ -750,6 +752,8 @@ export interface SalesOrderPayload {
   transport_payer?: 'customer' | 'company';
   note?: string;
 }
+
+export type ConfirmedOrderItemInput = { id: number; sale_quantity: number } | SalesOrderPayload['items'][number];
 
 export interface PreorderSource {
   purchase_order_id: number;

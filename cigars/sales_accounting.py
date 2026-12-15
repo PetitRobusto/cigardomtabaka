@@ -37,6 +37,7 @@ from .models import (
 from .services import (
     OrderServiceError,
     _require_operator,
+    sales_price_revision,
 )
 
 
@@ -202,7 +203,7 @@ def _reverse_shipment_and_prices(shipment, business_date, operator, idempotency_
 @_retry_sqlite_locked
 @transaction.atomic
 def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note="",
-                     agent_context=None):
+                     agent_context=None, expected_revision=None):
     """出库一张已确认的销售单，并确认 FIFO 成本。
 
     出库只减少物理库存；确认阶段已经减少 ``remaining``/``available``，
@@ -243,6 +244,8 @@ def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note
     require_day1_completed()
     if order.fulfillment_status != SalesOrder.FulfillmentStatus.CONFIRMED:
         raise OrderServiceError("只有已确认订单才能出库")
+    if expected_revision is not None and expected_revision != sales_price_revision(order):
+        raise OrderServiceError('订单已更新，请刷新并重新核对商品后出库')
     if order.payment_status not in (
         SalesOrder.PaymentStatus.UNPAID,
         SalesOrder.PaymentStatus.PARTIAL,
@@ -260,6 +263,8 @@ def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note
 
     if order.events.filter(command_name='prepare_sales_preorder', metadata__business_date__gt=business_date.isoformat()).exists():
         raise OrderServiceError('出库日期不能早于预售备货日期')
+    if order.events.filter(command_name='change_sales_items', metadata__business_date__gt=business_date.isoformat()).exists():
+        raise OrderServiceError('出库日期不能早于商品变更日期')
 
     # Agent 入口传完整上下文；网页入口沿用默认上下文。
     context = agent_context or AgentContext(

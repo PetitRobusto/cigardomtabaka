@@ -32,7 +32,7 @@ from .helpers import (
     decimal_to_number,
     safe_json_loads,
     get_brand_info_map,
-    get_in_stock_cigar_ids,
+    get_quote_stock,
     serialize_payment_method,
     serialize_cigar_minimal,
 )
@@ -298,6 +298,9 @@ def create(request):
     # ── QUOTE ──
     elif note_type == 'quote':
         quote_mode = request.POST.get('quote_mode', 'full')
+        quote_view = request.POST.get('quote_view', 'simple')
+        if quote_view not in ('simple', 'detailed'):
+            return JsonResponse({'error': '无效的报价单显示方式'}, status=400)
         selected_ids = safe_json_loads(request.POST.get('selected_ids', '[]'), [])
         shipping_included = request.POST.get('shipping_included', 'false') == 'true'
         quote_customer_name = request.POST.get('customer_name', '').strip()
@@ -325,6 +328,7 @@ def create(request):
         data = {
             'mode': 'quote',
             'quote_mode': quote_mode,
+            'quote_view': quote_view,
             'selected_ids': selected_ids,
             'shipping_included': shipping_included,
             'shipping_fee_per_stick': 20 if shipping_included else 0,
@@ -417,10 +421,10 @@ def search_cigars(request):
 @staff_required
 def list_quote_products(request):
     """GET /privnote/api/quote-products/ — 返回可预购或有现货的雪茄"""
-    in_stock_cigar_ids = get_in_stock_cigar_ids()
+    stock = get_quote_stock()
 
     active = CigarPrice.objects.filter(is_active=True)
-    eligible = active.filter(Q(can_preorder=True) | Q(cigar_id__in=in_stock_cigar_ids))
+    eligible = active.filter(Q(can_preorder=True) | Q(cigar_id__in=stock.keys()))
     # 定制链接按型号展示所有启用盒规，员工必须能逐项核对这些报价。
     qs = active.filter(cigar_id__in=eligible.values('cigar_id')) if request.GET.get('mode') == 'custom' else eligible
     qs = qs.select_related('cigar').prefetch_related('cigar__images')
@@ -432,6 +436,7 @@ def list_quote_products(request):
     for cp in qs:
         cigar = cp.cigar
         brand_cn = brand_map.get(cigar.brand, {}).get('name', cigar.brand)
+        available_boxes = stock.get(cigar.id, {}).get(cp.box_size, 0)
         products.append({
             'cigar_id': cigar.id,
             'brand': cigar.brand,
@@ -443,7 +448,8 @@ def list_quote_products(request):
             'wholesale_price': cp.wholesale_price,
             'per_stick_price': cp.per_stick_price,
             'thumb_url': serialize_cigar_minimal(cigar)['thumb_url'],
-            'in_stock': cigar.id in in_stock_cigar_ids,
+            'in_stock': available_boxes > 0,
+            'available_boxes': available_boxes,
             'can_preorder': cp.can_preorder,
         })
 
@@ -701,6 +707,7 @@ def api_privnote(request, token):
                 custom_prices=cfg.get('custom_prices'),
                 shipping_fee_per_stick=cfg.get('shipping_fee_per_stick'),
             )
+            data['quote_view'] = cfg.get('quote_view', 'simple')
         elif note.note_type == 'inventory':
             data = inventory_display_data(note.data_json)
         else:

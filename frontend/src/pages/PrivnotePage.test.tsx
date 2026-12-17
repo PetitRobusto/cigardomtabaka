@@ -110,8 +110,21 @@ describe("Privnote link creation result", () => {
     }
 
     expect(await createAndExpectLink()).toBe(noteType);
+    expect(mocks.createPrivnote.mock.calls[0][0].get('quote_view')).toBe(noteType === 'quote' ? 'simple' : null);
     expect(await screen.findByAltText("链接二维码")).toBeTruthy();
     expect(mocks.createPrivnote).toHaveBeenCalledTimes(1);
+  });
+
+  it("单独设置默认显示，创建下一张报价单时恢复简约", async () => {
+    renderPage();
+    expect(screen.getByRole('button', { name: '简约', pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '图文' }));
+    await createAndExpectLink();
+    const form = mocks.createPrivnote.mock.calls[0][0] as FormData;
+    expect(form.get('quote_mode')).toBe('full');
+    expect(form.get('quote_view')).toBe('detailed');
+    fireEvent.click(screen.getByRole('button', { name: '创建新的链接' }));
+    expect(screen.getByRole('button', { name: '简约', pressed: true })).toBeTruthy();
   });
 
   it("creates a payment link from a valid existing order and payment method", async () => {
@@ -174,9 +187,11 @@ it.each(['full', 'custom'])('按盒规固定零售价，恢复默认后不提交
   fireEvent.click(screen.getByRole('button', { name: '已固定 · 恢复批发' }));
   expect(field.value).toBe('300');
   fireEvent.change(screen.getByLabelText('雪茄 25 支报价'), { target: { value: '750' } });
+  fireEvent.click(screen.getByRole('button', { name: '图文' }));
   await createAndExpectLink();
   const form = mocks.createPrivnote.mock.calls[0][0] as FormData;
   expect(form.get('quote_mode')).toBe(mode);
+  expect(form.get('quote_view')).toBe('detailed');
   expect(form.get('custom_prices')).toBe('{"7:25":750}');
   expect(form.has('cost')).toBe(false);
 });

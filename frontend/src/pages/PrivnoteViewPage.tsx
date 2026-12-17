@@ -1,14 +1,12 @@
-import { useState, useEffect } from "react";
+import { Fragment, useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   Flame,
-  User,
   AlertTriangle,
   Cigarette,
   Package,
   MessageSquare,
-  FileText,
 } from "lucide-react";
 import { fetchPrivnote, verifyPrivnotePassword } from "../api";
 import { LoadingState } from "../components/shared/LoadingState";
@@ -18,11 +16,16 @@ import type {
   PaymentData,
   MessageData,
   QuoteData,
+  QuoteViewMode,
   PrivnoteResponse,
 } from "../types";
 
 import { trackAccessAction } from "../api/privnoteAccess";
 import StoreHeader from "../components/privnote/StoreHeader";
+import QuoteViewToggle from "../components/privnote/QuoteViewToggle";
+import QuoteBrandLogo from "../components/privnote/QuoteBrandLogo";
+import QuoteStockBadge from "../components/privnote/QuoteStockBadge";
+import SimpleQuoteTable from "../components/privnote/SimpleQuoteTable";
 import PaymentView from "../components/privnote/PaymentView";
 import { brandLogoUrl } from '../utils/brandAssets';
 import { formatDisplayPrice } from '../utils/formatDisplayPrice';
@@ -158,8 +161,7 @@ function PrivnoteDocument({ token }: { token?: string }) {
 
   return (
     <div className="min-h-screen bg-cream text-fg">
-      {/* Payment uses the same compact header as its customer preview. */}
-      {mode !== "payment" && <div className="bg-white border-b border-border px-6 py-5 mb-6">
+      {mode !== "payment" && mode !== "quote" && <div className="bg-white border-b border-border px-6 py-5 mb-6">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-4 flex-wrap">
           <div>
             <div className="flex items-center gap-2 mb-1">
@@ -169,7 +171,6 @@ function PrivnoteDocument({ token }: { token?: string }) {
               {mode === "message" && (
                 <MessageSquare className="w-5 h-5 text-accent" />
               )}
-              {mode === "quote" && <FileText className="w-5 h-5 text-accent" />}
               <h1 className="text-xl font-display font-semibold">
                 {displayData?.title}
               </h1>
@@ -193,8 +194,7 @@ function PrivnoteDocument({ token }: { token?: string }) {
       </div>}
 
       <div className={`${mode === "payment" ? "max-w-2xl pt-4" : "max-w-5xl"} mx-auto px-4 pb-10`}>
-        {/* Store info for payment, inventory & quote */}
-        {(mode === "payment" || mode === "inventory" || mode === "quote") && (
+        {(mode === "payment" || mode === "inventory") && (
           <StoreHeader compact={mode === "payment"} />
         )}
 
@@ -217,7 +217,8 @@ function PrivnoteDocument({ token }: { token?: string }) {
         {mode === "quote" && noteData && (
           <QuoteView
             data={noteData as QuoteData}
-            createdAt={displayData?.created_at}
+            title={displayData?.title || "批发报价单"}
+            burnAfterRead={displayData?.burn_after_read}
             expiresAt={displayData?.expires_at}
             onZoom={setZoomedImage}
           />
@@ -335,64 +336,65 @@ function InventoryView({ data }: { data: InventoryViewData }) {
 
 function QuoteView({
   data,
-  createdAt,
+  title,
+  burnAfterRead,
   expiresAt,
   onZoom,
 }: {
   data: QuoteData;
-  createdAt?: string;
+  title: string;
+  burnAfterRead?: boolean;
   expiresAt?: string;
-  onZoom?: (url: string) => void;
+  onZoom: (url: string) => void;
 }) {
-  const formatDate = (iso?: string) => {
-    if (!iso) return "";
-    const d = new Date(iso);
-    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
-  };
-
-  const formatDateTime = (iso?: string) => {
-    if (!iso) return "";
-    const d = new Date(iso);
-    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  };
+  const [view, setView] = useState<QuoteViewMode>(data.quote_view === "detailed" ? "detailed" : "simple");
+  const expires = expiresAt && new Date(expiresAt).toLocaleString("zh-CN", {
+    year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+  });
 
   return (
-    <div className="space-y-5">
-      {/* Quote Header */}
-      <div className="bg-white border border-border rounded-sm p-6">
-        <div className="flex items-start justify-between gap-6 flex-wrap">
-          <div>
-            <div className="font-display text-2xl font-semibold">
-              批发报价单
-            </div>
-            {data.shipping_included && data.shipping_fee_per_stick ? (
-              <div className="text-sm text-emerald-700 mt-1.5">
-                价格已包含运费，每支加¥{data.shipping_fee_per_stick}
-              </div>
-            ) : (
-              <div className="text-sm text-muted mt-1.5">
-                价格不含运费，运费另行计算
-              </div>
-            )}
-            <div className="text-sm text-muted mt-1">
-              {formatDate(createdAt)}
-            </div>
-            {expiresAt && (
-              <div className="inline-block mt-2 px-3 py-1 bg-accent-light rounded-sm text-xs text-muted">
-                有效期至 {formatDateTime(expiresAt)}
-              </div>
-            )}
-          </div>
-        </div>
+    <div className="space-y-3 pt-3">
+      <div className="flex items-center justify-between gap-2">
+        <StoreHeader inline />
+        {burnAfterRead && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-1 text-xs text-white">
+            <Flame className="h-3 w-3" />阅后即焚
+          </span>
+        )}
       </div>
+      <section className="rounded-lg border border-border bg-white shadow-sm">
+        <header className="border-b border-border px-3 py-3 sm:px-5">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="font-display text-lg font-semibold leading-tight [text-wrap:balance] sm:text-xl">{title}</h1>
+            <QuoteViewToggle label="报价显示方式" value={view} onChange={setView} />
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-fg/75">
+            {data.customer_name && <strong className="[overflow-wrap:anywhere]">客户：{data.customer_name}</strong>}
+            <span>人民币 ¥</span>
+            <span>{data.shipping_included
+              ? `已含运费${data.shipping_fee_per_stick ? `（每支 ¥${data.shipping_fee_per_stick}）` : ""}`
+              : "运费另计"}</span>
+            {expires && <span>有效期至 {expires}</span>}
+          </div>
+        </header>
+        {data.total_items === 0 ? (
+          <p className="p-5 text-center text-sm text-muted">暂无报价商品</p>
+        ) : view === "simple" && <SimpleQuoteTable data={data} />}
+      </section>
+      {view === "detailed" && data.total_items > 0 && <DetailedQuote data={data} onZoom={onZoom} />}
+      <div className="space-y-1 text-xs leading-5 text-fg/70">
+        <p>共 {data.total_items} 个规格 · 批发价可能随市场调整，请以下单时价格为准。</p>
+        {!data.shipping_included && <p>运费按订单金额和目的地另计，请联系确认。</p>}
+        <p>可通过 Telegram、WhatsApp 或微信咨询下单。</p>
+        <p>Москва, Молодёжная ул. 3 · <span className="inline-block">+7 929 638-48-78</span> · <span className="inline-block">微信 cigardomtabaka</span></p>
+      </div>
+    </div>
+  );
+}
 
-      {data.customer_name && (
-        <div className="inline-flex items-center gap-2 px-4 py-2 bg-accent-light rounded-full text-sm font-medium">
-          <User className="w-4 h-4 text-muted" />
-          客户：{data.customer_name}
-        </div>
-      )}
-
+function DetailedQuote({ data, onZoom }: { data: QuoteData; onZoom: (url: string) => void }) {
+  return (
+    <>
       {/* Quote Table — Desktop */}
       <div className="bg-white border border-border rounded-sm overflow-hidden hidden md:block">
         <div className="px-5 py-4 border-b border-border flex items-center justify-between">
@@ -424,17 +426,11 @@ function QuoteView({
             </thead>
             <tbody>
               {data.brand_groups.map((group) => (
-                <>
-                  <tr key={group.brand} className="bg-accent-light/60">
+                <Fragment key={group.brand}>
+                  <tr className="bg-accent-light/60">
                     <td colSpan={5} className="px-4 py-2">
                       <div className="flex items-center gap-2">
-                        {group.logo_url && (
-                          <img
-                            src={group.logo_url}
-                            alt={group.brand}
-                            className="w-7 h-7 object-contain"
-                          />
-                        )}
+                        <QuoteBrandLogo group={group} />
                         <span className="text-sm font-semibold text-fg">
                           {group.brand_cn || group.brand}
                         </span>
@@ -452,22 +448,7 @@ function QuoteView({
                             <span className="font-medium">
                               {item.english_name}
                             </span>
-                            {item.in_stock && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-accent bg-accent-light px-2 py-0.5 rounded-full">
-                                <svg
-                                  viewBox="0 0 24 24"
-                                  className="w-2.5 h-2.5"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  strokeWidth="3"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                >
-                                  <polyline points="20 6 9 17 4 12" />
-                                </svg>
-                                现货
-                              </span>
-                            )}
+                            <QuoteStockBadge item={item} />
                           </div>
                           <div className="text-xs text-muted font-display italic">
                             {item.vitola}
@@ -504,7 +485,7 @@ function QuoteView({
                       </td>
                     </tr>
                   ))}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>
@@ -520,13 +501,7 @@ function QuoteView({
           >
             <div className="px-4 py-3 bg-accent-light border-b border-border">
               <div className="flex items-center gap-2">
-                {group.logo_url && (
-                  <img
-                    src={group.logo_url}
-                    alt={group.brand}
-                    className="w-7 h-7 object-contain"
-                  />
-                )}
+                <QuoteBrandLogo group={group} />
                 <span className="font-semibold text-fg">
                   {group.brand_cn || group.brand}
                 </span>
@@ -543,22 +518,7 @@ function QuoteView({
                     <span className="font-medium break-words max-w-[70%]">
                       {item.name}
                     </span>
-                    {item.in_stock && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-accent bg-accent-light px-2 py-0.5 rounded-full shrink-0">
-                        <svg
-                          viewBox="0 0 24 24"
-                          className="w-2.5 h-2.5"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <polyline points="20 6 9 17 4 12" />
-                        </svg>
-                        现货
-                      </span>
-                    )}
+                    <QuoteStockBadge item={item} />
                   </div>
                   <div className="text-xs text-muted mt-0.5">
                     {item.english_name} · {item.vitola}
@@ -600,33 +560,7 @@ function QuoteView({
         ))}
       </div>
 
-      {/* Summary */}
-      <div className="bg-white border border-border rounded-sm p-5 text-center">
-        <span className="text-sm text-muted">共 {data.total_items} 款雪茄</span>
-      </div>
-
-      {/* Footer Note */}
-      <div className="bg-white border border-border rounded-sm p-6">
-        <div className="text-xs text-muted uppercase tracking-wider font-medium mb-4">
-          订货须知
-        </div>
-        <div className="text-sm text-fg leading-relaxed space-y-2">
-          <p>1. 以上价格为批发价，货币单位为人民币（CNY）。</p>
-          <p>2. 价格可能因市场波动而调整，请以实际下单时价格为准。</p>
-          <p>
-            {data.shipping_included
-              ? "3. 以上价格已包含运费，无需额外支付。"
-              : "3. 运费根据订单金额和目的地另行计算，具体请联系确认。"}
-          </p>
-          <p>4. 欢迎通过 Telegram、WhatsApp 或微信咨询详情与下单。</p>
-        </div>
-      </div>
-
-      <div className="text-center py-5 text-muted text-xs border-t border-border">
-        CigarDomTabaka · Москва, Молодёжная ул. 3 · +7 929 638-48-78 · WeChat:
-        cigardomtabaka
-      </div>
-    </div>
+    </>
   );
 }
 

@@ -2,18 +2,14 @@
 from django.db import models
 
 from cigars.display_names import branded_name
-from cigars.models import CigarPrice, PurchaseBatch
-from privnote.helpers import get_quote_thumb_url, get_brand_info_map
+from cigars.models import CigarPrice
+from privnote.helpers import get_quote_stock, get_quote_thumb_url, get_brand_info_map
 
 
 def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=False,
                       customer_name=None, custom_prices=None, shipping_fee_per_stick=None):
     """从 CigarPrice 构建报价单结构化数据"""
-    in_stock_cigar_ids = set(
-        PurchaseBatch.objects.filter(remaining__gt=0)
-        .values_list('cigar_id', flat=True)
-        .distinct()
-    )
+    stock = get_quote_stock()
 
     qs = CigarPrice.objects.filter(is_active=True).select_related('cigar').prefetch_related('cigar__images')
 
@@ -21,7 +17,7 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
         qs = qs.filter(cigar_id__in=selected_ids)
     else:
         qs = qs.filter(
-            models.Q(can_preorder=True) | models.Q(cigar_id__in=in_stock_cigar_ids)
+            models.Q(can_preorder=True) | models.Q(cigar_id__in=stock.keys())
         )
 
     prices = list(qs)
@@ -37,8 +33,7 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
         info = brand_info[brand]
         total_items += 1
 
-        # 使用预计算的库存 ID 集合，避免 N+1 查询
-        in_stock = cigar.id in in_stock_cigar_ids
+        available_boxes = stock.get(cigar.id, {}).get(cp.box_size, 0)
 
         # 应用自定义价格覆盖
         wholesale_price = cp.wholesale_price
@@ -70,7 +65,8 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
             'wholesale_price': wholesale_price,
             'per_stick_price': per_stick_price,
             'thumb_url': get_quote_thumb_url(cigar),
-            'in_stock': in_stock,
+            'in_stock': available_boxes > 0,
+            'available_boxes': available_boxes,
             'can_preorder': cp.can_preorder,
         }
 

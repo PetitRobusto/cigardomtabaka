@@ -31,6 +31,7 @@ export const BRAND_LOGO_LOCAL: Record<string, string> = {
   'Por Larrañaga': '/media/brand_logos/por-larra%C3%B1aga.jpg',
   'Rafael González': '/media/brand_logos/rafael-gonz%C3%A1lez.jpg',
   'Saint Luis Rey': '/media/brand_logos/saint-luis-rey.jpg',
+  'San Cristóbal': '/media/brand_logos/san-crist%C3%B3bal-de-la-habana.jpg',
   'San Cristóbal de la Habana': '/media/brand_logos/san-crist%C3%B3bal-de-la-habana.jpg',
   'Sancho Panza': '/media/brand_logos/sancho-panza.jpg',
   'Vegas Robaina': '/media/brand_logos/vegas-robaina.jpg',

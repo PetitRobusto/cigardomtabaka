@@ -1,7 +1,16 @@
 import { MapPin, Phone, MessageCircle } from "lucide-react";
 import { brandDockLogoUrl, brandLogoUrl } from "../../utils/brandAssets";
 
-export default function StoreHeader({ compact = false }: { compact?: boolean }) {
+export default function StoreHeader({ compact = false, inline = false }: { compact?: boolean; inline?: boolean }) {
+  if (inline) {
+    return (
+      <div className="flex items-center gap-2 font-display text-base font-semibold">
+        <img src={brandLogoUrl} alt="CigarDomTabaka" width={32} height={32} className="h-8 w-8 object-contain" />
+        莫斯科烟草之家
+      </div>
+    );
+  }
+
   return (
     <div className="bg-accent-light border border-accent/20 rounded-sm px-5 py-5 mb-6 text-center">
       <div className="mb-3 flex items-center justify-center gap-3">

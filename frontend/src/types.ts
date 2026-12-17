@@ -545,6 +545,7 @@ export interface QuoteProduct {
   per_stick_price: number;
   thumb_url: string | null;
   in_stock: boolean;
+  available_boxes?: number;
   can_preorder: boolean;
 }
 
@@ -555,8 +556,11 @@ export interface QuoteBrandGroup {
   items: QuoteProduct[];
 }
 
+export type QuoteViewMode = 'simple' | 'detailed';
+
 export interface QuoteData {
   mode: 'quote';
+  quote_view?: QuoteViewMode;
   brand_groups: QuoteBrandGroup[];
   total_items: number;
   shipping_included: boolean;

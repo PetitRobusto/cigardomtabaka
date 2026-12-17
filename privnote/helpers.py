@@ -4,6 +4,7 @@ import re
 from decimal import Decimal
 
 from django.conf import settings
+from django.db.models import Sum
 
 from cigars.constants import BRAND_CN_MAP
 from cigars.models import Brand, Cigar, PurchaseBatch
@@ -33,15 +34,19 @@ def get_quote_thumb_url(cigar):
     return get_thumb_url(cigar)
 
 
-# ── 有库存雪茄 ID 集合 ──
+# ── 报价单可售库存 ──
 
-def get_in_stock_cigar_ids():
-    """返回所有有库存（remaining > 0）的雪茄 ID 集合"""
-    return set(
+def get_quote_stock():
+    """目录仍按有库存的型号筛选，整盒现货只统计对应盒规的可售盒数。"""
+    rows = (
         PurchaseBatch.objects.filter(remaining__gt=0)
-        .values_list('cigar_id', flat=True)
-        .distinct()
+        .values('cigar_id', 'box_size')
+        .annotate(boxes=Sum('available_box_quantity'))
     )
+    stock = {}
+    for row in rows:
+        stock.setdefault(row['cigar_id'], {})[row['box_size']] = row['boxes']
+    return stock
 
 
 # ── 品牌信息批量映射 ──

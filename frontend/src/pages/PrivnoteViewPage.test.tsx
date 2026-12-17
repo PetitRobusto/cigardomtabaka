@@ -3,13 +3,118 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import { fetchPrivnote, submitPaymentEvidence } from '../api';
+import { fetchPrivnote, submitPaymentEvidence, verifyPrivnotePassword } from '../api';
+import type { QuoteData } from '../types';
 import PrivnoteViewPage from './PrivnoteViewPage';
 
 const { setMeta } = vi.hoisted(() => ({ setMeta: vi.fn() }));
 vi.mock('../hooks/usePageMeta', () => ({ usePageMeta: () => ({ setMeta }) }));
 vi.mock('../api', () => ({ fetchPrivnote: vi.fn(), verifyPrivnotePassword: vi.fn(), submitPaymentEvidence: vi.fn() }));
 afterEach(cleanup);
+
+const quote: QuoteData = {
+  mode: 'quote', total_items: 2, customer_name: '报价客户',
+  shipping_included: true, shipping_fee_per_stick: 20,
+  brand_groups: [{
+    brand: 'Brand', brand_cn: '品牌', logo_url: '/brand.png',
+    items: [10, 25].map(box_size => ({
+      cigar_id: 7, brand: 'Brand', brand_cn: '品牌', name: '品牌 小王子',
+      english_name: 'Brand El Principe', vitola: 'Robusto', box_size,
+      wholesale_price: box_size * 120, per_stick_price: 120,
+      thumb_url: '/product.png', in_stock: box_size === 10, available_boxes: box_size === 10 ? 3 : 0, can_preorder: true,
+    })),
+  }],
+};
+
+function renderQuote() {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/p/quote']}>
+        <Routes><Route path="/p/:token" element={<PrivnoteViewPage />} /></Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+it('历史报价默认简约，阅后即焚链接同页切换不重复读取，切换前后保留盒规和价格', async () => {
+  vi.mocked(fetchPrivnote).mockClear().mockResolvedValue({ title: '批发报价单', burn_after_read: true, data: quote });
+  const view = renderQuote();
+  await view.findByRole('button', { name: '简约', pressed: true });
+  const table = within(view.getByRole('table'));
+  expect(table.getAllByText(/现货/)).toHaveLength(1);
+  expect(table.getByText('现货 3 盒')).toBeTruthy();
+  expect(table.getAllByRole('img')).toHaveLength(1);
+  expect(table.getByAltText('Brand').getAttribute('src')).toBe('/brand.png');
+  expect(view.queryByAltText('品牌 小王子')).toBeNull();
+  expect(table.queryByText('Brand El Principe')).toBeNull();
+  expect(view.queryByText('Robusto')).toBeNull();
+  expect(view.getByText(/报价客户/)).toBeTruthy();
+  expect(view.getByText(/阅后即焚/)).toBeTruthy();
+  for (const size of [10, 25]) {
+    const row = within(table.getByText(String(size)).closest('tr')!);
+    expect(row.getByText(/小王子/)).toBeTruthy();
+    expect(row.getByText('¥' + (size * 120).toLocaleString())).toBeTruthy();
+    expect(row.getByText('¥120')).toBeTruthy();
+  }
+  fireEvent.click(view.getByRole('button', { name: '图文' }));
+  expect(view.getAllByText('现货 3 盒')).toHaveLength(2);
+  expect(view.queryByText('现货 0 盒')).toBeNull();
+  expect(view.getAllByText('¥' + (1200).toLocaleString()).length).toBeGreaterThan(0);
+  fireEvent.click(view.getAllByAltText('品牌 小王子')[0]);
+  fireEvent.click(view.getByAltText('图片预览'));
+  fireEvent.click(view.getByRole('button', { name: '简约' }));
+  expect(view.queryByAltText('品牌 小王子')).toBeNull();
+  expect(fetchPrivnote).toHaveBeenCalledTimes(1);
+});
+
+it('品牌 Logo 缺失或加载失败时使用本地映射，图片都不可用时保留品牌名', async () => {
+  const group = quote.brand_groups[0];
+  vi.mocked(fetchPrivnote).mockResolvedValue({
+    title: '批发报价单',
+    data: { ...quote, brand_groups: [
+      { ...group, brand: 'Partagás' },
+      { ...group, brand: 'San Cristóbal', logo_url: null },
+    ] },
+  });
+  const view = renderQuote();
+  const table = within(await view.findByRole('table'));
+  expect(table.getByAltText('San Cristóbal').getAttribute('src')).toBe('/media/brand_logos/san-crist%C3%B3bal-de-la-habana.jpg');
+  expect(table.getByAltText('Partagás').getAttribute('src')).toBe('/brand.png');
+  fireEvent.error(table.getByAltText('Partagás'));
+  expect(table.getByAltText('Partagás').getAttribute('src')).toBe('/media/brand_logos/partag%C3%A1s.jpg');
+  fireEvent.error(table.getByAltText('Partagás'));
+  expect(table.queryByAltText('Partagás')).toBeNull();
+  expect(table.getByText('Partagás')).toBeTruthy();
+});
+
+it('同品牌不同型号重名时用英文区分，未含运费时保留计算说明', async () => {
+  const group = quote.brand_groups[0];
+  const first = group.items[0];
+  const second = { ...first, cigar_id: 8, english_name: 'Brand Prince', wholesale_price: 1500 };
+  vi.mocked(fetchPrivnote).mockResolvedValue({
+    title: '批发报价单',
+    data: { ...quote, shipping_included: false, brand_groups: [{ ...group, logo_url: null, items: [first, second] }] },
+  });
+  const view = renderQuote();
+  const table = within(await view.findByRole('table'));
+  expect(table.queryByRole('img')).toBeNull();
+  expect(table.getByText('Brand El Principe')).toBeTruthy();
+  expect(table.getByText('Brand Prince')).toBeTruthy();
+  expect(view.getByText(/运费按订单金额和目的地另计/)).toBeTruthy();
+});
+
+it('密码验证后按创建者设置打开图文，可直接切回简约', async () => {
+  vi.mocked(fetchPrivnote).mockResolvedValue({ title: '报价', requires_password: true });
+  vi.mocked(verifyPrivnotePassword).mockResolvedValue({ title: '报价', data: { ...quote, quote_view: 'detailed' } });
+  const view = renderQuote();
+  fireEvent.change(await view.findByPlaceholderText('输入密码'), { target: { value: 'abc' } });
+  fireEvent.click(view.getByRole('button', { name: '查看内容' }));
+  await view.findByRole('button', { name: '图文', pressed: true });
+  expect(view.getAllByAltText('品牌 小王子').length).toBeGreaterThan(0);
+  fireEvent.click(view.getByRole('button', { name: '简约' }));
+  expect(view.queryByAltText('品牌 小王子')).toBeNull();
+  expect(verifyPrivnotePassword).toHaveBeenCalledTimes(1);
+});
 
 it('现货清单的空价显示未报价，并保留同页库存、已有价格和零值', async () => {
   const product = { name: '商品 A', english_name: 'A', vitola: 'Robusto', box_size: 25, full_boxes: 3, loose: 2, total_sticks: 77, thumb_url: '' };

@@ -1050,6 +1050,35 @@ class RealTimeRenderingTestCase(TestCase):
 # QUOTE 自定义价格测试 — 修复 int("1:10") ValueError
 # ═══════════════════════════════════════════════════
 
+class QuoteViewTestCase(TestCase):
+    def setUp(self):
+        self.client.force_login(_create_staff_user()[0])
+
+    def test_default_and_legacy_quotes_open_in_simple_view(self):
+        result = self.client.post('/privnote/create/', {'note_type': 'quote'}).json()
+        note = Privnote.objects.get(token=result['token'])
+        self.assertEqual(note.data_json.pop('quote_view'), 'simple')
+        note.save(update_fields=['data_json'])  # 模拟没有显示设置的历史链接
+        response = self.client.get(f'/api/privnote/{note.token}/')
+        self.assertEqual(response.json()['data']['quote_view'], 'simple')
+
+    def test_detailed_view_survives_password_and_burn_after_read(self):
+        result = self.client.post('/privnote/create/', {
+            'note_type': 'quote', 'quote_view': 'detailed', 'password': 'abc', 'burn': 'on',
+        }).json()
+        url = f"/api/privnote/{result['token']}/"
+        self.assertTrue(self.client.get(url).json()['requires_password'])
+        response = self.client.post(url, {'password': 'abc'}, content_type='application/json')
+        self.assertEqual(response.json()['data']['quote_view'], 'detailed')
+        self.assertEqual(self.client.get(url).status_code, 410)
+        self.assertEqual(Privnote.objects.get(token=result['token']).view_count, 1)
+
+    def test_invalid_view_does_not_create_a_link(self):
+        response = self.client.post('/privnote/create/', {'note_type': 'quote', 'quote_view': 'full'})
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Privnote.objects.exists())
+
+
 class QuoteCustomPricesTestCase(TestCase):
     """报价单自定义价格：cigar_id:box_size 作为 key"""
 
@@ -1072,6 +1101,29 @@ class QuoteCustomPricesTestCase(TestCase):
         self.cp25 = CigarPrice.objects.create(
             cigar=self.cigar, box_size=25, wholesale_price=2500, is_active=True
         )
+
+    def test_quote_counts_only_available_whole_boxes_of_each_size(self):
+        _create_batch(self.cigar, remaining=20, box_size=10)
+        # 在手两盒，其中一盒已预留。另有散支，不能拼成整盒报价。
+        create_purchase_batch(
+            source=PurchaseBatch.Source.OPENING, cigar=self.cigar, box_size=10,
+            quantity=20, physical_remaining=20, remaining=10, unit_cost_cny=100,
+            original_box_quantity=2, physical_box_quantity=2, available_box_quantity=1,
+        )
+        _create_batch(self.cigar, remaining=25, box_size=25, loose=True)
+        _create_batch(self.cigar, remaining=50, box_size=50)
+        products = self.client.get('/privnote/api/quote-products/').json()['products']
+        token = self.client.post('/privnote/create/', {'note_type': 'quote', 'burn': 'off'}).json()['token']
+        url = f'/api/privnote/{token}/'
+        items = self.client.get(url).json()['data']['brand_groups'][0]['items']
+        for rows in (products, items):
+            self.assertEqual(
+                {row['box_size']: (row['in_stock'], row['available_boxes']) for row in rows},
+                {10: (True, 3), 25: (False, 0)},
+            )
+        _create_batch(self.cigar, remaining=50, box_size=25)
+        updated = self.client.get(url).json()['data']['brand_groups'][0]['items']
+        self.assertEqual({row['box_size']: row['available_boxes'] for row in updated}, {10: 3, 25: 2})
 
     def test_create_quote_with_custom_prices_string_keys(self):
         """custom_prices key 为 'cigar_id:box_size' 字符串时不应 500"""
@@ -1160,6 +1212,7 @@ class QuoteCustomPricesTestCase(TestCase):
             'note_type': 'quote',
             'duration': 24,
             'quote_mode': 'custom',
+            'quote_view': 'detailed',
             'selected_ids': json.dumps([self.cigar.id]),
             'custom_prices': json.dumps(custom_prices),
             'shipping_included': 'true',
@@ -1169,6 +1222,7 @@ class QuoteCustomPricesTestCase(TestCase):
 
         view_resp = self.client.get(f'/api/privnote/{token}/')
         quote_data = view_resp.json()['data']
+        self.assertEqual(quote_data['quote_view'], 'detailed')
 
         items = []
         for g in quote_data['brand_groups']:

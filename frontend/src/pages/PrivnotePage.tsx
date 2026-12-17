@@ -20,7 +20,8 @@ import {
 } from "../api";
 import { useAuthStore } from "../store/authStore";
 import { usePageMeta } from "../hooks/usePageMeta";
-import type { PaymentMethod, QuoteProduct, PaymentOrder } from "../types";
+import type { PaymentMethod, QuoteProduct, QuoteViewMode, PaymentOrder } from "../types";
+import QuoteViewToggle from "../components/privnote/QuoteViewToggle";
 import {
   canSubmitPayment,
   eligiblePaymentOrders,
@@ -223,6 +224,7 @@ export default function PrivnotePage() {
 
   // Quote mode
   const [quoteMode, setQuoteMode] = useState<QuoteMode>("full");
+  const [quoteView, setQuoteView] = useState<QuoteViewMode>("simple");
   const [shippingIncluded, setShippingIncluded] = useState(false);
   const [quoteSearchQ, setQuoteSearchQ] = useState("");
   const [selectedIds, setSelectedIds] = useState<number[] | null>([]);
@@ -303,6 +305,7 @@ export default function PrivnotePage() {
       form.append("images", JSON.stringify(messageImages.images));
     } else if (activeTab === "quote") {
       form.append("quote_mode", quoteMode);
+      form.append("quote_view", quoteView);
       form.append("selected_ids", JSON.stringify(visibleSelectedIds));
       form.append("shipping_included", shippingIncluded ? "true" : "false");
       if (quoteCustomerName.trim()) {
@@ -336,6 +339,7 @@ export default function PrivnotePage() {
     setAttachments([]);
     setShowAttachments(false);
     setQuoteMode("full");
+    setQuoteView("simple");
     setShippingIncluded(false);
     setQuoteSearchQ("");
     setSelectedIds([]);
@@ -587,6 +591,13 @@ export default function PrivnotePage() {
                     </div>
                   </div>
                   <div className="p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+                      <div>
+                        <div className="text-sm font-medium text-fg">默认显示</div>
+                        <div className="text-xs text-muted">客户打开后可随时切换简约和图文。</div>
+                      </div>
+                      <QuoteViewToggle label="默认显示" value={quoteView} onChange={setQuoteView} />
+                    </div>
                     {/* Shipping toggle */}
                     <div className="flex items-center gap-3 pb-4 border-b border-border">
                       <label className="flex items-center gap-3 cursor-pointer">

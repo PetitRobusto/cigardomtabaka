@@ -478,3 +478,30 @@ class TelegramAssistantTests(TestCase):
         for status in ('cancelled', 'returned', 'draft', 'shipped'):
             order.fulfillment_status = status
             self.assertEqual(orders._outstanding(order, [loose]), [])
+
+    def test_pending_details_keep_order_context_across_pages(self):
+        from cigars.services import confirm_sales_order, create_sales_order_draft
+
+        items = []
+        for size in range(10, 17):
+            self.create_batch(quantity=size, box_size=size)
+            items.extend(self.body(sale_unit='box', box_size=size)['items'])
+        order = create_sales_order_draft(items=items, operator=self.operator)
+        confirm_sales_order(sales_order_id=order.pk, operator=self.operator)
+
+        def tap(label):
+            self.click(button(self.api.call_args.kwargs, label), ephemeral_message_id=75)
+            self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+            return self.api.call_args.kwargs['text']
+
+        self.message('/pending', ephemeral_message_id=71)
+        listing = self.api.call_args.kwargs['text']
+        first = tap(order.order_number)
+        second = tap('下一页')
+        self.assertIn('第 2/2 页', second)
+        self.assertIn('待发商品 · 未发 7盒', second)
+        for size in range(10, 17):
+            self.assertEqual((first + second).count(f'{size}支装'), 1)
+        self.assertEqual(tap('刷新'), second)
+        self.assertEqual(tap('上一页'), first)
+        self.assertEqual(tap('返回待发货'), listing)

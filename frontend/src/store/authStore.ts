@@ -23,6 +23,30 @@ function getCSRFToken(): string {
   return match ? match[1] : '';
 }
 
+async function fetchCurrentUser() {
+  const res = await fetch('/api/auth/me/', {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { 'X-CSRFToken': getCSRFToken() },
+  });
+  return res.json();
+}
+
+export async function refreshStaffName() {
+  const current = useAuthStore.getState().user;
+  if (!current?.is_staff) return;
+  try {
+    const data = await fetchCurrentUser();
+    const name = data.user?.display_name;
+    if (data.authenticated && data.user?.username === current.username && typeof name === 'string'
+      && name && name !== current.display_name && useAuthStore.getState().user === current) {
+      useAuthStore.setState({ user: { ...current, display_name: name } });
+    }
+  } catch {
+    // A background name refresh must not sign out an open workspace.
+  }
+}
+
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   isAuthenticated: false,
@@ -30,11 +54,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   checkAuth: async () => {
     try {
-      const res = await fetch('/api/auth/me/', {
-        credentials: 'same-origin',
-        headers: { 'X-CSRFToken': getCSRFToken() },
-      });
-      const data = await res.json();
+      const data = await fetchCurrentUser();
       if (data.authenticated) {
         set({ user: data.user, isAuthenticated: true, isLoading: false });
       } else {

@@ -741,7 +741,7 @@ def transactions(request):
             raise ApiInputError('limit 必须是整数')
         if not 1 <= limit <= 500:
             raise ApiInputError('limit 必须在1到500之间')
-        records = LedgerTransaction.objects.select_related('operator', 'reversed_by', 'loanevent__loan').prefetch_related(
+        records = LedgerTransaction.objects.select_related('operator', 'reversed_by', 'loanevent__loan__handler').prefetch_related(
             Prefetch('postings', queryset=LedgerPosting.objects.select_related('account').order_by('id')),
         )
         account_id = request.GET.get('account_id')
@@ -767,7 +767,7 @@ def transactions(request):
                 '-business_date', '-effective_sequence', '-id',
             )
             return _page_response(records, _read_page(request), limit, 'transactions', lambda row: {
-                **serialize_transaction(row),
+                **serialize_transaction(row, activity=True),
                 'label': '期初亏损调整' if row.source_type == 'loan_opening_loss' else row.get_transaction_type_display(),
             })
         # 旧流水接口保持时间正序。工作台按最新业务日分页，冲正状态已附在原换汇记录上。

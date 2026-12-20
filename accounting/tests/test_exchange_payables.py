@@ -131,6 +131,18 @@ class ExchangePayableTests(OperatingLoanFixture, TestCase):
         data = dict(total_cny='14038.02', total_rub='184600', handler_id=self.handler.pk, counterparty='卢布人')
         return self.exchange(key, source_amount=paid, rub_amount=received, partial_payment={**data, **terms})
 
+    def test_existing_exchange_debts_and_receivables_follow_handler_name(self):
+        self.assertEqual(self.agreed('11800', '184600').status_code, 201)
+        self.assertEqual(self.agreed('1000', '8400', key='due', total_cny='1000', total_rub='13000').status_code, 201)
+        self.handler.first_name = '李小明'
+        self.handler.save(update_fields=['first_name'])
+        register = loan_register()
+        for group in ('loans', 'receivables'):
+            self.assertEqual(register[group][0]['handler'], '李小明')
+        rows = self.client.get('/api/accounting/transactions/?transaction_type=exchange&page=1').json()['transactions']
+        self.assertEqual(rows[0]['partial_receipt']['handler'], '李小明')
+        self.assertEqual(rows[1]['partial_payment']['handler'], '李小明')
+
     def test_totals_define_payable_without_rounded_rate_recalculation(self):
         response = self.agreed('11800', '184600')
         self.assertEqual(response.status_code, 201, response.content)

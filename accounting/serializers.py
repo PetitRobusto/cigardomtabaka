@@ -22,15 +22,22 @@ def serialize_snapshot(account):
     }
 
 
-def serialize_transaction(ledger_transaction):
+def serialize_transaction(ledger_transaction, *, activity=False):
     postings = list(ledger_transaction.postings.all())
     reversal = getattr(ledger_transaction, 'reversed_by', None)
+    description = ledger_transaction.description
+    if activity and ledger_transaction.source_type == 'operating_loan' and hasattr(ledger_transaction, 'loanevent'):
+        event = ledger_transaction.loanevent
+        loan = event.loan
+        # Only render the generated handler slot. Preserve custom descriptions and the original ledger.
+        if description == f'{event.get_kind_display()} · {loan.handler_name} · {loan.creditor}':
+            description = f'{event.get_kind_display()} · {loan.handler.display_name} · {loan.creditor}'
     partial = {}
     if ledger_transaction.source_type in ('exchange_payable', 'exchange_receivable') and hasattr(ledger_transaction, 'loanevent'):
         event = ledger_transaction.loanevent
         details = {
             'exchange_rate': format(event.exchange_rate, 'f').rstrip('0').rstrip('.'),
-            'handler': event.loan.handler_name,
+            'handler': event.loan.handler.display_name,
         }
         if ledger_transaction.source_type == 'exchange_receivable':
             partial['partial_receipt'] = dict(details, counterparty=event.loan.creditor, total_rub=str(event.total_rub),
@@ -44,7 +51,7 @@ def serialize_transaction(ledger_transaction):
         'status': ledger_transaction.status,
         'business_date': ledger_transaction.business_date.isoformat(),
         'effective_sequence': ledger_transaction.effective_sequence,
-        'description': ledger_transaction.description,
+        'description': description,
         'operator_id': ledger_transaction.operator_id,
         'source_type': ledger_transaction.source_type,
         'source_id': ledger_transaction.source_id,

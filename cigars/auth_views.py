@@ -1,6 +1,7 @@
 """认证接口 — 用户名密码登录 + 退出 + 当前用户"""
 from django.contrib.auth import authenticate, login, logout
 from django.http import JsonResponse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -49,6 +50,7 @@ def api_logout(request):
     return JsonResponse({'ok': True})
 
 
+@never_cache
 @ensure_csrf_cookie
 def api_me(request):
     """GET /api/auth/me/"""

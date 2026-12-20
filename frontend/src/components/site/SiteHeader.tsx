@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ChevronDown, LayoutGrid, Package, CircleDollarSign, ClipboardList, Menu, Search, Globe, LogIn, LogOut } from 'lucide-react';
-import type { User } from '../../store/authStore';
+import { refreshStaffName, type User } from '../../store/authStore';
 import { siteDockLogoUrl as brandDockLogoUrl } from './siteAssets';
 import { customerMessages, languageNames, languageOptions, type CustomerLocale } from '../../features/customer/messages';
 import { useCustomerPreferences } from '../../features/customer/preferences';
@@ -48,6 +48,14 @@ export function SiteHeader({ locale = 'zh', user = null, pathname = '/', languag
   const [openedMenu, setOpenedMenu] = useState<{ kind: 'tools' | 'language' | 'currency'; path: string } | null>(null);
   const menu = openedMenu?.path === pathname ? openedMenu.kind : null;
   const setMenu = (kind: 'tools' | 'language' | 'currency' | null) => setOpenedMenu(kind ? { kind, path: pathname } : null);
+  useEffect(() => {
+    if (!user?.is_staff) return;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void refreshStaffName();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [user?.is_staff]);
   const root = useRef<HTMLElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
   const languageButton = useRef<HTMLButtonElement>(null);

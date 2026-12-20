@@ -205,7 +205,9 @@ class GuideApiTest(TestCase):
         self.staff.telegram_id = '12345678'
         self.staff.save()
         login = self.client.post(reverse('api_login'), {'username': 'guide-staff', 'password': 'pass'})
-        for response in (login, self.client.get(reverse('api_auth_me'))):
+        refreshed = self.client.get(reverse('api_auth_me'))
+        self.assertIn('no-store', refreshed['Cache-Control'])
+        for response in (login, refreshed):
             user = response.json()['user']
             self.assertEqual(user['display_name'], '李小明')
             self.assertEqual(user['username'], 'guide-staff')

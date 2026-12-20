@@ -256,13 +256,14 @@ def loan_register():
     records = []
     receivables = []
     events = LoanEvent.objects.select_related('ledger', 'receipt').order_by('ledger__business_date', 'id')
-    for loan in OperatingLoan.objects.prefetch_related(Prefetch('events', queryset=events)).order_by('handler_id', 'id'):
+    loans = OperatingLoan.objects.select_related('handler').prefetch_related(Prefetch('events', queryset=events))
+    for loan in loans.order_by('handler_id', 'id'):
         history = list(loan.events.all())
         due = next((e for e in history if e.kind == K.RUB_DUE), None)
         if due:
             if not due.ledger.reversed_by_id:
                 collected = sum((e.rub_amount for e in history if e.kind == K.COLLECT), ZERO)
-                receivables.append(dict(id=loan.pk, handler_id=loan.handler_id, handler=loan.handler_name,
+                receivables.append(dict(id=loan.pk, handler_id=loan.handler_id, handler=loan.handler.display_name,
                     counterparty=loan.creditor, registration_date=loan.registration_date, total_rub=due.total_rub,
                     outstanding_rub=due.rub_amount - collected, account_id=due.account_id,
                     events=[dict(id=e.id, date=e.ledger.business_date, label=e.get_kind_display(),
@@ -277,7 +278,7 @@ def loan_register():
         for e in history:
             if e.advance_id:
                 advances[e.advance_id] -= e.principal
-        records.append(dict(id=loan.pk, handler_id=loan.handler_id, handler=loan.handler_name,
+        records.append(dict(id=loan.pk, handler_id=loan.handler_id, handler=loan.handler.display_name,
             origin='exchange' if exchange else 'loan',
             creditor=loan.creditor, registration_date=loan.registration_date, borrowed=borrowed,
             outstanding=balance, advanced=sum(advances.values(), ZERO), events=[
@@ -286,7 +287,7 @@ def loan_register():
                      original_ledger_id=e.receipt.ledger_transaction_id if e.receipt_id else None,
                      refundable=advances.get(e.id, ZERO)) for e in history]))
     return dict(loans=records, receivables=receivables, initialized=LoanCommand.objects.filter(kind='opening').exists(),
-        handlers=[dict(id=u.pk, name=u.get_full_name() or u.username)
+        handlers=[dict(id=u.pk, name=u.display_name)
                   for u in get_user_model().objects.filter(is_active=True).order_by('id')],
         receipts=list(FundReceipt.objects.filter(loanevent__isnull=True, ledger_transaction__status='posted',
             ledger_transaction__reversed_by__isnull=True).values('id', 'contributor_id', 'business_date',

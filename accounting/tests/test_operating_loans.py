@@ -81,6 +81,29 @@ class OperatingLoanFixture:
 
 
 class OperatingLoanTests(OperatingLoanFixture, TestCase):
+    def test_existing_loan_displays_current_handler_without_rewriting_facts(self):
+        from accounting.expense_reads import expense_period
+
+        self.handler.first_name = ''
+        self.handler.save(update_fields=['first_name'])
+        self.new_loan()
+        loan = OperatingLoan.objects.get()
+        self.settle('advance', loan_id=loan.pk, amount='100.00', interest='2.00', key='advance',
+                    note='个人垫还')
+        self.assertEqual(loan_register()['loans'][0]['handler'], self.handler.username)
+        self.handler.first_name = '李小明'
+        self.handler.save(update_fields=['first_name'])
+        self.assertEqual(loan_register()['loans'][0]['handler'], '李小明')
+        self.assertEqual(expense_period()['loan_interest'][0]['payer'], '李小明垫还')
+        self.client.force_login(self.operator)
+        rows = self.client.get('/api/accounting/transactions/?activity=1').json()['transactions']
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertIn(' · 李小明 · 借款债权人', row['description'])
+            self.assertIn(' · loan-handler · ', LedgerTransaction.objects.get(pk=row['id']).description)
+        loan.refresh_from_db()
+        self.assertEqual(loan.handler_name, self.handler.username)
+
     def test_fully_offset_opening_capital_accepts_exact_loss(self):
         self.opening_cash('0.30')
         for amount in (Decimal('0.10'), Decimal('0.20')):

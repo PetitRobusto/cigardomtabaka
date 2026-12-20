@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useAuthStore } from '../../store/authStore';
 import { SiteHeader, StaffDock } from './SiteHeader';
 import { Storefront } from '../../storefront/Storefront';
 import { backendPageFixture } from '../../storefront/fixture';
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  useAuthStore.setState({ user: null, isAuthenticated: false });
+});
 const staff = { username: 'owner', is_staff: true, is_superuser: false };
 
 describe('unified site navigation', () => {
@@ -15,6 +20,27 @@ describe('unified site navigation', () => {
     expect(container.querySelector('.site-username')?.textContent).toBe('李小明');
     rerender(<SiteHeader user={staff} />);
     expect(container.querySelector('.site-username')?.textContent).toBe(staff.username);
+  });
+
+  it('refreshes only the current staff name on tab return and keeps the session on failure', async () => {
+    useAuthStore.setState({ user: staff, isAuthenticated: true });
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ json: async () => ({ authenticated: true, user: { username: 'owner', display_name: '李小明' } }) })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ json: async () => ({ authenticated: true, user: { username: 'another', display_name: '其他人' } }) });
+    vi.stubGlobal('fetch', fetch);
+    function Header() {
+      return <SiteHeader user={useAuthStore(state => state.user)} />;
+    }
+    const { container } = render(<Header />);
+    for (let i = 0; i < 3; i++) {
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(container.querySelector('.site-username')?.textContent).toBe('李小明');
+      expect(useAuthStore.getState().user).toEqual({ ...staff, display_name: '李小明' });
+      expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledWith('/api/auth/me/', expect.objectContaining({ cache: 'no-store' }));
   });
 
   it('uses one header and retains the original footer for public store pages', () => {

@@ -237,6 +237,10 @@ def dispatch(*, order_id, revision, rows, day, operator, context, expense=None, 
             "specification": sales_item_spec(items[pk]), "id": pk, "name": items[pk].cigar.name or items[pk].cigar.english_name,
             "quantity": qty // _size(items[pk]), "unit": "盒" if items[pk].sale_unit == "box" else "支",
             "unit_price": str(items[pk].unit_price), "cost": str(costs[pk])} for pk, qty in selected.items()])
+    if not single:
+        # 整单一次出库已由 ship_sales_order 通知。分批出库含末批都在这里登记。
+        from internal_notifications.business import schedule_dispatch_notification
+        schedule_dispatch_notification(batch)
     if expense:
         return pay_cost(order_id=order_id, batch_id=batch.pk, day=day, operator=operator,
             context=replace(context, command_name="pay_dispatch_cost",

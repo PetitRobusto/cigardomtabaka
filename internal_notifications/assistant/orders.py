@@ -143,7 +143,7 @@ def pending_count():
                        default=0)).filter(quantity__gt=F('sent')).values('sales_order_id').distinct().count()
 
 
-def _quantities(counter):
+def quantities(counter):
     return ' + '.join(f'{counter[u]}{u}' for u in ('盒', '支') if counter[u]) or '0'
 
 
@@ -161,7 +161,7 @@ def _order_table(screen, entries, page):
         left = Counter()
         for line in lines:
             left[line.unit] += line.left
-        rows.append((str(order.pk), order_time(order, short=True, confirmed=True), _quantities(left)))
+        rows.append((str(order.pk), order_time(order, short=True, confirmed=True), quantities(left)))
         issues = list(dict.fromkeys(payment(order) if line.state == REFUND else line.state
                                     for line in lines if line.state))
         if issues:
@@ -213,7 +213,7 @@ def pending(mode='orders', key=None, page=0):
                 total[line.unit] += line.left
                 if key:
                     title = f'{line.name}  {line.state}'.rstrip()
-    title += f' · 未发 {_quantities(total)}'
+    title += f' · 未发 {quantities(total)}'
     route = ('pending', mode, key)
     screen = Screen(title, private=True)
     screen.row(('📋 按订单', ('pending',)), ('📦 按商品汇总', ('pending', 'sku')))
@@ -281,7 +281,7 @@ def detail(pk, back=None, tab='summary', page=0):
             total[line.unit] += line.left
         rows, page, count = paginate(((_remaining(line), None) for line in remaining), page, 6)
         body = '\n\n'.join(text for text, _ in rows) or '该订单当前没有待发商品。'
-        screen = Screen(f'{title}\n\n📦 待发商品 · 未发 {_quantities(total)}\n\n{body}', private=True)
+        screen = Screen(f'{title}\n\n📦 待发商品 · 未发 {quantities(total)}\n\n{body}', private=True)
         screen.pages(page, count, (*base, tab))
         screen.row(('📋 订单概览', base), ('🔄 刷新', (*base, tab, page)))
     elif tab == 'summary':
@@ -304,7 +304,7 @@ def detail(pk, back=None, tab='summary', page=0):
                 for u in ('盒', '支') if total[u]
             ])
         else:
-            screen.text += f'\n订购 {_quantities(total)} · 已出库 {_quantities(sent)}'
+            screen.text += f'\n订购 {quantities(total)} · 已出库 {quantities(sent)}'
     else:
         if tab == 'goods':
             rows = []

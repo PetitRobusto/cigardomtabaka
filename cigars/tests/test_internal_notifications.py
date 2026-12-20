@@ -39,6 +39,22 @@ def fake_order():
     INTERNAL_SITE_URL="https://example.test",
 )
 class BusinessNotificationTest(TestCase):
+    def test_dispatch_uses_only_public_fields_from_this_batch_and_keeps_units_separate(self):
+        order, _, _ = fake_order()
+        order.fulfillment_status = "shipped"
+        row = dict(brand="Cohiba", name="<经典款>", specification="10 支/盒", quantity=2,
+                   unit="盒", cost="hidden-cost", unit_price="hidden-price")
+        batch = SimpleNamespace(sales_order=order, metadata={
+            "lines": [row, dict(row, specification="散支", quantity=3, unit="支")],
+            "operator_name": "A&B", "business_date": "2026-12-20",
+        })
+        message = business.dispatch_message(batch)
+        self.assertIn("本次发出 2盒 + 3支", message)
+        self.assertIn("高希霸 &lt;经典款&gt;", message)
+        self.assertIn("散支 × 3支", message)
+        self.assertIn("经办 A&amp;B", message)
+        self.assertNotIn("hidden-", message)
+
     def test_order_message_is_scheduled_after_commit_and_escapes_values(self):
         order, operator, items = fake_order()
         with patch("internal_notifications.business.dispatch") as dispatch_mock:

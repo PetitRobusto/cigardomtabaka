@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import logging
+from collections import Counter
 from decimal import Decimal
 
 from django.conf import settings
@@ -11,7 +12,7 @@ from django.db import transaction
 from accounting.business_time import moscow_business_date
 from cigars.display_names import branded_name
 from cigars.receipt_totals import received_amount
-from .assistant.orders import customer, fulfillment, order_time, payment
+from .assistant.orders import customer, fulfillment, item_line, order_time, payment, quantities
 from .assistant.ui import notification_buttons
 from .transport import dispatch, send_evidence_image, send_text
 
@@ -109,6 +110,50 @@ def _after_commit(job, chat_id: str) -> None:
     transaction.on_commit(lambda: dispatch(job, chat_id=chat_id), robust=True)
 
 
+def _schedule_message(order, message):
+    chat_id = str(getattr(settings, "TELEGRAM_BUSINESS_CHAT_ID", "") or "")
+    buttons = notification_buttons(order.pk, chat_id)
+    _after_commit(lambda: send_text(chat_id, message, reply_markup=buttons), chat_id)
+
+
+def dispatch_message(batch):
+    """Use the event for this shipment and fresh allocations for the remaining units."""
+    order = batch.sales_order
+    sent, remaining = Counter(), Counter()
+    details = []
+    for row in batch.metadata["lines"]:
+        sent[row["unit"]] += row["quantity"]
+        name = branded_name(row["name"], row["brand"])
+        details.append(f'• <b>{_value(name)}</b> · {_value(row["specification"])} × {row["quantity"]}{_value(row["unit"])}')
+    if order.fulfillment_status == "confirmed":
+        for item in order.items.select_related("cigar", "source_purchase_order").prefetch_related("allocations"):
+            line = item_line(order, item)
+            if line.left > 0:
+                remaining[line.unit] += line.left
+    title = "部分发货" if remaining else "全部发完"
+    progress = f"<b>本次发出 {quantities(sent)}</b>"
+    if remaining:
+        progress += f" · 剩余待发 {quantities(remaining)}"
+    header = "\n".join([
+        f"🚚 <b>{title}</b> · <code>{_value(order.order_number)}</code>",
+        f"出库 {order_time(batch)}（莫斯科）",
+        f"{_value(customer(order), max_chars=100)} · {_value(payment(order))}",
+        progress,
+    ])
+    footer = f'业务日 {_value(batch.metadata["business_date"])} · 经办 {_value(batch.metadata["operator_name"], max_chars=100)}'
+    message = "\n".join([header, *details, footer])
+    if len(message) > 4000:
+        return "\n".join([header, "商品明细较长，请点「查看订单」查看出库记录", footer])
+    return message
+
+
+def schedule_dispatch_notification(batch):
+    try:
+        _schedule_message(batch.sales_order, dispatch_message(batch))
+    except Exception as exc:
+        logger.error("Could not schedule dispatch notification (%s)", type(exc).__name__)
+
+
 def schedule_order_notification(kind: str, order, operator, *, items=None, account_name="", amount=None, reason="", business_date=None) -> None:
     """Capture ORM data now and send only after the surrounding commit."""
     try:
@@ -119,9 +164,7 @@ def schedule_order_notification(kind: str, order, operator, *, items=None, accou
             amount=amount, reason=reason, business_date=business_date,
         )
         message = _render_order(kind, snapshot)
-        chat_id = str(getattr(settings, "TELEGRAM_BUSINESS_CHAT_ID", "") or "")
-        buttons = notification_buttons(order.pk, chat_id)
-        _after_commit(lambda: send_text(chat_id, message, reply_markup=buttons), chat_id)
+        _schedule_message(order, message)
     except Exception as exc:
         logger.error("Could not schedule %s notification (%s)", kind, type(exc).__name__)
 

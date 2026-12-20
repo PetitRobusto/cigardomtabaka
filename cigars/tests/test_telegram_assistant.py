@@ -505,3 +505,55 @@ class TelegramAssistantTests(TestCase):
         self.assertEqual(tap('刷新'), second)
         self.assertEqual(tap('上一页'), first)
         self.assertEqual(tap('返回待发货'), listing)
+
+    def test_dispatch_notifies_once_per_committed_batch_including_last(self):
+        base, payload = self.prepare_dispatch(units=5)
+        order = SalesOrder.objects.get()
+        for key, units, left in [('first', 2, 3), ('middle', 1, 2), ('last', 2, 0)]:
+            payload['items'][0]['quantity'] = units
+            with patch('internal_notifications.business.dispatch') as dispatch:
+                with self.captureOnCommitCallbacks(execute=True):
+                    response = self.request('post', base+'dispatch/', payload, key)
+                    self.assertEqual(response.status_code, 200)
+                    replay = self.request('post', base+'dispatch/', payload, key)
+                    self.assertEqual(replay.json(), response.json())
+                    dispatch.assert_not_called()
+                dispatch.assert_called_once()
+            with patch('internal_notifications.business.send_text') as send:
+                dispatch.call_args.args[0]()
+            send.assert_called_once()
+            chat, text = send.call_args.args
+            self.assertEqual(chat, '-10')
+            self.assertIn(order.order_number, text)
+            self.assertIn('部分发货' if left else '全部发完', text)
+            self.assertIn(f'本次发出 {units}盒', text)
+            self.assertIn('接口雪茄', text)
+            self.assertIn(f'25 支/盒 × {units}盒', text)
+            self.assertNotIn('× 5盒', text)
+            self.assertNotIn('成本', text)
+            if left:
+                self.assertIn(f'剩余待发 {left}盒', text)
+            else:
+                self.assertNotIn('剩余待发', text)
+            self.assertIn('查看订单', str(send.call_args.kwargs['reply_markup']))
+            payload['expected_revision'] = response.json()['sales_order']['price_revision']
+
+    def test_dispatch_rollback_is_silent_and_single_shipment_is_not_duplicated(self):
+        from django.db import transaction
+
+        base, payload = self.prepare_dispatch()
+        with patch('internal_notifications.business.dispatch') as dispatch:
+            with self.captureOnCommitCallbacks(execute=True):
+                with transaction.atomic():
+                    response = self.request('post', base+'dispatch/', payload, 'rollback')
+                    self.assertEqual(response.status_code, 200)
+                    transaction.set_rollback(True)
+            dispatch.assert_not_called()
+            payload['items'][0]['quantity'] = 3
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.request('post', base+'dispatch/', payload, 'full')
+                self.assertEqual(response.status_code, 200)
+            dispatch.assert_called_once()
+            with patch('internal_notifications.business.send_text') as send:
+                dispatch.call_args.args[0]()
+            self.assertIn('出库成功', send.call_args.args[1])

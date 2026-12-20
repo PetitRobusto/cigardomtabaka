@@ -233,14 +233,14 @@ def _history(order, lines):
     batches = [e for e in order.item_events if e.command_name == 'dispatch_sales_items']
     for idx, event in enumerate(batches, 1):
         data = event.metadata
-        header = f'第 {idx} 批 · {data["business_date"]} · {data.get("operator_name", "")}'
+        header = f'第 {idx} 批 · {data["business_date"]} · {event.operator.display_name}'
         yield from blocks(header, [
             f'{branded_name(row["name"], row["brand"])} · {row["specification"]} × {row["quantity"]}{row["unit"]}'
             for row in data['lines']
         ])
     if not batches and hasattr(order, 'sales_shipment'):
         shipment = order.sales_shipment
-        yield from blocks(f'整单出库 · {shipment.business_date} · {shipment.operator.get_username()}',
+        yield from blocks(f'整单出库 · {shipment.business_date} · {shipment.operator.display_name}',
                           [f'{line.name} × {line.quantity}{line.unit}' for line in lines])
     if order.fulfillment_status == 'confirmed':
         for line in lines:

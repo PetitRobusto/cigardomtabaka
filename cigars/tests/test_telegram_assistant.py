@@ -507,6 +507,8 @@ class TelegramAssistantTests(TestCase):
         self.assertEqual(tap('返回待发货'), listing)
 
     def test_dispatch_notifies_once_per_committed_batch_including_last(self):
+        self.operator.first_name = '李小明'
+        self.operator.save(update_fields=['first_name'])
         base, payload = self.prepare_dispatch(units=5)
         order = SalesOrder.objects.get()
         for key, units, left in [('first', 2, 3), ('middle', 1, 2), ('last', 2, 0)]:
@@ -525,6 +527,8 @@ class TelegramAssistantTests(TestCase):
             chat, text = send.call_args.args
             self.assertEqual(chat, '-10')
             self.assertIn(order.order_number, text)
+            self.assertIn('经办 李小明', text)
+            self.assertIn('李小明', orders.detail(order.pk, tab='history').text)
             self.assertIn('部分发货' if left else '全部发完', text)
             self.assertIn(f'本次发出 {units}盒', text)
             self.assertIn('接口雪茄', text)
@@ -557,3 +561,6 @@ class TelegramAssistantTests(TestCase):
             with patch('internal_notifications.business.send_text') as send:
                 dispatch.call_args.args[0]()
             self.assertIn('出库成功', send.call_args.args[1])
+            self.operator.first_name = '李小明'
+            self.operator.save(update_fields=['first_name'])
+            self.assertIn('李小明', orders.detail(SalesOrder.objects.get().pk, tab='history').text)

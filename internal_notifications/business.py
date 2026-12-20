@@ -140,7 +140,7 @@ def dispatch_message(batch):
         f"{_value(customer(order), max_chars=100)} · {_value(payment(order))}",
         progress,
     ])
-    footer = f'业务日 {_value(batch.metadata["business_date"])} · 经办 {_value(batch.metadata["operator_name"], max_chars=100)}'
+    footer = f'业务日 {_value(batch.metadata["business_date"])} · 经办 {_value(batch.operator.display_name, max_chars=100)}'
     message = "\n".join([header, *details, footer])
     if len(message) > 4000:
         return "\n".join([header, "商品明细较长，请点「查看订单」查看出库记录", footer])

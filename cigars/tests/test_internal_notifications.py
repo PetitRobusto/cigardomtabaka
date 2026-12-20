@@ -44,9 +44,9 @@ class BusinessNotificationTest(TestCase):
         order.fulfillment_status = "shipped"
         row = dict(brand="Cohiba", name="<经典款>", specification="10 支/盒", quantity=2,
                    unit="盒", cost="hidden-cost", unit_price="hidden-price")
-        batch = SimpleNamespace(sales_order=order, metadata={
+        batch = SimpleNamespace(sales_order=order, operator=SimpleNamespace(display_name="A&B"), metadata={
             "lines": [row, dict(row, specification="散支", quantity=3, unit="支")],
-            "operator_name": "A&B", "business_date": "2026-12-20",
+            "operator_name": "old-login", "business_date": "2026-12-20",
         })
         message = business.dispatch_message(batch)
         self.assertIn("本次发出 2盒 + 3支", message)

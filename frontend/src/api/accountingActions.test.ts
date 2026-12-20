@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { exchangeScope, pendingIncomeRequest } from '../features/accounting/incomeRequests';
 import { installIncomeTestLocks } from '../features/accounting/incomeTestLocks';
 installIncomeTestLocks();
 
@@ -200,11 +201,33 @@ describe('accounting action API contracts', () => {
     );
   });
 
+  it('分次换汇专用接口在断网后保留原编号，跨页面重试成功后清理，过期重试被拒绝', async () => {
+    const payload = { source_account_id: 1, rub_account_id: 2, business_date: businessDate,
+      source_amount: '14038.02', rub_amount: '180000',
+      partial_payment: { total_cny: '14038.02', total_rub: '184600', handler_id: 7, counterparty: '卢布人' } };
+    client.post.mockRejectedValueOnce(new Error('offline'));
+    await expect(exchangeToRub(payload)).rejects.toThrow('offline');
+    const pending = pendingIncomeRequest<typeof payload>(exchangeScope)!;
+    expect(pending.payload).toEqual(payload);
+    expect(client.post).toHaveBeenCalledWith('/accounting/exchanges/partial/', payload,
+      { headers: { 'Idempotency-Key': pending.key } });
+    await expect(exchangeToRub({ ...payload, rub_amount: '180010' })).rejects.toThrow('尚未确认');
+    client.post.mockReturnValueOnce(response({ transaction: { id: 2 } }));
+    await expect(exchangeToRub(pending.payload, pending.key)).rejects.toThrow('未能核实换汇凭证');
+    client.post.mockReturnValueOnce(response({ transaction: { id: 2, partial_receipt: { due_rub: '4600' } } }));
+    await exchangeToRub(pending.payload, pending.key);
+    expect(client.post.mock.lastCall?.[2]).toEqual(client.post.mock.calls[0][2]);
+    expect(pendingIncomeRequest(exchangeScope)).toBeNull();
+    await expect(exchangeToRub(pending.payload, pending.key)).rejects.toThrow('已变更');
+    expect(client.post).toHaveBeenCalledTimes(3);
+  });
+
   it('异常汇率再次确认时沿用同一笔换汇的操作编号', async () => {
     const payload = { source_account_id: 1, rub_account_id: 3, source_amount: '100.00', rub_amount: '131.00', business_date: businessDate };
     const warning = { isAxiosError: true, response: { status: 409, data: { code: 'exchange_rate_confirmation_required' } } };
     client.post.mockRejectedValueOnce(warning).mockReturnValueOnce(response({ transaction: { id: 2 } }));
     await expect(exchangeToRub(payload)).rejects.toEqual(warning);
+    expect(pendingIncomeRequest(exchangeScope)).toBeNull();
     const confirmed = { ...payload, rate_confirmation: 'verified-token' };
     await expect(exchangeToRub(confirmed)).resolves.toEqual({ id: 2 });
     expect(client.post).toHaveBeenLastCalledWith('/accounting/exchanges/', confirmed, client.post.mock.calls[0][2]);

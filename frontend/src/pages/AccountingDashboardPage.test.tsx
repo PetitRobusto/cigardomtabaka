@@ -36,6 +36,7 @@ function GuideNavigation() {
 }
 
 describe('财务默认动作及刷新', () => {
+
   it('默认费用；成功更新相关查询不重置月份和输入；同页换汇引导仍能打开', async () => {
     vi.clearAllMocks();
     const accounts = [{ id: 1, name: '公司人民币', currency: 'CNY', custodian_id: null, is_active: true }];
@@ -82,8 +83,8 @@ describe('财务默认动作及刷新', () => {
     expect(screen.queryByText('待收订单')).toBeNull();
     expect(screen.getByRole('link', { name: '月度经营报告' }).getAttribute('href')).toBe('/accounting/reports/monthly?month=' + moscowBusinessMonth());
     expect(screen.getByRole('button', { name: '费用', pressed: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '经营借款' }));
-    expect(await screen.findByRole('dialog', { name: '经营借款台账' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '借款与欠款' }));
+    expect(await screen.findByRole('dialog', { name: '借款与欠款台账' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
     const toggle = screen.getByRole('button', { name: '财务明细', expanded: true });
     expect(toggle.closest('section')?.nextElementSibling).toBeNull();

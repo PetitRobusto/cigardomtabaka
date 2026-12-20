@@ -5,6 +5,7 @@ import { apiErrorMessage } from '../../api';
 import { moscowBusinessDate } from '../../utils/businessDate';
 import { formatDecimalAmount, formatDecimalRatio } from '../../utils/decimalDisplay';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
+import { displaySettlementRate } from './ExchangeAction.logic';
 
 interface ExchangeDetailsProps {
   month: string;
@@ -64,15 +65,24 @@ export default function ExchangeDetails({ month, transactions = [], accounts = [
         <th className="whitespace-nowrap px-3 py-3 text-right font-semibold">实际汇率</th>
         <th className="whitespace-nowrap px-5 py-3 text-right font-semibold">操作</th></tr></thead>
         <tbody>{rows.map(transaction => {
-          const source = transaction.postings.find(posting => posting.amount.trim().startsWith('-'));
+          const source = transaction.postings.find(posting => posting.account_id != null && posting.amount.trim().startsWith('-'));
           const target = transaction.postings.find(posting => posting.currency === 'RUB' && !posting.amount.trim().startsWith('-') && posting.amount !== '0');
-          const rate = source && target ? formatDecimalRatio(target.amount, source.amount.replace(/^\s*-/, '')) : null;
+          const receipt = transaction.partial_receipt;
+          const agreedRate = receipt?.exchange_rate ?? transaction.partial_payment?.exchange_rate;
+          const rate = agreedRate ? displaySettlementRate(agreedRate) :
+            source && target ? formatDecimalRatio(target.amount, source.amount.replace(/^\s*-/, '')) : null;
           return <tr key={transaction.id} className="border-b border-border last:border-0 hover:bg-[#FFFCF9]">
         <td data-label="日期" className="whitespace-nowrap px-5 py-3 font-mono text-xs text-muted">{transaction.business_date}</td>
         <td data-label="转出账户" className="px-3 py-3 text-xs">{accountLabel(source?.account_id ?? null, accounts)}</td>
-        <td data-label="转出金额" className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs">{source ? amountText(source.amount, source.currency) : '—'}</td>
-        <td data-label="转入账户" className="px-3 py-3 text-xs">{accountLabel(target?.account_id ?? null, accounts)}</td>
-        <td data-label="转入金额" className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs">{target ? amountText(target.amount, target.currency) : '—'}</td>
+        <td data-label="转出金额" className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs">{source ? amountText(source.amount, source.currency) : '—'}
+          {transaction.partial_payment && <p className="mt-1 max-w-48 whitespace-normal break-all text-xs text-muted">
+            原欠 {transaction.partial_payment.creditor} {amountText(transaction.partial_payment.principal, 'CNY')}
+          </p>}</td>
+        <td data-label="转入账户" className="px-3 py-3 text-xs">{accountLabel(target?.account_id ?? receipt?.rub_account_id ?? null, accounts)}</td>
+        <td data-label="转入金额" className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs">{target ? amountText(target.amount, target.currency) : receipt ? '0.00 RUB' : '—'}
+          {receipt && <p className="mt-1 max-w-48 whitespace-normal break-all text-xs text-muted">
+            约定 {amountText(receipt.total_rub, 'RUB')} · {receipt.counterparty} 原欠 {amountText(receipt.due_rub, 'RUB')}
+          </p>}</td>
         <td data-label="实际汇率" className="whitespace-nowrap px-3 py-3 text-right font-mono text-xs">{rate == null ? '—' : `${rate} RUB / ${source?.currency}`}</td>
         <td data-label="操作" className="whitespace-nowrap px-5 py-3 text-right text-xs">{transaction.reversed_by_id ? <span className="rounded-full bg-[#F1ECE5] px-2 py-1 text-muted" title={transaction.reversal_business_date ? `冲正日期 ${transaction.reversal_business_date}` : undefined}>已撤回</span> : onReverse ? <button type="button" onClick={() => { setReverseError(''); setReversal({ transaction, businessDate: moscowBusinessDate(), reason: '' }); }} className="expense-button expense-button--danger">撤回</button> : '—'}</td></tr>; })}</tbody></table></div>}
     {reversal && <ExchangeReversalModal value={reversal} accounts={accounts} busy={reversing} error={reverseError} onChange={setReversal} onCancel={() => { if (!reversing) setReversal(null); }} onConfirm={confirmReverse} />}
@@ -89,11 +99,11 @@ export function ExchangeReversalModal({ value, accounts, busy, error, onChange, 
   onConfirm: () => void;
 }) {
   const dialogRef = useDialogFocus(onCancel, busy);
-  const source = value.transaction.postings.find(posting => posting.amount.trim().startsWith('-'));
+  const source = value.transaction.postings.find(posting => posting.account_id != null && posting.amount.trim().startsWith('-'));
   const target = value.transaction.postings.find(posting => posting.currency === 'RUB' && !posting.amount.trim().startsWith('-') && posting.amount !== '0');
   return <div role="presentation" className="expense-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onCancel(); }}><div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="exchange-reversal-title" aria-describedby="exchange-reversal-risk" className="expense-modal"><div className="border-b border-border px-5 py-4"><h2 id="exchange-reversal-title" className="mt-1 font-display text-xl font-semibold">确认回撤换汇</h2><p className="mt-1 text-xs text-muted">保留原记录，并新增金额完全相反的正式流水。</p></div>
-        <div className="expense-modal-body space-y-4"><p id="exchange-reversal-risk" className="rounded border border-[#E3C3C6] bg-[#FAF1F0] px-3 py-3 text-sm leading-6 text-accent">将回撤 {source ? `${accountLabel(source.account_id, accounts)} 的 ${amountText(source.amount, source.currency)}` : '原币转出'} → {target ? `${accountLabel(target.account_id, accounts)} 的 ${amountText(target.amount, target.currency)}` : '卢布转入'}。若任一账户已有后续流水，将无法撤回。</p>
-        <label className="block text-xs font-semibold text-muted">回撤日期 *<DateField value={value.businessDate} disabled={busy} onChange={event => onChange({ ...value, businessDate: event.target.value })} className="expense-field" /></label>
+        <div className="expense-modal-body space-y-4"><p id="exchange-reversal-risk" className="rounded border border-[#E3C3C6] bg-[#FAF1F0] px-3 py-3 text-sm leading-6 text-accent">将回撤 {source ? `${accountLabel(source.account_id, accounts)} 的 ${amountText(source.amount, source.currency)}` : '原币转出'} → {target ? `${accountLabel(target.account_id, accounts)} 的 ${amountText(target.amount, target.currency)}` : '卢布转入'}。{value.transaction.partial_receipt && '关联的卢布待收将一并撤销，已有补收时不可撤回。'}{value.transaction.partial_payment && '关联欠款将一并撤销，已还款或垫还时不可撤回。'}若任一账户已有后续流水，将无法撤回。</p>
+        <label className="block text-xs font-semibold text-muted">回撤日期 *<DateField min={value.transaction.business_date} max={moscowBusinessDate()} value={value.businessDate} disabled={busy} onChange={event => onChange({ ...value, businessDate: event.target.value })} className="expense-field" /></label>
         <label className="block text-xs font-semibold text-muted">回撤原因 *<textarea rows={2} value={value.reason} disabled={busy} onChange={event => onChange({ ...value, reason: event.target.value })} placeholder="例如：实际到账金额录入错误" className="expense-field" /></label>{error && <p role="alert" className="rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}</div>
         <footer className="expense-modal-foot"><button type="button" disabled={busy} onClick={onCancel} className="expense-button">取消</button><button type="button" disabled={busy || !value.businessDate || !value.reason.trim()} onClick={onConfirm} className="expense-button expense-button--danger">{busy ? '回撤中…' : '确认回撤并写入反向流水'}</button></footer></div></div>;
 }

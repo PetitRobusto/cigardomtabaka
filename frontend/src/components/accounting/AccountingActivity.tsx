@@ -19,6 +19,8 @@ export default function AccountingActivity({ month, accounts, scope }: { month: 
           <span className="text-muted">{t.business_date}</span>
           <div><strong>{t.label}</strong> · #{t.id} {t.description}
             {t.reversed_by_id && ' · 已冲正'}{interest && <p>含利息 ¥{interest.cny_amount}</p>}
+            {t.partial_payment && <p>换汇欠款 · {t.partial_payment.creditor} ¥{formatDecimalAmount(t.partial_payment.principal, 'CNY')} · 经手人 {t.partial_payment.handler}</p>}
+            {t.partial_receipt && <p>换汇待收 · {t.partial_receipt.counterparty} ₽{formatDecimalAmount(t.partial_receipt.due_rub, 'RUB')} · 经手人 {t.partial_receipt.handler}</p>}
             {offset && !cash.length && <p>分红金额 ¥{formatDecimalAmount(offset.cny_amount, 'CNY', true)}</p>}</div>
           <div>{cash.length ? cash.map((p, i) => <p key={i}>{accounts.find(a => a.id === p.account_id)?.name || '账户 #' + p.account_id} · {Number(p.amount) > 0 ? '+' : ''}{formatDecimalAmount(p.amount, p.currency)} {p.currency}</p>) : <span className="text-muted">无公司资金收付</span>}</div>
         </div>;

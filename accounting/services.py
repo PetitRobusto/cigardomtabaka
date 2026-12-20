@@ -441,6 +441,8 @@ def post_transaction(*, transaction_type, business_date, postings, operator,
         raise LedgerError('销售成交价更正须通过销售单改价入账')
     if transaction_type == LedgerTransaction.TransactionType.OPERATING_LOAN:
         raise LedgerError('经营借款只能通过借款台账登记')
+    if transaction_type == LedgerTransaction.TransactionType.EXCHANGE_COLLECTION:
+        raise LedgerError('换汇补收只能通过原换汇台账登记')
     if transaction_type == LedgerTransaction.TransactionType.DAY1_OPENING:
         raise LedgerError('Day 1 期初资产只能通过一次性初始化服务入账')
     try:
@@ -448,8 +450,8 @@ def post_transaction(*, transaction_type, business_date, postings, operator,
     except TypeError:
         raise LedgerError('postings必须是可迭代分录')
     if any(getattr(posting, 'category', '') in (LedgerPosting.Category.LOAN_PAYABLE,
-           LedgerPosting.Category.ADVANCE_PAYABLE) for posting in postings):
-        raise LedgerError('借款负债科目仅限借款台账使用')
+           LedgerPosting.Category.ADVANCE_PAYABLE, LedgerPosting.Category.EXCHANGE_RECEIVABLE) for posting in postings):
+        raise LedgerError('借款负债和换汇应收科目仅限借款台账使用')
     for attempt in range(8):
         try:
             return _post_transaction_once(
@@ -607,11 +609,20 @@ def reverse_exchange(*, exchange_id, business_date, operator, idempotency_key, r
             reversible_transaction_types=frozenset({LedgerTransaction.TransactionType.EXCHANGE}),
         )
 
+    if type(business_date) is not date or business_date > moscow_business_date():
+        raise LedgerError('换汇回撤日期不能晚于今天', code='input_error')
     original_postings = list(original.postings.select_related('account').order_by('id'))
     account_ids = [posting.account_id for posting in original_postings if posting.account_id is not None]
+    if original.source_type == 'exchange_payable':
+        from .exchange_payables import validate_payable_reversal
+        # 先校验第三条负债分录。两条资金分录仍走下方原有校验，冲正时反转完整凭证。
+        original_postings = validate_payable_reversal(original, original_postings)
     source_postings = [posting for posting in original_postings if posting.amount < 0]
     target_postings = [posting for posting in original_postings if posting.amount > 0]
-    if (
+    if original.source_type == 'exchange_receivable':
+        from .exchange_payables import validate_receivable_reversal
+        validate_receivable_reversal(original, original_postings)
+    elif (
         len(original_postings) != 2
         or len(account_ids) != 2
         or len(set(account_ids)) != 2
@@ -906,6 +917,18 @@ def exchange_to_rub(source_account, rub_account, source_amount, rub_amount,
     )
 
 
+def _confirm_exchange_rate(rub_amount, cny_cost, facts, rate_confirmation):
+    if not 10 * cny_cost <= rub_amount <= 15 * cny_cost:
+        token = salted_hmac('exchange-rate-confirmation', json.dumps(facts, default=str),
+                            algorithm='sha256').hexdigest()
+        if not isinstance(rate_confirmation, str) or not constant_time_compare(rate_confirmation, token):
+            rate = f'{rub_amount / cny_cost:.6f}' if cny_cost else '无法计算（人民币成本为零）'
+            raise LedgerError(
+                f'本笔成交汇率为 {rate} RUB/CNY，请再次核对金额后确认入账。',
+                code='exchange_rate_confirmation_required', details={'rate_confirmation': token},
+            )
+
+
 def _exchange_to_rub(source_account, rub_account, source_amount, rub_amount,
                      business_date, operator, idempotency_key, description='', return_result=False,
                      rate_confirmation=None):
@@ -941,17 +964,9 @@ def _exchange_to_rub(source_account, rub_account, source_amount, rub_amount,
     source_amount = _positive_amount(source_amount, source_account.currency, '换汇转出原币金额')
     rub_amount = _positive_amount(rub_amount, FundAccount.Currency.RUB, '换汇转入卢布金额')
     cny_cost = _outflow_cny_cost(source_account, source_amount)
-    if not 10 * cny_cost <= rub_amount <= 15 * cny_cost:
-        facts = [source_account.pk, rub_account.pk, source_amount, rub_amount, cny_cost,
-                 business_date, persisted_operator.pk, idempotency_key, description]
-        token = salted_hmac('exchange-rate-confirmation', json.dumps(facts, default=str),
-                            algorithm='sha256').hexdigest()
-        if not isinstance(rate_confirmation, str) or not constant_time_compare(rate_confirmation, token):
-            rate = f'{rub_amount / cny_cost:.6f}' if cny_cost else '无法计算（人民币成本为零）'
-            raise LedgerError(
-                f'本笔成交汇率为 {rate} RUB/CNY，请再次核对金额后确认入账。',
-                code='exchange_rate_confirmation_required', details={'rate_confirmation': token},
-            )
+    facts = [source_account.pk, rub_account.pk, source_amount, rub_amount, cny_cost,
+             business_date, persisted_operator.pk, idempotency_key, description]
+    _confirm_exchange_rate(rub_amount, cny_cost, facts, rate_confirmation)
 
     return _post_transaction_once(
         transaction_type=LedgerTransaction.TransactionType.EXCHANGE,

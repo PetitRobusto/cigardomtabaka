@@ -71,8 +71,8 @@ export default function AccountingActionCenter({
   const isLoading = actionsLoading ?? loading;
   const actionPurchases = actions?.purchases ?? purchases;
   const listError = actionErrorMessage(actionsError ?? error);
-  const submitExchange = async (payload: Parameters<typeof exchangeToRub>[0]) => {
-    const result = await exchangeToRub(payload);
+  const submitExchange = async (payload: Parameters<typeof exchangeToRub>[0], retryKey?: string) => {
+    const result = await exchangeToRub(payload, retryKey);
     onChanged?.();
     return result;
   };

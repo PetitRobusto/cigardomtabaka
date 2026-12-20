@@ -101,6 +101,7 @@ _ERROR_STATUS = {
     'exchange_not_found': 404,
     'exchange_rate_confirmation_required': 409,
     'exchange_has_later_activity': 409,
+    'exchange_has_settlements': 409,
     'exchange_reconciled_period': 409,
     'invalid_exchange_structure': 409,
     'missing_payment': 409,
@@ -646,7 +647,16 @@ def exchanges(request, exchange_id=None, action=None):
     try:
         payload = _json_object(request)
         key = _idempotency_key(request)
-        result = _exchange_to_rub_with_result(
+        exchange = _exchange_to_rub_with_result
+        extra = {}
+        if (action == 'partial') != ('partial_payment' in payload):
+            raise ApiInputError('换汇结算方式与请求不符', code='input_error')
+        if action == 'partial':
+            from .exchange_payables import exchange_with_payable
+            exchange = exchange_with_payable
+            extra['partial_payment'] = payload['partial_payment']
+        result = exchange(
+            **extra,
             rate_confirmation=payload.get('rate_confirmation'),
             source_account=FundAccount.objects.get(pk=_required_id(payload, 'source_account_id')),
             rub_account=FundAccount.objects.get(pk=_required_id(payload, 'rub_account_id')),
@@ -731,7 +741,7 @@ def transactions(request):
             raise ApiInputError('limit 必须是整数')
         if not 1 <= limit <= 500:
             raise ApiInputError('limit 必须在1到500之间')
-        records = LedgerTransaction.objects.select_related('operator', 'reversed_by').prefetch_related(
+        records = LedgerTransaction.objects.select_related('operator', 'reversed_by', 'loanevent__loan').prefetch_related(
             Prefetch('postings', queryset=LedgerPosting.objects.select_related('account').order_by('id')),
         )
         account_id = request.GET.get('account_id')

@@ -24,7 +24,7 @@ from .services import (
 
 K = LoanEvent.Kind
 C = LedgerPosting.Category
-FUNDING = (K.OPENING, K.LINK, K.BORROW)
+FUNDING = (K.OPENING, K.LINK, K.BORROW, K.EXCHANGE)
 ZERO = Decimal('0.00')
 
 
@@ -68,12 +68,12 @@ def _event(loan, command, kind, day, principal, postings, note='', interest=ZERO
                  ledger=ledger, principal=principal, interest=interest, note=note, **links)
 
 
-def _account(row, day):
+def _account(row, day, currency='CNY'):
     account = FundAccount.objects.select_for_update().filter(
-        pk=_positive_id(row.get('account_id')), currency='CNY', is_active=True,
+        pk=_positive_id(row.get('account_id')), currency=currency, is_active=True,
     ).first()
     if not account:
-        raise LedgerError('请选择启用的人民币资金账户')
+        raise LedgerError('请选择启用的卢布资金账户' if currency == 'RUB' else '请选择启用的人民币资金账户')
     if AccountReconciliation.objects.filter(account=account, business_date__gte=day,
             status=AccountReconciliation.Status.CONFIRMED).exists():
         raise LedgerError('该账户在此日期或之后已有确认对账')
@@ -170,6 +170,14 @@ def _settle(row, command, day, kind):
     if not loan:
         raise LedgerError('借款不存在')
     events = list(loan.events.select_related('ledger').order_by('ledger__business_date', 'ledger__effective_sequence'))
+    due = next((e for e in events if e.kind == K.RUB_DUE), None)
+    if due or kind == K.COLLECT:
+        if not due or kind != K.COLLECT:
+            raise LedgerError('补收卢布仅适用于换汇待收记录，该记录不能用人民币还款')
+        from .exchange_payables import collect_rub
+        return collect_rub(row, command, day, due, events)
+    if any(e.kind == K.EXCHANGE and e.ledger.reversed_by_id for e in events):
+        raise LedgerError('原换汇已撤回，不能再还款')
     amount = _positive_amount(row.get('amount'), 'CNY', '金额')
     interest = _strict_external_decimal(row.get('interest', '0'), CNY_PLACES, '利息')
     if interest < 0 or (kind == K.REIMBURSE and interest):
@@ -219,7 +227,7 @@ def record_loan(payload, operator, key):
             raise LedgerError('操作编号已用于其他内容', code='idempotency_conflict')
         return existing, False
     kind = payload.get('action')
-    if kind not in ('opening', 'borrow', 'repay', 'advance', 'reimburse'):
+    if kind not in ('opening', 'borrow', 'repay', 'advance', 'reimburse', 'collect'):
         raise LedgerError('未知借款动作')
     if kind != 'opening' and ('opening_loss_cny' in payload or 'opening_loss_note' in payload):
         raise LedgerError('建账前亏损只能在期初登记时确认')
@@ -246,9 +254,23 @@ def record_loan(payload, operator, key):
 
 def loan_register():
     records = []
+    receivables = []
     events = LoanEvent.objects.select_related('ledger', 'receipt').order_by('ledger__business_date', 'id')
     for loan in OperatingLoan.objects.prefetch_related(Prefetch('events', queryset=events)).order_by('handler_id', 'id'):
         history = list(loan.events.all())
+        due = next((e for e in history if e.kind == K.RUB_DUE), None)
+        if due:
+            if not due.ledger.reversed_by_id:
+                collected = sum((e.rub_amount for e in history if e.kind == K.COLLECT), ZERO)
+                receivables.append(dict(id=loan.pk, handler_id=loan.handler_id, handler=loan.handler_name,
+                    counterparty=loan.creditor, registration_date=loan.registration_date, total_rub=due.total_rub,
+                    outstanding_rub=due.rub_amount - collected, account_id=due.account_id,
+                    events=[dict(id=e.id, date=e.ledger.business_date, label=e.get_kind_display(),
+                                 rub_amount=e.rub_amount, ledger_id=e.ledger_id, note=e.note) for e in history]))
+            continue
+        exchange = next((e for e in history if e.kind == K.EXCHANGE), None)
+        if exchange and exchange.ledger.reversed_by_id:
+            continue  # 原凭证及反向流水仍在换汇明细中可查。
         borrowed = sum((e.principal for e in history if e.kind in FUNDING), ZERO)
         balance = sum((_principal_delta(e) for e in history), ZERO)
         advances = {e.id: e.principal + e.interest for e in history if e.kind == K.ADVANCE}
@@ -256,13 +278,14 @@ def loan_register():
             if e.advance_id:
                 advances[e.advance_id] -= e.principal
         records.append(dict(id=loan.pk, handler_id=loan.handler_id, handler=loan.handler_name,
+            origin='exchange' if exchange else 'loan',
             creditor=loan.creditor, registration_date=loan.registration_date, borrowed=borrowed,
             outstanding=balance, advanced=sum(advances.values(), ZERO), events=[
                 dict(id=e.id, label=e.get_kind_display(), date=e.ledger.business_date, principal=e.principal,
                      interest=e.interest, ledger_id=e.ledger_id, note=e.note,
                      original_ledger_id=e.receipt.ledger_transaction_id if e.receipt_id else None,
                      refundable=advances.get(e.id, ZERO)) for e in history]))
-    return dict(loans=records, initialized=LoanCommand.objects.filter(kind='opening').exists(),
+    return dict(loans=records, receivables=receivables, initialized=LoanCommand.objects.filter(kind='opening').exists(),
         handlers=[dict(id=u.pk, name=u.get_full_name() or u.username)
                   for u in get_user_model().objects.filter(is_active=True).order_by('id')],
         receipts=list(FundReceipt.objects.filter(loanevent__isnull=True, ledger_transaction__status='posted',

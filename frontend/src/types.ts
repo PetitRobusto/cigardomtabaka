@@ -1407,6 +1407,8 @@ export interface AccountingTransactionPosting {
 }
 
 export interface AccountingTransaction {
+  partial_payment?: { exchange_rate: string; handler: string; creditor: string; principal: string };
+  partial_receipt?: { exchange_rate: string; handler: string; counterparty: string; total_rub: string; due_rub: string; rub_account_id: number };
   id: number;
   transaction_type: string;
   status: string;
@@ -1427,13 +1429,21 @@ export interface AccountingTransactionsResponse {
 }
 
 export interface OperatingLoan {
+  origin?: 'loan' | 'exchange';
   id: number; handler_id: number; handler: string; creditor: string; registration_date: string;
   borrowed: string; outstanding: string; advanced: string;
   events: { id: number; label: string; date: string; principal: string; interest: string; note: string;
     ledger_id: number; original_ledger_id: number | null; refundable: string }[];
 }
 
+export interface ExchangeReceivable {
+  id: number; handler_id: number; handler: string; counterparty: string; registration_date: string;
+  total_rub: string; outstanding_rub: string; account_id: number;
+  events: { id: number; label: string; date: string; rub_amount: string; ledger_id: number; note: string }[];
+}
+
 export interface LoanRegister {
+  receivables?: ExchangeReceivable[];
   initialized: boolean;
   loans: OperatingLoan[];
   handlers: { id: number; name: string }[];
@@ -1442,6 +1452,7 @@ export interface LoanRegister {
 
 
 export interface ExchangeActionPayload {
+  partial_payment?: { total_cny: string; total_rub: string; handler_id: number; counterparty: string };
   rate_confirmation?: string;
   source_account_id: number;
   rub_account_id: number;

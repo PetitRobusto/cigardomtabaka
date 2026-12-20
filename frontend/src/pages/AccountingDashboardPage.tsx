@@ -15,6 +15,7 @@ import { dashboardDay1Action, dashboardStatDisplay } from './businessRoutes';
 import { moscowBusinessDate, moscowBusinessMonth, recentMoscowBusinessMonths } from '../utils/businessDate';
 import { DelayedAppSkeleton } from '../components/layout/AppSkeleton';
 
+
 export default function AccountingDashboardPage() {
   const { setMeta } = usePageMeta();
   const queryClient = useQueryClient();
@@ -96,7 +97,7 @@ export default function AccountingDashboardPage() {
           {recentMoscowBusinessMonths().map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>}
         {day1Completed && <button type="button" className="expense-button" aria-haspopup="dialog" onClick={() => setLoansOpen(true)}>
-          <Landmark size={16} aria-hidden="true" />经营借款
+          <Landmark size={16} aria-hidden="true" />借款与欠款
         </button>}
         <Link to={report + month} className="expense-button" aria-label="月度经营报告" title={month + ' 月度经营报告'}><ChartPie size={16} />{month} 月报</Link>
         <button type="button" onClick={refresh} className="expense-button"><RefreshCw size={15} className={dashboard.isFetching ? 'animate-spin' : ''} />刷新</button>

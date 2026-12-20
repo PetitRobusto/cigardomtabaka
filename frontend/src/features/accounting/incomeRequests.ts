@@ -2,6 +2,7 @@ import { isRetryableWriteError, type WriteRequestConfig } from '../../api/idempo
 import { useAuthStore } from '../../store/authStore';
 
 interface PendingIncome<T> { key: string; payload: T }
+export const exchangeScope = 'exchange-to-rub';
 export const incomeCreateScope = 'record-other-income';
 export const incomeReverseScope = (id: number) => `reverse-other-income-${id}`;
 const storageKey = (scope: string) => `cdt:income-pending:v1:${encodeURIComponent(useAuthStore.getState().user?.username || 'session')}:${scope}`;
@@ -26,6 +27,8 @@ const fingerprint = (value: object) => JSON.stringify(Object.entries(value).sort
 
 export interface IncomeWriteOptions {
   retryKey?: string;
+  initialKey?: string;
+  isDefiniteRejection?: (error: unknown) => boolean;
   onKey?: (key: string) => void;
 }
 
@@ -38,7 +41,7 @@ export async function writeIncomeRequest<T, P extends object>(
   let storage: Storage;
   let key: string;
   try {
-    if (typeof window === 'undefined' || !navigator.locks || !crypto.randomUUID) throw new Error('当前浏览器无法安全登记收入，请使用新版浏览器并通过 HTTPS 访问。');
+    if (typeof window === 'undefined' || !navigator.locks || !crypto.randomUUID) throw new Error('当前浏览器无法安全记账，请使用新版浏览器并通过 HTTPS 访问。');
     storage = window.localStorage;
     // Only lock acquisition/persistence; concurrent retries may send the SAME key.
     key = await navigator.locks.request(location, () => {
@@ -47,8 +50,8 @@ export async function writeIncomeRequest<T, P extends object>(
       if (options.retryKey !== undefined && pending?.key !== options.retryKey) {
         throw new Error('原操作的待确认记录已变更，请刷新台账核对结果。');
       }
-      if (pending && fingerprint(pending.payload) !== fingerprint(payload)) throw new Error('还有一笔收入操作尚未确认，请先重试原内容，勿重新登记。');
-      const chosen = pending?.key || `${scope}-${crypto.randomUUID()}`;
+      if (pending && fingerprint(pending.payload) !== fingerprint(payload)) throw new Error('还有一笔操作尚未确认，请先重试原内容，勿重新登记。');
+      const chosen = pending?.key || options.initialKey || `${scope}-${crypto.randomUUID()}`;
       storage.setItem(location, JSON.stringify({ key: chosen, payload }));
       return chosen;
     });
@@ -65,7 +68,7 @@ export async function writeIncomeRequest<T, P extends object>(
     await clear();
     return response.data;
   } catch (error) {
-    if (!isRetryableWriteError(error)) {
+    if (options.isDefiniteRejection?.(error) || !isRetryableWriteError(error)) {
       await clear();
     }
     throw error;

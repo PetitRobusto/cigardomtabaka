@@ -280,7 +280,7 @@ def dashboard_month_stats(*, month, today, opening_date):
              .values('account__currency').annotate(balance=Sum('amount'), cost=Sum('cny_amount'))}
     category = LedgerPosting.Category
     asset_categories = (category.INVENTORY, category.PURCHASE_IN_TRANSIT,
-                       category.ACCOUNTS_RECEIVABLE, category.CUSTOMER_PREPAYMENTS)
+                       category.ACCOUNTS_RECEIVABLE, category.EXCHANGE_RECEIVABLE, category.CUSTOMER_PREPAYMENTS)
     other_assets = {row['category']: row['cost'] for row in postings.filter(category__in=asset_categories)
                     .values('category').annotate(cost=Sum('cny_amount'))}
     cents = Decimal('0.01')
@@ -331,6 +331,7 @@ def accounting_dashboard(*, as_of):
         + summary['inventory_remaining_cost_cny']
         + summary['purchase_in_transit_cny']
         + summary['accounts_receivable_cny']
+        + _sum_category(LedgerPosting.Category.EXCHANGE_RECEIVABLE, end=as_of)
     ).quantize(Decimal('0.01'))
     customer_prepayments = summary['customer_prepayments_cny']
     # Management view: unpaid dividends remain available to the business until paid.

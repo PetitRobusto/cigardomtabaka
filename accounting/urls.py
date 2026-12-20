@@ -18,6 +18,7 @@ urlpatterns = [
     path('other-incomes/<int:income_id>/reverse/', views.other_incomes, {'action': 'reverse'}, name='other_income_reverse'),
     path('opening-balances/', views.opening_balances, name='opening_balances'),
     path('exchanges/', views.exchanges, name='exchanges'),
+    path('exchanges/partial/', views.exchanges, {'action': 'partial'}, name='exchange_partial'),
     path('exchanges/<int:exchange_id>/reverse/', views.exchanges, {'action': 'reverse'}, name='exchange_reverse'),
     path('transfers/', views.transfers, name='transfers'),
     path('overview/', views.overview, name='overview'),

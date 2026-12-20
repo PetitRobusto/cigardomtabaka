@@ -1,6 +1,6 @@
 import type { ExchangeActionPayload, AccountingExpense, ExpenseRefundPayload, FundReceipt, FundReceiptPayload, FundReceiptsResponse, OtherIncome, OtherIncomePayload, OtherIncomesResponse } from './types';
 import { privnoteDeviceHeaders } from './api/privnoteAccess';
-import { incomeCreateScope, incomeReverseScope, type IncomeWriteOptions, writeIncomeRequest } from './features/accounting/incomeRequests';
+import { exchangeScope, incomeCreateScope, incomeReverseScope, type IncomeWriteOptions, writeIncomeRequest } from './features/accounting/incomeRequests';
 import type { HistoryRange } from './types';
 import axios from 'axios';
 import type {
@@ -370,11 +370,33 @@ export const createPurchaseSupplier = (payload: { name: string; phone: string })
     api.post('/inventory/suppliers/', payload, config),
   ).then(r => r.supplier);
 
-export const exchangeToRub = (payload: ExchangeActionPayload): Promise<unknown> => {
+// A rate warning confirms that nothing was posted. The signed confirmation still
+// needs the original key, but the operator may freely edit or abandon this draft.
+const warnedExchanges = new Map<string, string>();
+export const exchangeToRub = async (payload: ExchangeActionPayload, retryKey?: string) => {
   const { rate_confirmation, ...exchange } = payload;
-  return writeWithIdempotency<{ transaction: unknown }>('exchange-to-rub', exchange, config =>
-    api.post('/accounting/exchanges/', { ...exchange, rate_confirmation }, config),
-  ).then(r => r.transaction);
+  const url = exchange.partial_payment ? '/accounting/exchanges/partial/' : '/accounting/exchanges/';
+  const draft = JSON.stringify(exchange);
+  let usedKey = '';
+  const result = await writeIncomeRequest(exchangeScope, exchange, async config => {
+    const response = await api.post<{ transaction: AccountingTransaction }>(url, payload, config);
+    const entry = response.data.transaction;
+    if (!entry?.id || (exchange.partial_payment && !entry.partial_payment && !entry.partial_receipt)) {
+      throw new Error('未能核实换汇凭证，请使用原操作重试。');
+    }
+    return response;
+  }, {
+    retryKey,
+    initialKey: rate_confirmation ? warnedExchanges.get(draft) : undefined,
+    onKey: key => { usedKey = key; },
+    isDefiniteRejection: error => {
+      if (!axios.isAxiosError(error) || error.response?.data?.code !== 'exchange_rate_confirmation_required') return false;
+      warnedExchanges.set(draft, usedKey);
+      return true;
+    },
+  });
+  warnedExchanges.delete(draft);
+  return result.transaction;
 };
 
 export const reverseExchange = (id: number, payload: { business_date: string; note: string }): Promise<AccountingTransaction> =>

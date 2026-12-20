@@ -25,7 +25,20 @@ def serialize_snapshot(account):
 def serialize_transaction(ledger_transaction):
     postings = list(ledger_transaction.postings.all())
     reversal = getattr(ledger_transaction, 'reversed_by', None)
+    partial = {}
+    if ledger_transaction.source_type in ('exchange_payable', 'exchange_receivable') and hasattr(ledger_transaction, 'loanevent'):
+        event = ledger_transaction.loanevent
+        details = {
+            'exchange_rate': format(event.exchange_rate, 'f').rstrip('0').rstrip('.'),
+            'handler': event.loan.handler_name,
+        }
+        if ledger_transaction.source_type == 'exchange_receivable':
+            partial['partial_receipt'] = dict(details, counterparty=event.loan.creditor, total_rub=str(event.total_rub),
+                                              due_rub=str(event.rub_amount), rub_account_id=event.account_id)
+        else:
+            partial['partial_payment'] = dict(details, creditor=event.loan.creditor, principal=str(event.principal))
     return {
+        **partial,
         'id': ledger_transaction.pk,
         'transaction_type': ledger_transaction.transaction_type,
         'status': ledger_transaction.status,

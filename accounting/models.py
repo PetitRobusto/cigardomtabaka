@@ -365,6 +365,7 @@ class LedgerTransaction(models.Model):
         OPENING_BALANCE = 'opening_balance', '期初余额'
         DAY1_OPENING = 'day1_opening', 'Day 1 期初资产'
         EXCHANGE = 'exchange', '换汇'
+        EXCHANGE_COLLECTION = 'exchange_collection', '换汇补收'
         TRANSFER = 'transfer', '同币种转账'
         FUND_RECEIPT = 'fund_receipt', '人民币入账'
         OPERATING_LOAN = 'operating_loan', '经营借款与还款'
@@ -462,6 +463,7 @@ class LedgerPosting(models.Model):
         DIVIDEND_DISTRIBUTION = 'dividend_distribution', '分红分配'
         DIVIDEND_PAYABLE = 'dividend_payable', '待付分红'
         LOAN_PAYABLE = 'loan_payable', '经营借款本金'
+        EXCHANGE_RECEIVABLE = 'exchange_receivable', '换汇应收'
         ADVANCE_PAYABLE = 'advance_payable', '应付经手人垫款'
         INVENTORY_ADJUSTMENT_GAIN = 'inventory_adjustment_gain', '库存调整收益'
         INVENTORY_ADJUSTMENT_LOSS = 'inventory_adjustment_loss', '库存调整损失'
@@ -797,6 +799,9 @@ class LoanEvent(_LoanFact):
         OPENING = 'opening', '期初借款'
         LINK = 'link', '关联原到账'
         BORROW = 'borrow', '借款到账'
+        EXCHANGE = 'exchange', '换汇欠款'
+        RUB_DUE = 'rub_due', '换汇待收'
+        COLLECT = 'collect', '补收卢布'
         REPAY = 'repay', '公司还款'
         ADVANCE = 'advance', '个人垫还'
         REIMBURSE = 'reimburse', '公司归还垫款'
@@ -804,6 +809,10 @@ class LoanEvent(_LoanFact):
     loan = models.ForeignKey(OperatingLoan, on_delete=models.PROTECT, related_name='events')
     command = models.ForeignKey(LoanCommand, on_delete=models.PROTECT, related_name='events')
     kind = models.CharField(max_length=24, choices=Kind.choices)
+    exchange_rate = models.DecimalField(max_digits=16, decimal_places=6, null=True, blank=True)
+    # principal 始终为人民币账面金额。待收事件记录原欠卢布，补收事件记录本次到账卢布。
+    rub_amount = models.DecimalField(max_digits=20, decimal_places=2, null=True)
+    total_rub = models.DecimalField(max_digits=20, decimal_places=2, null=True)
     principal = models.DecimalField(max_digits=20, decimal_places=2)
     interest = models.DecimalField(max_digits=20, decimal_places=2, default=0)
     ledger = models.OneToOneField(LedgerTransaction, on_delete=models.PROTECT)

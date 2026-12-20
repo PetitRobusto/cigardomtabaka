@@ -1720,8 +1720,6 @@ class CanonicalPurchaseMirrorConcurrencyTest(TransactionTestCase):
 
     def setUp(self):
         self.operator = create_operator('mirror-concurrency')
-        self.operator.telegram_id = 'mirror-concurrency-telegram'
-        self.operator.save(update_fields=['telegram_id'])
         self.supplier = Supplier.objects.create(name='Mirror concurrency supplier')
         self.cigar = create_cigar()
         from accounting.models import Day1Initialization
@@ -1747,6 +1745,10 @@ class CanonicalPurchaseMirrorConcurrencyTest(TransactionTestCase):
         }
 
     def _concurrent_posts(self, bodies, path='/api/agent/purchase-orders/create/'):
+        # Establish independent sessions before concurrent business requests.
+        clients = [Client() for _ in bodies]
+        for client in clients:
+            client.force_login(self.operator)
         barrier = threading.Barrier(len(bodies))
         results = [None] * len(bodies)
 
@@ -1754,10 +1756,8 @@ class CanonicalPurchaseMirrorConcurrencyTest(TransactionTestCase):
             close_old_connections()
             try:
                 barrier.wait(timeout=10)
-                client = Client()
-                response = client.post(
+                response = clients[index].post(
                     path, data=json.dumps(body), content_type='application/json',
-                    HTTP_X_TELEGRAM_ID='mirror-concurrency-telegram',
                 )
                 results[index] = (response.status_code, response.json())
             except Exception as error:

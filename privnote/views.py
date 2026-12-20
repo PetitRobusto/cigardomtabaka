@@ -14,12 +14,12 @@ from django.http import FileResponse, Http404, JsonResponse, HttpResponseForbidd
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 
 from cigars.display_names import branded_name
 from cigars.receipt_totals import received_amount, remaining_amount
 from cigars.sales_reports import pending_collection_orders
-from cigars.models import Cigar, CigarPrice, Customer, IdempotencyRecord, PurchaseBatch, SalesOrder, User
+from cigars.models import Cigar, CigarPrice, Customer, IdempotencyRecord, PurchaseBatch, SalesOrder
 from accounting.models import FundAccount
 from accounting.services import _acquire_sqlite_writer_gate, _retry_sqlite_locked
 from cigars.search import CigarSearchEngine
@@ -58,18 +58,6 @@ NOTE_TYPE_BACKWARD_COMPAT = {
     'catalog': 'inventory',
     'sales': 'payment',
 }
-
-def _request_operator(request):
-    if request.user.is_authenticated and request.user.is_staff:
-        return request.user
-    tg_id = request.headers.get('X-Telegram-ID', '').strip()
-    if tg_id:
-        try:
-            return User.objects.get(telegram_id=tg_id, is_staff=True)
-        except User.DoesNotExist:
-            pass
-    return None
-
 
 def _payment_v2(note):
     config = note.data_json if isinstance(note.data_json, dict) else {}
@@ -180,8 +168,8 @@ def _create_payment_note(request, operator):
 
 # ═══════════════ CREATE ═══════════════
 
-@csrf_exempt
 @staff_required
+@require_POST
 @transaction.atomic
 def create(request):
     """POST /privnote/create/ — 四种类型统一创建入口"""
@@ -204,7 +192,7 @@ def create(request):
     is_debug = settings.DEBUG
     debug_tag = ' [测试数据]' if is_debug else ''
     sales_order = None
-    operator = _request_operator(request)
+    operator = request.user
 
     if note_type == 'payment':
         try:

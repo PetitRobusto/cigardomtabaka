@@ -23,7 +23,7 @@
 
 ## 认证与审计字段
 
-接口要求 staff 权限。调用方使用已登录的 staff session，或提供 staff 用户的 X-Telegram-ID 请求头。
+接口要求已登录且在职的 staff 会话。Telegram 绑定只用于机器人在接收更新时识别员工，网站接口不接受 Telegram ID 作为登录凭据。
 
 每个销售写命令必须提供：
 

@@ -321,6 +321,32 @@ class AuthTestCase(TestCase):
         self.client = Client()
         self.user, self.password = _create_staff_user()
 
+    def test_bot_binding_does_not_grant_web_access(self):
+        self.user.telegram_id = '123456'
+        self.user.save(update_fields=['telegram_id'])
+        client = Client(HTTP_X_TELEGRAM_ID=self.user.telegram_id)
+        for non_staff in (None, User.objects.create_user('customer')):
+            if non_staff:
+                client.force_login(non_staff)
+            self.assertEqual(client.get('/privnote/api/payment-methods/').status_code, 403)
+            self.assertEqual(client.get('/api/agent/suppliers/').status_code, 403)
+            self.assertEqual(client.post('/privnote/create/', {'note_type': 'inventory'}).status_code, 403)
+        self.assertFalse(Privnote.objects.exists())
+        client.force_login(self.user)
+        self.assertEqual(client.get('/api/agent/suppliers/').status_code, 200)
+
+    def test_create_requires_staff_post_with_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        client.get('/api/auth/me/')
+        path = '/privnote/create/'
+        self.assertEqual(client.get(path).status_code, 405)
+        self.assertEqual(client.post(path, {'note_type': 'inventory'}).status_code, 403)
+        self.assertFalse(Privnote.objects.exists())
+        response = client.post(path, {'note_type': 'inventory'}, HTTP_X_CSRFTOKEN=client.cookies['csrftoken'].value)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Privnote.objects.get().created_by_id, self.user.pk)
+
     def test_create_blocked_for_anonymous(self):
         resp = self.client.post('/privnote/create/', {'note_type': 'inventory', 'duration': 24})
         self.assertEqual(resp.status_code, 403)

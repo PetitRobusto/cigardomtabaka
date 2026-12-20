@@ -10,7 +10,6 @@ from PIL import Image, UnidentifiedImageError
 from django.db import IntegrityError, transaction
 
 from accounting.models import FundAccount
-from cigars.models import User
 from privnote.helpers import serialize_payment_method
 from privnote.models import PaymentMethod, PaymentMethodAudit
 
@@ -32,14 +31,8 @@ def _idempotency_key(request):
 
 
 def _operator(request):
-    if request.user.is_authenticated and request.user.is_staff:
+    if request.user.is_authenticated and request.user.is_active and request.user.is_staff:
         return request.user
-    telegram_id = request.headers.get('X-Telegram-ID', '').strip()
-    if telegram_id:
-        try:
-            return User.objects.get(telegram_id=telegram_id, is_staff=True)
-        except User.DoesNotExist:
-            pass
     raise PaymentMethodActionError('必须提供有效的工作人员操作人', status=403)
 
 

@@ -55,6 +55,10 @@ class PricingTests(TestCase):
         self.assertEqual(history[0]['before']['wholesale'], 1000)
         self.assertEqual(history[0]['after']['wholesale'], 1234)
         self.assertEqual(history[0]['operator'], self.staff.username)
+        self.staff.first_name = '李小明'
+        self.staff.save(update_fields=['first_name'])
+        self.assertEqual(self.client.get(self.url, {'history': spec}).json()['history'][0]['operator'], '李小明')
+        self.assertEqual(self.post(self.row, self.new).json(), response.json())
         self.assertEqual(self.client.get(self.url + '?references=1').json()[str(self.cigar.pk)]['25']['retail'], 1400)
         self.assertEqual(self.post(dict(self.row, version=row['version'], active=False), key='disable').status_code, 200)
         self.assertNotIn('25', self.client.get(self.url + '?references=1').json()[str(self.cigar.pk)])

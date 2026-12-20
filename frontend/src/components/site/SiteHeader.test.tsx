@@ -10,6 +10,13 @@ afterEach(cleanup);
 const staff = { username: 'owner', is_staff: true, is_superuser: false };
 
 describe('unified site navigation', () => {
+  it('prefers the display name and falls back to the login for older sessions', () => {
+    const { container, rerender } = render(<SiteHeader user={{ ...staff, display_name: '李小明' }} />);
+    expect(container.querySelector('.site-username')?.textContent).toBe('李小明');
+    rerender(<SiteHeader user={staff} />);
+    expect(container.querySelector('.site-username')?.textContent).toBe(staff.username);
+  });
+
   it('uses one header and retains the original footer for public store pages', () => {
     const { container } = render(<Storefront page={backendPageFixture} ageConfirmed />);
     expect(container.querySelectorAll('header')).toHaveLength(1);

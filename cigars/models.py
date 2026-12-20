@@ -362,6 +362,10 @@ class User(AbstractUser):
         return self.username or self.telegram_id or f'User#{self.pk}'
 
     @property
+    def display_name(self):
+        return self.get_full_name() or self.get_username()
+
+    @property
     def is_operator(self):
         return self.is_staff or self.is_superuser
 

@@ -3,6 +3,7 @@ import type { GuideSummary } from '../api';
 
 export interface User {
   username: string;
+  display_name?: string;
   is_staff: boolean;
   is_superuser: boolean;
   guide?: GuideSummary;

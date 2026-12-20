@@ -97,7 +97,7 @@ export function SiteHeader({ locale = 'zh', user = null, pathname = '/', languag
           <button ref={languageButton} className="site-language-button" type="button" aria-label={text.language} aria-expanded={menu === 'language'} aria-controls="site-language-menu" onClick={() => setMenu(menu === 'language' ? null : 'language')}><Globe aria-hidden="true" /><span>{languageNames[locale]}</span><ChevronDown aria-hidden="true" /></button>
           {menu === 'language' && <div id="site-language-menu" className="site-menu site-language-menu">{orderedLanguages.map((item) => <a key={item.locale} href={item.path} lang={item.locale === 'zh' ? 'zh-CN' : item.locale} aria-current={locale === item.locale ? 'page' : undefined} onClick={() => { useCustomerPreferences.getState().selectLocale(item.locale); setMenu(null); }}>{languageNames[item.locale]}</a>)}</div>}
         </div>}
-        {user ? <><span className="site-username">{user.username}</span><button type="button" aria-label={text.logout} onClick={onLogout}><LogOut aria-hidden="true" /></button></> : <a className="site-login" href={`/login?${new URLSearchParams({ next: pathname })}`} aria-label={text.login}><LogIn aria-hidden="true" /><span>{text.login}</span></a>}
+        {user ? <><span className="site-username">{user.display_name || user.username}</span><button type="button" aria-label={text.logout} onClick={onLogout}><LogOut aria-hidden="true" /></button></> : <a className="site-login" href={`/login?${new URLSearchParams({ next: pathname })}`} aria-label={text.login}><LogIn aria-hidden="true" /><span>{text.login}</span></a>}
       </div>
     </div>
     {children && <div className="site-header-extra">{children}</div>}

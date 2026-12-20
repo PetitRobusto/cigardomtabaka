@@ -200,6 +200,18 @@ class GuideApiTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('guide', response.json()['user'])
 
+    def test_staff_display_name_survives_refresh_without_changing_login_or_binding(self):
+        self.staff.first_name = '李小明'
+        self.staff.telegram_id = '12345678'
+        self.staff.save()
+        login = self.client.post(reverse('api_login'), {'username': 'guide-staff', 'password': 'pass'})
+        for response in (login, self.client.get(reverse('api_auth_me'))):
+            user = response.json()['user']
+            self.assertEqual(user['display_name'], '李小明')
+            self.assertEqual(user['username'], 'guide-staff')
+        self.staff.refresh_from_db()
+        self.assertEqual(self.staff.telegram_id, '12345678')
+
     def test_staff_login_embeds_current_guide_summary(self):
         UserGuideProgress.objects.create(user=self.staff, completed_version=0)
 
@@ -208,6 +220,7 @@ class GuideApiTest(TestCase):
         })
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['user']['display_name'], 'guide-staff')
         self.assertEqual(response.json()['user']['guide'], {
             'version': 1,
             'auto_show_enabled': True,

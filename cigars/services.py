@@ -218,7 +218,7 @@ def sales_item_prefetches():
         Prefetch('events', queryset=OrderEvent.objects.filter(
             command_name__in=['prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items',
             'dispatch_sales_items', 'pay_dispatch_cost', 'adjust_sales_remainder', 'refund_sales_difference'],
-        ).order_by('id'), to_attr='item_events'),
+        ).select_related('operator').order_by('id'), to_attr='item_events'),
     )
 
 
@@ -245,9 +245,10 @@ def serialize_sales_order(order):
         item_events = list(order.events.filter(command_name__in=[
             'prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items',
             'dispatch_sales_items', 'pay_dispatch_cost', 'adjust_sales_remainder', 'refund_sales_difference',
-        ]).order_by('id'))
+        ]).select_related('operator').order_by('id'))
     def fact(event):
         return {**{k: v for k, v in event.metadata.items() if k != 'idempotency_key'},
+                'operator_name': event.operator.display_name,
                 'id': event.pk, 'operator_id': event.operator_id, 'at': event.created_at.isoformat()}
 
     expenses = {e.metadata['batch_id']: fact(e) for e in item_events if e.command_name == 'pay_dispatch_cost'}

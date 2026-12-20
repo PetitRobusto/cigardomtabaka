@@ -299,6 +299,10 @@ class SalesOrderApiTest(TestCase):
         self.assertEqual(order["fulfillment_status"], "confirmed")
         batch = order["dispatches"][0]
         self.assertEqual(batch["operator_id"], self.operator.pk)
+        self.operator.first_name = "李小明"
+        self.operator.save(update_fields=["first_name"])
+        self.assertEqual(self.client.get(base).json()["sales_order"]["dispatches"][0]["operator_name"], "李小明")
+        self.assertEqual(first.json(), self.request("post", base+"dispatch/", payload, "first").json())
         self.assertEqual(batch["fee"], "1.00")
         self.assert_report(21, 25, 250)
         self.assertEqual(batch["lines"][0]["quantity"], 1)

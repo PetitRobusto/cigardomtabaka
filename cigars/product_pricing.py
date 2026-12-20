@@ -177,7 +177,7 @@ def save_prices(body, operator, context):
         except IntegrityError as exc:
             raise PriceConflictError('该规格已存在，请刷新后重新核对') from exc
         changes[f'{cigar_id}:{size}'] = dict(before=before, after=after, version=version(price))
-    return dict(date=moscow_business_date().isoformat(), changes=changes, operator=operator.username)
+    return dict(date=moscow_business_date().isoformat(), changes=changes, operator=operator.display_name)
 
 
 @never_cache
@@ -195,11 +195,13 @@ def product_prices(request):
     if spec:
         records = IdempotencyRecord.objects.filter(command_name=COMMAND, status_code=200)
         history = []
-        for body in records.values_list('response_body', flat=True).iterator():
+        for record in records.select_related('operator').only(
+                'response_body', 'operator__username', 'operator__first_name', 'operator__last_name').iterator():
+            body = record.response_body
             if not isinstance(body, dict) or not isinstance(body.get('changes'), dict):
                 continue
             if spec in body['changes']:
-                history.append(dict(date=body['date'], operator=body['operator'], **body['changes'][spec]))
+                history.append(dict(date=body['date'], operator=record.operator.display_name, **body['changes'][spec]))
                 if len(history) == 50:
                     break
         return JsonResponse({'history': history})

@@ -28,7 +28,7 @@ def api_login(request):
     login(request, user)
     user_data = {
         'username': user.username,
-        'display_name': str(user),
+        'display_name': user.display_name,
         'is_staff': user.is_staff,
         'is_superuser': user.is_superuser,
         'telegram_id': user.telegram_id or '',
@@ -55,6 +55,7 @@ def api_me(request):
     if request.user.is_authenticated:
         user_data = {
             'username': request.user.username,
+            'display_name': request.user.display_name,
             'is_staff': request.user.is_staff,
             'is_superuser': request.user.is_superuser,
         }

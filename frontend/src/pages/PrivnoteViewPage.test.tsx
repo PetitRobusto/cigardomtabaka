@@ -170,3 +170,27 @@ it('切换收款链接清空上一订单的截图，不能把旧凭证提交到�
   expect(screen.getByRole('button', { name: '提交凭证，等待核实' }).hasAttribute('disabled')).toBe(true);
   expect(submitPaymentEvidence).not.toHaveBeenCalled();
 });
+
+it('现货零售报价支持询价和散支，简约和图文均不显示批发价', async () => {
+  const group = quote.brand_groups[0];
+  const items = [10, 25, null].map(box_size => ({
+    cigar_id: 8, name: '品牌 小王子', brand: 'Brand', brand_cn: '品牌',
+    english_name: 'Brand Prince', box_size, box_price: box_size === 10 ? 1350 : null,
+    per_stick_price: box_size === 10 ? 135 : null, thumb_url: null, vitola: 'Prince',
+    in_stock: true, can_preorder: false, available_boxes: box_size ? 2 : 0,
+    available_sticks: box_size ? 0 : 12,
+  }));
+  vi.mocked(fetchPrivnote).mockResolvedValue({
+    title: '现货零售报价单', burn_after_read: false,
+    data: { ...quote, price_type: 'retail', total_items: 3, brand_groups: [{ ...group, items }] },
+  });
+  const view = renderQuote();
+  await view.findByText('现货 12 支');
+  for (const name of ['简约', '图文']) {
+    fireEvent.click(view.getByRole('button', { name }));
+    expect(view.getAllByText('询价').length).toBeGreaterThan(0);
+    expect(view.getAllByText('¥1,350').length).toBeGreaterThan(0);
+    expect(view.getAllByText('散支').length).toBeGreaterThan(0);
+    expect(view.queryByText(/批发/)).toBeNull();
+  }
+});

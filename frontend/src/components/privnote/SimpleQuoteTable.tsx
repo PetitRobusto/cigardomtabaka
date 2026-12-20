@@ -1,9 +1,9 @@
-import type { QuoteData, QuoteProduct } from '../../types';
-import { formatDisplayPrice } from '../../utils/formatDisplayPrice';
+import type { QuoteData, DisplayQuoteProduct } from '../../types';
+import { formatDisplayPrice, formatQuoteBoxPrice } from '../../utils/formatDisplayPrice';
 import QuoteBrandLogo from './QuoteBrandLogo';
 import QuoteStockBadge from './QuoteStockBadge';
 
-function productName(item: QuoteProduct) {
+function productName(item: DisplayQuoteProduct) {
   const name = item.name || item.english_name;
   for (const brand of [item.brand_cn, item.brand]) {
     if (brand && name.startsWith(brand + ' ')) return name.slice(brand.length).trim() || name;
@@ -11,7 +11,7 @@ function productName(item: QuoteProduct) {
   return name;
 }
 
-function quoteRows(items: QuoteProduct[]) {
+function quoteRows(items: DisplayQuoteProduct[]) {
   const idsByName = new Map<string, Set<number>>();
   const rows = items.map(item => {
     const name = productName(item);
@@ -57,9 +57,9 @@ export default function SimpleQuoteTable({ data }: { data: QuoteData }) {
                 </span>
                 {showEnglish && <span className="block text-xs font-normal text-fg/70">{item.english_name}</span>}
               </th>
-              <td className="px-1 font-mono text-fg/70 sm:px-4">{item.box_size}</td>
-              <td className="whitespace-nowrap px-1 font-mono font-semibold sm:px-4">{formatDisplayPrice(item.wholesale_price)}</td>
-              <td className="whitespace-nowrap pl-1 pr-2 font-mono text-fg/70 sm:px-5">{formatDisplayPrice(item.per_stick_price)}</td>
+              <td className="px-1 font-mono text-fg/70 sm:px-4">{item.box_size ?? '散支'}</td>
+              <td className="whitespace-nowrap px-1 font-mono font-semibold sm:px-4">{formatQuoteBoxPrice(item)}</td>
+              <td className="whitespace-nowrap pl-1 pr-2 font-mono text-fg/70 sm:px-5">{formatDisplayPrice(item.per_stick_price, { unavailable: '—' })}</td>
             </tr>
           ))}
         </tbody>

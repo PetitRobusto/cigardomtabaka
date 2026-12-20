@@ -787,7 +787,7 @@ def confirm_sales_order(*, sales_order_id, operator, agent_context=None, note=""
         operator=operator, context=replace(context, command_name='reserve_sales_preorder'), note='确认预售时来源已到货，自动预留')
     if items and all(item.fulfillment_type == SalesOrderItem.FulfillmentType.IN_STOCK for item in items):
         from internal_notifications.business import schedule_order_notification
-        schedule_order_notification("waiting_shipment", order, operator, items=items)
+        schedule_order_notification("waiting_shipment", order, operator, items=items, business_date=business_date)
     return order
 
 
@@ -859,7 +859,7 @@ def cancel_confirmed_sales_order(*, sales_order_id, operator, agent_context=None
         })
     _record_order_event(order, operator=operator, context=context, note=note, metadata=metadata)
     from internal_notifications.business import schedule_order_notification
-    schedule_order_notification("cancelled", order, operator, reason=note)
+    schedule_order_notification("cancelled", order, operator, reason=note, business_date=business_date)
     return order
 
 

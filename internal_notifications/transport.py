@@ -5,6 +5,7 @@ daemon threads, retry briefly, then leave a local log entry and stop.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -46,7 +47,7 @@ def _configured(chat_id: str) -> bool:
     return False
 
 
-def _request(method: str, *, chat_id: str, text: str = "", file_path: str = "") -> bool:
+def _request(method: str, *, chat_id: str, text: str = "", file_path: str = "", reply_markup=None) -> bool:
     if not _enabled():
         return False
     token = getattr(settings, "TELEGRAM_BOT_TOKEN", "")
@@ -65,6 +66,8 @@ def _request(method: str, *, chat_id: str, text: str = "", file_path: str = "") 
             handle = None
             if method == "sendMessage":
                 data.update({"text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
+                if reply_markup:
+                    data["reply_markup"] = json.dumps(reply_markup)
             elif method in {"sendPhoto", "sendDocument"}:
                 handle = open(file_path, "rb")
                 field_name = "photo" if method == "sendPhoto" else "document"
@@ -93,8 +96,8 @@ def _request(method: str, *, chat_id: str, text: str = "", file_path: str = "") 
     return False
 
 
-def send_text(chat_id: str, text: str) -> bool:
-    return _request("sendMessage", chat_id=str(chat_id), text=text[:4096])
+def send_text(chat_id: str, text: str, *, reply_markup=None) -> bool:
+    return _request("sendMessage", chat_id=str(chat_id), text=text[:4096], reply_markup=reply_markup)
 
 
 def send_photo(chat_id: str, photo_path: str) -> bool:

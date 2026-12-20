@@ -8,7 +8,11 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import transaction
 
+from accounting.business_time import moscow_business_date
 from cigars.display_names import branded_name
+from cigars.receipt_totals import received_amount
+from .assistant.orders import customer, fulfillment, payment
+from .assistant.ui import notification_buttons
 from .transport import dispatch, send_evidence_image, send_text
 
 
@@ -36,18 +40,6 @@ def _operator_name(operator) -> str:
         return "未知"
 
 
-def _site_url() -> str:
-    configured = str(getattr(settings, "INTERNAL_SITE_URL", "") or "").strip().rstrip("/")
-    if configured:
-        return configured
-    return str(getattr(settings, "PRIVNOTE_BASE_URL", "") or "").strip().rstrip("/")
-
-
-def _sales_url() -> str:
-    base = _site_url()
-    return f"{base}/sales" if base else ""
-
-
 def _item_lines(items) -> list[str]:
     lines = []
     values = list(items)
@@ -65,20 +57,20 @@ def _item_lines(items) -> list[str]:
     return lines
 
 
-def _order_snapshot(order, operator, *, items=None, account_name="", amount=None, reason="") -> dict:
-    if items is None:
-        items = list(order.items.select_related("cigar").order_by("id"))
+def _order_snapshot(order, operator, *, items=None, account_name="", amount=None, reason="", business_date=None):
+    paid = received_amount(order)
     return {
         "order_number": order.order_number,
-        "customer_name": order.customer_name or (order.customer.name if order.customer_id else "散客"),
-        "items": tuple(_item_lines(items)),
-        "amount_due": str(order.amount_due_cny),
-        "payment_status": order.payment_status,
+        "customer_name": customer(order),
+        "items": tuple(_item_lines(items or ())),
+        "amount_due": order.amount_due_cny,
+        "progress": f"{fulfillment(order)} · {payment(order, paid)}",
+        "paid": paid,
         "operator": _operator_name(operator),
         "account_name": account_name,
-        "amount": str(amount if amount is not None else order.amount_due_cny),
+        "amount": amount,
         "reason": str(reason or "").strip(),
-        "url": _sales_url(),
+        "day": business_date or moscow_business_date(),
     }
 
 
@@ -87,34 +79,27 @@ def _render_order(kind: str, snapshot: dict) -> str:
         "waiting_shipment": "📦 <b>待出库提醒</b>",
         "shipped": "🚚 <b>出库成功</b>",
         "received": "💰 <b>收款成功</b>",
-        "cancelled": "🛑 <b>订单已取消</b>",
+        "cancelled": "🛑 <b>订单已取消 · 停止备货</b>",
     }
-    paid = {"paid": "已收款", "partial": "部分收款"}.get(snapshot["payment_status"], "未收款")
-    if kind in ("waiting_shipment", "shipped") and Decimal(snapshot["amount_due"]) == 0:
-        paid = "无需收款"
+    lines = [
+        f"{titles[kind]} · <code>{_value(snapshot['order_number'])}</code>",
+        f"{_value(snapshot['customer_name'], max_chars=100)} · {_value(snapshot['progress'])}",
+    ]
+    details = ""
     if kind == "received":
-        amount_line = f"实收 <b>{_money(snapshot['amount'])}</b> · {paid}"
+        lines.append(f"本次实收 <b>{_money(snapshot['amount'])}</b> · 入账账户 {_value(snapshot['account_name'], max_chars=100)}")
+        lines.append(f"累计实收 {_money(snapshot['paid'])} / 应收 {_money(snapshot['amount_due'])}")
+    elif kind == "cancelled":
+        lines.append("已释放预留" + (f" · 取消原因 {_value(snapshot['reason'], max_chars=160)}" if snapshot['reason'] else ""))
     else:
-        amount_line = f"应收 <b>{_money(snapshot['amount_due'])}</b> · {paid}"
-    header = "\n".join([
-        titles[kind],
-        amount_line,
-        f"订单 <code>{_value(snapshot['order_number'], max_chars=80)}</code> · {_value(snapshot['customer_name'], max_chars=100)}",
-    ])
-    if kind == "received":
-        header += f"\n入账账户 {_value(snapshot['account_name'], max_chars=100)}"
-    if kind == "cancelled" and snapshot["reason"]:
-        header += f"\n取消原因 {_value(snapshot['reason'], max_chars=160)}"
-
-    footer = f"经办 {_value(snapshot['operator'], max_chars=100)}"
-    if snapshot["url"] and len(_value(snapshot["url"])) <= 500:
-        footer += f' · <a href="{_value(snapshot["url"])}">打开销售页面</a>'
-    details = "\n".join(["<b>商品明细</b>", *snapshot["items"]]) if snapshot["items"] else ""
-    sections = [header, details, footer]
-    message = "\n\n".join(section for section in sections if section)
+        lines.append(f"应收 <b>{_money(snapshot['amount_due'])}</b> · 累计实收 {_money(snapshot['paid'])}")
+        if snapshot["items"]:
+            details = "\n".join(["<b>商品明细</b>", *snapshot["items"]])
+    header = "\n".join(lines)
+    footer = f"{snapshot['day']} · 经办 {_value(snapshot['operator'], max_chars=100)}"
+    message = "\n\n".join(section for section in (header, details, footer) if section)
     if len(message) <= 4000:
         return message
-    # Replace the complete item section to keep Telegram HTML tags balanced.
     return "\n\n".join([header, "商品明细较长，请在网站查看", footer])
 
 
@@ -122,16 +107,19 @@ def _after_commit(job, chat_id: str) -> None:
     transaction.on_commit(lambda: dispatch(job, chat_id=chat_id), robust=True)
 
 
-def schedule_order_notification(kind: str, order, operator, *, items=None, account_name="", amount=None, reason="") -> None:
+def schedule_order_notification(kind: str, order, operator, *, items=None, account_name="", amount=None, reason="", business_date=None) -> None:
     """Capture ORM data now and send only after the surrounding commit."""
     try:
+        if items is None and kind in ("waiting_shipment", "shipped"):
+            items = list(order.items.select_related("cigar").order_by("id"))
         snapshot = _order_snapshot(
             order, operator, items=items, account_name=account_name,
-            amount=amount, reason=reason,
+            amount=amount, reason=reason, business_date=business_date,
         )
         message = _render_order(kind, snapshot)
         chat_id = str(getattr(settings, "TELEGRAM_BUSINESS_CHAT_ID", "") or "")
-        _after_commit(lambda: send_text(chat_id, message), chat_id)
+        buttons = notification_buttons(order.pk, chat_id)
+        _after_commit(lambda: send_text(chat_id, message, reply_markup=buttons), chat_id)
     except Exception as exc:
         logger.error("Could not schedule %s notification (%s)", kind, type(exc).__name__)
 
@@ -139,19 +127,18 @@ def schedule_order_notification(kind: str, order, operator, *, items=None, accou
 def schedule_payment_submission_notification(submission, order, attachment_paths) -> None:
     try:
         chat_id = str(getattr(settings, "TELEGRAM_BUSINESS_CHAT_ID", "") or "")
+        paid = received_amount(order)
         paths = tuple(str(path) for path in attachment_paths)
+        buttons = notification_buttons(order.pk, chat_id)
         message = "\n".join([
-            "🧾 <b>付款凭证待核实</b>",
-            f"应收 <b>{_money(submission.amount_cny)}</b> · 凭证 {len(paths)} 张",
-            f"订单 <code>{_value(order.order_number)}</code>",
-            f"客户：{_value(order.customer_name or (order.customer.name if order.customer_id else '散客'))}",
-            "",
-            "状态：待工作人员核实，尚未正式收款",
-            *( [f'<a href="{_value(_sales_url())}">打开销售页面</a>'] if _sales_url() else [] ),
+            f"🧾 <b>付款凭证待核实</b> · <code>{_value(order.order_number)}</code>",
+            f"{_value(customer(order), max_chars=100)} · {_value(fulfillment(order))} · {_value(payment(order, paid))}",
+            f"累计实收 {_money(paid)} / 应收 {_money(order.amount_due_cny)}",
+            f"本次凭证 {len(paths)} 张 · 尚未计入收款",
         ])
 
         def send() -> None:
-            send_text(chat_id, message)
+            send_text(chat_id, message, reply_markup=buttons)
             for path in paths:
                 send_evidence_image(chat_id, path)
 

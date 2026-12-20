@@ -1,6 +1,9 @@
-import type { QuoteProduct } from '../../types';
+import type { DisplayQuoteProduct } from '../../types';
 
-export default function QuoteStockBadge({ item }: { item: QuoteProduct }) {
+export default function QuoteStockBadge({ item }: { item: DisplayQuoteProduct }) {
+  if ('available_sticks' in item && item.available_sticks > 0) {
+    return <span className="text-xs font-semibold text-emerald-800">现货 {item.available_sticks} 支</span>;
+  }
   const boxes = item.available_boxes;
   if (boxes == null ? !item.in_stock : boxes <= 0) return null;
 

@@ -155,6 +155,10 @@ TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '').strip()
 # Automated tests must never contact real notification destinations, even when
 # the developer shell has production Telegram credentials loaded.
 RUNNING_TESTS = 'test' in sys.argv or 'pytest' in Path(sys.argv[0]).name
+TELEGRAM_COMMANDS_ENABLED = (
+    not RUNNING_TESTS
+    and os.getenv('TELEGRAM_COMMANDS_ENABLED', 'false').lower() in ('true', '1', 'yes')
+)
 TELEGRAM_NOTIFICATIONS_ENABLED = (
     not RUNNING_TESTS
     and os.getenv('TELEGRAM_NOTIFICATIONS_ENABLED', 'true').lower() in ('true', '1', 'yes')

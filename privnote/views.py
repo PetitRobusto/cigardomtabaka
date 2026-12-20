@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Prefetch, Q, prefetch_related_objects
+from django.db.models import F, Prefetch, Q, prefetch_related_objects
 from django.http import FileResponse, Http404, JsonResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -42,6 +42,7 @@ from .services import (
     build_quote_data,
 )
 from .services.inventory import inventory_display_data
+from .services.stock_quote import live_quote
 from .services.payment import PaymentValidationError
 from .services.payment_methods import PaymentMethodActionError, create_payment_method, set_payment_method_active
 from .services.payment_requests import PaymentRequestError, create_payment_request
@@ -697,6 +698,9 @@ def api_privnote(request, token):
                         key: value for key, value in snapshot.items()
                         if key not in ('label', 'fund_account_id', 'fund_account_name', 'is_active', 'sort_order', 'created_at')
                     }]
+        elif note.note_type == 'quote' and (note.data_json or {}).get('stock_only'):
+            cfg = note.data_json
+            data = live_quote(cfg['tier'], cfg.get('brand'), cfg['shipping_included'])
         elif note.note_type == 'quote':
             cfg = note.data_json or {}
             data = build_quote_data(
@@ -719,7 +723,19 @@ def api_privnote(request, token):
             'title': note.title,
         }, status=409)
 
-    note.mark_viewed()
+    if note.note_type == 'quote' and (note.data_json or {}).get('stock_only'):
+        # Competing viewers may both finish building the page. Only an atomic
+        # successful claim may return the data, even on SQLite.
+        eligible = Privnote.objects.filter(pk=note.pk, expires_at__gt=timezone.now())
+        if note.burn_after_read or note.max_views:
+            eligible = eligible.filter(view_count__lt=F('max_views'))
+        if not eligible.update(view_count=F('view_count') + 1):
+            if note.is_expired:
+                return JsonResponse({'error': 'expired', 'reason': 'expired', 'title': note.title}, status=410)
+            return JsonResponse({'error': 'destroyed', 'reason': 'viewed', 'title': note.title}, status=410)
+        note.view_count += 1
+    else:
+        note.mark_viewed()
 
     return JsonResponse({
         'title': note.title,

@@ -28,7 +28,7 @@ import QuoteStockBadge from "../components/privnote/QuoteStockBadge";
 import SimpleQuoteTable from "../components/privnote/SimpleQuoteTable";
 import PaymentView from "../components/privnote/PaymentView";
 import { brandLogoUrl } from '../utils/brandAssets';
-import { formatDisplayPrice } from '../utils/formatDisplayPrice';
+import { formatDisplayPrice, formatQuoteBoxPrice } from '../utils/formatDisplayPrice';
 
 export default function PrivnoteViewPage() {
   const { token } = useParams<{ token: string }>();
@@ -383,7 +383,7 @@ function QuoteView({
       </section>
       {view === "detailed" && data.total_items > 0 && <DetailedQuote data={data} onZoom={onZoom} />}
       <div className="space-y-1 text-xs leading-5 text-fg/70">
-        <p>共 {data.total_items} 个规格 · 批发价可能随市场调整，请以下单时价格为准。</p>
+        <p>共 {data.total_items} 个规格 · {data.price_type === 'retail' ? '零售' : '批发'}价可能随市场调整，请以下单时价格为准。</p>
         {!data.shipping_included && <p>运费按订单金额和目的地另计，请联系确认。</p>}
         <p>可通过 Telegram、WhatsApp 或微信咨询下单。</p>
         <p>Москва, Молодёжная ул. 3 · <span className="inline-block">+7 929 638-48-78</span> · <span className="inline-block">微信 cigardomtabaka</span></p>
@@ -417,7 +417,7 @@ function DetailedQuote({ data, onZoom }: { data: QuoteData; onZoom: (url: string
                   支数/盒
                 </th>
                 <th className="px-4 py-3 text-right text-xs text-muted uppercase tracking-wider font-medium w-[15%]">
-                  批发价/盒
+                  {data.price_type === 'retail' ? '零售' : '批发'}价/盒
                 </th>
                 <th className="px-4 py-3 text-right text-xs text-muted uppercase tracking-wider font-medium w-[15%]">
                   折算单价/支
@@ -475,13 +475,13 @@ function DetailedQuote({ data, onZoom }: { data: QuoteData; onZoom: (url: string
                       </td>
                       <td className="px-4 py-3">{item.name}</td>
                       <td className="px-4 py-3 text-center font-mono">
-                        {item.box_size}
+                        {item.box_size ?? "散支"}
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-medium">
-                        {formatDisplayPrice(item.wholesale_price)}
+                        {formatQuoteBoxPrice(item)}
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-gold">
-                        {formatDisplayPrice(item.per_stick_price)}
+                        {formatDisplayPrice(item.per_stick_price, { unavailable: '—' })}
                       </td>
                     </tr>
                   ))}
@@ -525,14 +525,14 @@ function DetailedQuote({ data, onZoom }: { data: QuoteData; onZoom: (url: string
                   </div>
                   <div className="flex justify-between items-baseline mt-2">
                     <span className="text-xs text-muted">
-                      {item.box_size}支/盒
+                      {item.box_size == null ? '散支' : String(item.box_size) + '支/盒'}
                     </span>
                     <div className="text-right">
                       <span className="text-lg font-mono text-accent">
-                        {formatDisplayPrice(item.wholesale_price)}
+                        {formatQuoteBoxPrice(item)}
                       </span>
                       <span className="text-xs text-gold ml-1.5">
-                        {formatDisplayPrice(item.per_stick_price, { prefix: '~¥', suffix: '/支' })}
+                        {formatDisplayPrice(item.per_stick_price, { prefix: '~¥', suffix: '/支', unavailable: '' })}
                       </span>
                     </div>
                   </div>

@@ -329,7 +329,7 @@ def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note
         "fulfillment_status", "status",
     ])
     from internal_notifications.business import schedule_order_notification
-    schedule_order_notification("shipped", order, operator, items=items)
+    schedule_order_notification("shipped", order, operator, items=items, business_date=business_date)
     return order
 
 
@@ -484,7 +484,7 @@ def receive_sales_order_payment(*, order_id, amount_cny, fund_account,
     from internal_notifications.business import schedule_order_notification
     schedule_order_notification(
         "received", order, operator,
-        account_name=account.name, amount=receipt.amount_cny,
+        account_name=account.name, amount=receipt.amount_cny, business_date=business_date,
     )
     return receipt
 

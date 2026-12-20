@@ -1,0 +1,17 @@
+[Unit]
+Description=CigarDomTabaka Telegram staff assistant
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/cigardomtabaka
+EnvironmentFile=/opt/cigardomtabaka/.env
+ExecStart=/opt/cigardomtabaka/venv/bin/python manage.py telegram_bot
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

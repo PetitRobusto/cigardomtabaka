@@ -1,3 +1,4 @@
+from decimal import Decimal
 import logging
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -19,10 +20,13 @@ def fake_order():
         fulfillment_type="in_stock",
     )
     order = SimpleNamespace(
+        pk=123, fulfillment_status="confirmed",
+        item_events=[], _prefetched_objects_cache={"sales_receipts": [], "items": []},
+        no_payment_required=False,
         order_number="SO-000123",
         customer_name="张 & 李",
         customer_id=None,
-        amount_due_cny="1234.50",
+        amount_due_cny=Decimal("1234.50"),
         payment_status="unpaid",
     )
     operator = SimpleNamespace(get_full_name=lambda: "内部 <操作员>", __str__=lambda self: "operator")
@@ -54,20 +58,39 @@ class BusinessNotificationTest(TestCase):
         self.assertIn("<b>商品明细</b>\n• <b>高希霸 &lt;经典款&gt;</b> ×", message)
         self.assertIn("2盒（10支/盒）", message)
         self.assertIn("¥1,234.50", message)
-        self.assertIn("https://example.test/sales", message)
+        self.assertEqual(send_mock.call_args.kwargs["reply_markup"]["inline_keyboard"][0][-1]["url"],
+                         "https://example.test/sales?order=123")
 
     def test_receipt_highlights_actual_payment_and_account(self):
         order, operator, items = fake_order()
         order.payment_status = "partial"
+        order._prefetched_objects_cache["sales_receipts"].append(SimpleNamespace(reversed_at=None, amount_cny=Decimal(100)))
         snapshot = business._order_snapshot(order, operator, items=items, amount="100", account_name="A&B")
         message = business._render_order("received", snapshot)
-        self.assertIn("实收 <b>¥100.00</b> · 部分收款", message)
+        self.assertIn("实收 <b>¥100.00</b>", message)
         self.assertIn("入账账户 A&amp;B", message)
-        self.assertIn("高希霸", message)
+        self.assertNotIn("高希霸", message)
+        self.assertIn("待收 ¥1,134.50", message)
+
+    def test_cancelled_partial_payment_stops_packing_and_needs_refund(self):
+        order, operator, _ = fake_order()
+        order.fulfillment_status = "cancelled"
+        order.get_fulfillment_status_display = lambda: "已取消"
+        order.payment_status = "refund_pending"
+        order._prefetched_objects_cache["sales_receipts"].append(
+            SimpleNamespace(reversed_at=None, amount_cny=Decimal("80.50")))
+        snapshot = business._order_snapshot(order, operator, reason="退订 <B>")
+        message = business._render_order("cancelled", snapshot)
+        self.assertIn("停止备货", message)
+        self.assertIn("已释放预留", message)
+        self.assertIn("待退款 ¥80.50", message)
+        self.assertIn("退订 &lt;B&gt;", message)
+        self.assertNotIn("未收款", message)
 
     def test_zero_due_order_needs_no_payment_before_or_after_shipping(self):
         order, operator, items = fake_order()
-        order.amount_due_cny = "0.00"
+        order.amount_due_cny = Decimal(0)
+        order.no_payment_required = True
         snapshot = business._order_snapshot(order, operator, items=items)
         for kind in ("waiting_shipment", "shipped"):
             self.assertIn("· 无需收款", business._render_order(kind, snapshot))
@@ -118,7 +141,7 @@ class BusinessNotificationTest(TestCase):
         message = business._render_order("waiting_shipment", snapshot)
         self.assertLessEqual(len(message), 4000)
         self.assertIn("商品明细较长，请在网站查看", message)
-        self.assertTrue(message.endswith("打开销售页面</a>"))
+        self.assertIn("经办", message)
 
 
 @override_settings(

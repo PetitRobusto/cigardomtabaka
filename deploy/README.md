@@ -131,11 +131,27 @@ DJANGO_DEBUG=False
 DJANGO_SECRET_KEY=<生产密钥>
 LCDH_DL_PASSWORD=<刮刀密码>
 TELEGRAM_BOT_TOKEN=<BotFather Token>
+TELEGRAM_COMMANDS_ENABLED=False
+PRIVNOTE_BASE_URL=https://cigardomtabaka.com
 TELEGRAM_BUSINESS_CHAT_ID=-1003900174592
 TELEGRAM_ERROR_CHAT_ID=8206776258
 INTERNAL_SITE_URL=https://cigardomtabaka.com
 ```
 
-Telegram Bot 只向以上固定目标发送消息，不接收业务命令。负责人需要先主动私聊 Bot
+主动通知仍只发往固定目标。负责人需要先主动私聊 Bot
 一次，Bot 才能向该私聊发送故障告警。两个 Chat ID 已在 Django settings 中作为固定
 默认值，服务器 `.env` 可覆盖；真实 Token 只保存在服务器 `.env` 或 CI secret 中。
+
+### Telegram 员工助手（按需启用）
+
+命令开关默认关闭，主动通知由 `TELEGRAM_NOTIFICATIONS_ENABLED` 独立控制。
+经发布授权后，先发布支持现货报价的前后端，确认 Bot 没有 webhook 和其他 getUpdates 消费者。
+核对内部群数字 ID、网站及 Privnote 公开网址，员工账号须启用、具备 staff 权限并绑定本人 Telegram 数字 ID。
+
+在服务器 .env 设置 `TELEGRAM_COMMANDS_ENABLED=True`，按现有部署方式安装
+[telegram-bot.service](telegram-bot.service)，重新加载 systemd 并启用该单实例服务。
+Gunicorn 读取同一开关，重启后新通知才带「查看订单」。后续发布同时重启员工助手以加载新代码。
+服务启动会注册私聊和指定群的命令，核验群内临时命令支持，发现 webhook 时退出并保留 webhook。
+先在私聊检查 /menu，再用两名员工确认群内「待发货」卡片只向点击人显示。
+回退时停止并禁用该服务，将开关改回 False 后重启网站。命令菜单可能在客户端保留，已发出的现货链接仍依赖对应的前后端支持。
+详见[命令、权限与通知范围](../docs/telegram-notifications-design.md)。

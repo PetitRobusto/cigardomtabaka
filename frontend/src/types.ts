@@ -549,16 +549,26 @@ export interface QuoteProduct {
   can_preorder: boolean;
 }
 
+export type DisplayQuoteProduct = QuoteProduct | (
+  Omit<QuoteProduct, 'wholesale_price' | 'box_size' | 'per_stick_price'> & {
+    box_price: number | null;
+    box_size: number | null;
+    per_stick_price: number | null;
+    available_sticks: number;
+  }
+);
+
 export interface QuoteBrandGroup {
   brand: string;
   brand_cn: string;
   logo_url: string | null;
-  items: QuoteProduct[];
+  items: DisplayQuoteProduct[];
 }
 
 export type QuoteViewMode = 'simple' | 'detailed';
 
 export interface QuoteData {
+  price_type?: 'wholesale' | 'retail';
   mode: 'quote';
   quote_view?: QuoteViewMode;
   brand_groups: QuoteBrandGroup[];

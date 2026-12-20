@@ -122,8 +122,18 @@ def recent(page=0):
 def open_orders():
     for order in orders().filter(fulfillment_status='confirmed').order_by('confirmed_at', 'id'):
         lines = [item_line(order, item) for item in order.items.all()]
-        if remaining := [line for line in lines if line.left > 0]:
+        if remaining := _outstanding(order, lines):
             yield order, remaining
+
+
+def _outstanding(order, lines):
+    if order.fulfillment_status != 'confirmed':
+        return []
+    return [line for line in lines if line.left > 0]
+
+
+def _pending_target(pk, back):
+    return ('order', pk, back, 'remaining')
 
 
 def pending_count():
@@ -157,7 +167,7 @@ def _order_table(screen, entries, page):
         if issues:
             exceptions.append(f'#{order.pk}  ' + ' · '.join(issues))
         label = f'{order.order_number} · {customer(order)[:15]} · {payment(order)}'
-        screen.row((label, ('order', order.pk, ('pending', 'orders', None, page))))
+        screen.row((label, _pending_target(order.pk, ('pending', 'orders', None, page))))
     if rows:
         screen.text += ' · 莫斯科时间'
         screen.table(('单号', '确认时间', '未发'), rows)
@@ -213,7 +223,7 @@ def pending(mode='orders', key=None, page=0):
         rows, page, count = paginate(_group_rows(entries, key), page, 5 if key else 8)
         screen.text += '\n\n' + ('\n\n'.join(f'{n}. {row[0]}' for n, row in enumerate(rows, 1)) or '当前暂无待发货明细')
         for n, (_, (label, target)) in enumerate(rows, 1):
-            action = ('order', target, (*route, page)) if key else ('pending', 'sku', target)
+            action = _pending_target(target, (*route, page)) if key else ('pending', 'sku', target)
             screen.row((f'{n}. {label[:42]}', action))
     screen.pages(page, count, route)
     return screen.row(('🔄 刷新', (*route, page)), ('✕ 关闭', ('close',)))
@@ -253,7 +263,10 @@ def _receipts(order):
 def detail(pk, back=None, tab='summary', page=0):
     order = orders().filter(pk=pk).first()
     if not order:
-        return Screen('订单不存在或已删除。', private=True).row(('✕ 关闭', ('close',)))
+        screen = Screen('订单不存在或已删除。', private=True)
+        if back:
+            screen.row(('◀ 返回列表', back))
+        return screen.row(('✕ 关闭', ('close',)))
     items = list(order.items.all())
     lines = [item_line(order, item) for item in items]
     title = f'📋 {order.order_number} · {customer(order)}\n下单 {order_time(order)}（莫斯科）'
@@ -261,7 +274,17 @@ def detail(pk, back=None, tab='summary', page=0):
         title += f'\n确认 {order_time(order, confirmed=True)}'
     title += f'\n{fulfillment(order)} · {payment(order)}'
     base = ('order', pk, back)
-    if tab == 'summary':
+    if tab == 'remaining':
+        remaining = _outstanding(order, lines)
+        total = Counter()
+        for line in remaining:
+            total[line.unit] += line.left
+        rows, page, count = paginate(((_remaining(line), None) for line in remaining), page, 6)
+        body = '\n\n'.join(text for text, _ in rows) or '该订单当前没有待发商品。'
+        screen = Screen(f'{title}\n\n📦 待发商品 · 未发 {_quantities(total)}\n\n{body}', private=True)
+        screen.pages(page, count, (*base, tab))
+        screen.row(('📋 订单概览', base), ('🔄 刷新', (*base, tab, page)))
+    elif tab == 'summary':
         total = Counter()
         sent = Counter()
         for line in lines:
@@ -300,8 +323,11 @@ def detail(pk, back=None, tab='summary', page=0):
         body = '\n\n'.join(text for text, _ in rows) or '暂无记录'
         screen = Screen(title + '\n\n' + body, private=True).pages(page, count, (*base, tab))
         screen.row(('◀ 返回概览', base))
-    screen.row(('🛒 商品明细', (*base, 'goods')), ('🚚 出库记录', (*base, 'history')))
-    screen.row(('💰 收款记录', (*base, 'payments')), ('🔄 刷新', (*base, tab, page)))
+    if tab != 'remaining':
+        if back and back[0] == 'pending':
+            screen.row(('📦 待发商品', _pending_target(pk, back)))
+        screen.row(('🛒 商品明细', (*base, 'goods')), ('🚚 出库记录', (*base, 'history')))
+        screen.row(('💰 收款记录', (*base, 'payments')), ('🔄 刷新', (*base, tab, page)))
     if back:
         screen.row(('◀ 返回订单列表' if back[0] == 'recent' else '◀ 返回待发货', back))
     if url := sales_url(pk):

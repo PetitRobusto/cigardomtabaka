@@ -434,3 +434,47 @@ class TelegramAssistantTests(TestCase):
             offset = entity['offset'] * 2
             block = encoded[offset:offset + entity['length'] * 2].decode('utf-16-le')
             self.assertTrue(block.startswith(start))
+
+    def test_both_pending_routes_open_remaining_items_and_refresh_after_completion(self):
+        base, payload = self.prepare_dispatch()
+        partial = self.request('post', base+'dispatch/', payload, 'first').json()['sales_order']
+        order = SalesOrder.objects.get()
+
+        def tap(label):
+            self.click(button(self.api.call_args.kwargs, label), ephemeral_message_id=75)
+            self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+            return self.api.call_args.kwargs['text']
+
+        self.message('/pending', ephemeral_message_id=71)
+        first = tap(order.order_number)
+        self.assertIn('待发商品', first)
+        self.assertIn('接口雪茄 · 25支装 · 未发 2盒', first)
+        self.assertNotIn('订单总额', first)
+        self.assertNotIn('3盒', first)
+        self.assertIn('订单总额', tap('订单概览'))
+        self.assertEqual(tap('待发商品'), first)
+        tap('返回待发货')
+        tap('按商品汇总')
+        breakdown = tap('1.')
+        self.assertEqual(tap(order.order_number), first)
+        self.assertEqual(tap('返回待发货'), breakdown)
+        tap(order.order_number)
+        payload['expected_revision'] = partial['price_revision']
+        payload['items'][0]['quantity'] = 2
+        self.assertEqual(self.request('post', base+'dispatch/', payload, 'last').status_code, 200)
+        closed = tap('刷新')
+        self.assertIn('当前没有待发商品', closed)
+        self.assertNotIn('接口雪茄', closed)
+        self.assertIn('暂无待发货', tap('返回待发货'))
+
+    def test_pending_filters_finished_lines_and_excludes_nonconfirmed_orders(self):
+        self.prepare_dispatch()
+        order = SalesOrder.objects.get()
+        done = orders.Line((1, 25), '已发完', '盒', 1, 1, 0, '')
+        loose = orders.Line((1, None), '散支商品', '支', 5, 2, 3, orders.ARRIVAL)
+        self.assertEqual(orders._outstanding(order, [done, loose]), [loose])
+        self.assertIn('未发 3支', orders._remaining(loose))
+        self.assertIn('待到货', orders._remaining(loose))
+        for status in ('cancelled', 'returned', 'draft', 'shipped'):
+            order.fulfillment_status = status
+            self.assertEqual(orders._outstanding(order, [loose]), [])

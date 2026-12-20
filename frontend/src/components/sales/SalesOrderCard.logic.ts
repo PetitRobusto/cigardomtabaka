@@ -80,16 +80,22 @@ export const salesOrderItemCostView = (
 
 /** 贡献利润按履约确认，而不是按收款确认；预收款不提前确认为利润。 */
 export const salesOrderFinancialView = (order: SalesOrder): OrderFinancialView => {
+  if (order.fulfillment_status === 'confirmed' && order.dispatches?.length) {
+    return {
+      basis: 'actual', totalCost: finiteNumber(order.fifo_cost), contributionProfit: finiteNumber(order.contribution_profit),
+      costLabel: '已出库商品成本', profitLabel: '已出库贡献利润',
+      note: '按已出库商品及分摊的客户人肉费计算。集中结算的支出只计入月度利润。',
+    };
+  }
   if (order.fulfillment_status === 'shipped') {
-    const transportPending = order.available_actions.includes('transport_cost');
     return {
       basis: 'actual',
       totalCost: finiteNumber(order.fifo_cost),
       contributionProfit: finiteNumber(order.contribution_profit),
       costLabel: '实际商品成本',
-      profitLabel: transportPending ? '当前贡献利润' : '订单贡献利润',
-      note: transportPending
-        ? '已出库，利润已确认；实际人肉成本尚未录入，录入后将扣减。'
+      profitLabel: '订单贡献利润',
+      note: order.dispatches?.length
+        ? '本单只扣除单独登记的人肉成本。账务工作台集中结算的支出计入月度利润。'
         : !noPaymentRequired(order) && order.payment_status === 'unpaid'
           ? '已出库，未收款形成应收款，不影响利润确认。'
           : '已出库，收入和商品成本已确认。',
@@ -109,7 +115,7 @@ export const salesOrderFinancialView = (order: SalesOrder): OrderFinancialView =
       costLabel: '预计商品成本',
       profitLabel: '预计贡献利润',
       note: complete
-        ? '基于已预留批次估算；出库时冻结实际成本，尚未发生或录入的人肉成本未计入。'
+        ? '基于已预留批次估算，未扣除集中结算的人肉成本。'
         : '部分商品尚无完整库存分配，暂时无法完整估算成本和贡献利润。',
     };
   }
@@ -136,3 +142,9 @@ export const salesOrderFinancialView = (order: SalesOrder): OrderFinancialView =
     note: '草稿尚未预留库存；确认订单后才能按库存批次估算成本。',
   };
 };
+
+export const totalUnits = (item: SalesOrderItem) => item.sale_unit === 'box' ? item.sale_quantity ?? 0 : item.quantity;
+export function remainingUnits(item: SalesOrderItem) {
+  const shipped = item.allocations.reduce((sum, a) => sum + (a.status === 'fulfilled' ? a.quantity : 0), 0);
+  return totalUnits(item) - shipped / (item.sale_unit === 'box' ? item.box_size || 1 : 1);
+}

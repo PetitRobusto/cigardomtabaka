@@ -61,7 +61,7 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
       if (!customer.name.trim()) throw new Error('请填写客户名称');
       if (!validateMoneyInput(transport)) throw new Error('请填写非负、最多两位小数的客户人肉费');
       setValidation('');
-      await onSave({ items, customer_id: customer.customerId, customer_name: customer.name.trim(), customer_transport_fee_cny: transport, transport_payer: 'customer', note: note.trim() });
+      await onSave({ items, customer_id: customer.customerId, customer_name: customer.name.trim(), customer_transport_fee_cny: transport, transport_payer: Number(transport) > 0 ? 'customer' : 'company', note: note.trim() });
     } catch (failure) { setValidation(apiErrorMessage(failure)); }
   };
   return <form onSubmit={submit}>

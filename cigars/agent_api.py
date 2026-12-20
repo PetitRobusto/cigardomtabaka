@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from accounting.business_time import moscow_business_date
 from accounting.guards import Day1IncompleteError
-from accounting.models import FundAccount
+from accounting.models import FundAccount, LedgerTransaction
 from accounting.services import LedgerError
 from accounting.services import _acquire_sqlite_writer_gate, _retry_sqlite_locked
 from accounting.purchase_actions import (
@@ -20,7 +20,8 @@ from accounting.purchase_actions import (
     normalize_legacy_purchase_item,
     reverse_received_purchase_order,
 )
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, F, Q, Sum
+from .sales_reports import dispatch_refunds, posted_dispatch_events
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
@@ -922,6 +923,14 @@ def business_report(request):
         fifo_cost=Sum('fifo_cost_cny'),
         contribution_profit=Sum('sales_order__contribution_profit_cny'),
     )
+    split = posted_dispatch_events('dispatch_sales_items', LedgerTransaction.TransactionType.SALES_SHIPMENT)
+    split_totals = SalesOrder.objects.filter(pk__in=split.values('sales_order_id')).aggregate(
+        revenue=Sum(F('total_profit') + F('fifo_cost_cny')),
+        fifo_cost=Sum('fifo_cost_cny'),
+        contribution_profit=Sum('contribution_profit_cny'),
+    )
+    for key, value in split_totals.items():
+        shipment_totals[key] = (shipment_totals[key] or Decimal('0')) + (value or Decimal('0'))
     return_totals = SalesReturn.objects.aggregate(
         revenue=Sum('amount_cny'),
         fifo_cost=Sum('fifo_cost_cny'),
@@ -938,6 +947,7 @@ def business_report(request):
         SalesRefund.objects.aggregate(total=Sum('amount_cny'))['total']
         or Decimal('0.00')
     )
+    refund_total += dispatch_refunds()
     stock_value = PurchaseBatch.objects.filter(remaining__gt=0).aggregate(
         qty=Sum('remaining'),
     )

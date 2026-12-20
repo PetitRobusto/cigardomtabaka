@@ -216,9 +216,21 @@ def sales_item_prefetches():
         Prefetch('items', queryset=SalesOrderItem.objects.select_related('cigar', 'source_purchase_order').order_by('pk')),
         'items__allocations__purchase_batch',
         Prefetch('events', queryset=OrderEvent.objects.filter(
-            command_name__in=['prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items'],
+            command_name__in=['prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items',
+            'dispatch_sales_items', 'pay_dispatch_cost', 'adjust_sales_remainder', 'refund_sales_difference'],
         ).order_by('id'), to_attr='item_events'),
     )
+
+
+def sales_item_spec(item):
+    cigar = item.cigar
+    parts = [cigar.vitola]
+    if cigar.length:
+        parts.append(f"{cigar.length:g} mm")
+    if cigar.ring_gauge:
+        parts.append(f"{cigar.ring_gauge:g} 环径")
+    parts.append(f"{item.box_size} 支/盒" if item.sale_unit == 'box' else '散支')
+    return ' · '.join(filter(None, parts))
 
 
 def serialize_sales_order(order):
@@ -232,7 +244,16 @@ def serialize_sales_order(order):
     if item_events is None:
         item_events = list(order.events.filter(command_name__in=[
             'prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items',
+            'dispatch_sales_items', 'pay_dispatch_cost', 'adjust_sales_remainder', 'refund_sales_difference',
         ]).order_by('id'))
+    def fact(event):
+        return {**{k: v for k, v in event.metadata.items() if k != 'idempotency_key'},
+                'id': event.pk, 'operator_id': event.operator_id, 'at': event.created_at.isoformat()}
+
+    expenses = {e.metadata['batch_id']: fact(e) for e in item_events if e.command_name == 'pay_dispatch_cost'}
+    batches = [{**fact(e), 'expense': expenses.get(e.pk)} for e in item_events
+               if e.command_name == 'dispatch_sales_items']
+    adjustments = [fact(e) for e in item_events if e.command_name in ('adjust_sales_remainder', 'refund_sales_difference')]
     preparations = [{
         'id': event.pk, 'business_date': event.metadata.get('business_date'),
         'item_ids': event.metadata.get('item_ids', []),
@@ -263,6 +284,7 @@ def serialize_sales_order(order):
             'cigar_id': item.cigar_id,
             'cigar_brand': item.cigar.brand,
             'cigar_brand_cn': BRAND_CN_MAP.get(item.cigar.brand, ''),
+            'specification': sales_item_spec(item),
             'cigar_name': item.cigar.name or item.cigar.english_name,
             'quantity': item.quantity,
             'sale_unit': item.sale_unit,
@@ -276,6 +298,9 @@ def serialize_sales_order(order):
             'fulfillment_type': item.fulfillment_type,
             'source_purchase_order_id': item.source_purchase_order_id,
             'source_purchase_order_number': f'PO-{item.source_purchase_order_id:06d}' if item.source_purchase_order_id else None,
+            'dispatch_ready': item.fulfillment_type != 'preorder' or item.source_purchase_order_id is None
+                or (item.source_purchase_order.status == PurchaseOrder.Status.RECEIVED
+                    and item.source_purchase_order.deleted_at is None),
             'preorder_reserved': bool(allocations) and all(a['status'] in ('reserved', 'fulfilled') for a in allocations) and sum(a['quantity'] for a in allocations) == item.quantity,
             'preorder_prepared': item.pk in prepared_ids,
             'allocations': allocations,
@@ -377,11 +402,17 @@ def serialize_sales_order(order):
             'business_date': order.sales_transport_cost.business_date.isoformat(),
             'fund_account_id': order.sales_transport_cost.fund_account_id,
         } if hasattr(order, 'sales_transport_cost') else None),
-        'available_actions': _sales_order_available_actions(order),
+        'refund_due': _decimal_to_json(max(Decimal(0), received_amount(order) - order.amount_due_cny)) if batches else 0,
+        'dispatches': batches,
+        'dispatch_adjustments': adjustments,
+        'can_dispatch': order.fulfillment_status == 'confirmed' and any(
+            i['dispatch_ready'] and sum(a['quantity'] for a in i['allocations']
+                                        if a['status'] == 'fulfilled') < i['quantity'] for i in items),
+        'available_actions': _sales_order_available_actions(order, batches),
     }
 
 
-def _sales_order_available_actions(order):
+def _sales_order_available_actions(order, batches=()):
     actions = []
     if order.fulfillment_status == SalesOrder.FulfillmentStatus.DRAFT:
         actions.extend(['confirm', 'cancel'])
@@ -413,6 +444,11 @@ def _sales_order_available_actions(order):
             actions.append('refund')
         if not hasattr(order, 'sales_transport_cost'):
             actions.append('transport_cost')
+    if batches:
+        excluded = {'transport_cost'}
+        if not batches[0]['single']:
+            excluded.update({'cancel', 'withdraw_receipt', 'return', 'ship'})
+        actions = [a for a in actions if a not in excluded]
     return actions
 
 

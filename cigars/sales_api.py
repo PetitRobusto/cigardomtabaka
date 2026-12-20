@@ -670,6 +670,64 @@ def _action(request, order_id, command, handler):
     return _write(request, command, action_handler)
 
 
+def _dispatch_expense(body, operator):
+    if not isinstance(body, dict):
+        raise ActionInputError("请填写人肉成本")
+    try:
+        amount = Decimal(str(body.get("actual_cost_cny")))
+        if not amount.is_finite() or not 0 < amount < 10**12 or amount != amount.quantize(Decimal("0.01")):
+            raise ValueError
+    except (ValueError, ArithmeticError):
+        raise ActionInputError("人肉成本须为正数，最多两位小数")
+    return {"amount": amount, "account": _account(body, operator)}
+
+
+def sales_adjust_remainder(request, order_id):
+    from .sales_dispatch import adjust_remainder
+    return _action(request, order_id, "adjust_sales_remainder", lambda body, operator, context: adjust_remainder(
+        order_id=order_id, revision=body.get("expected_revision"), rows=body.get("items"),
+        day=_business_date(body), operator=operator, context=context,
+    ))
+
+
+def sales_refund_difference(request, order_id):
+    from .sales_dispatch import refund_difference
+    return _action(request, order_id, "refund_sales_difference", lambda body, operator, context: refund_difference(
+        order_id=order_id, revision=body.get("expected_revision"), account=_account(body, operator),
+        day=_business_date(body), operator=operator, context=context,
+    ))
+
+
+def sales_order_charge(request, order_id):
+    from .sales_dispatch import change_sales_charge
+
+    def change(body, operator, context):
+        if body.keys() != {"expected_revision", "charge", "business_date"}:
+            raise ActionInputError("修改客户人肉费只接受订单版本、收费信息和业务日期")
+        return change_sales_charge(order_id=order_id, revision=body["expected_revision"],
+            charge=body["charge"], day=_business_date(body), operator=operator, context=context)
+
+    return _action(request, order_id, "change_sales_charge", change)
+
+
+def sales_order_dispatch(request, order_id):
+    from .sales_dispatch import dispatch
+    return _action(request, order_id, "dispatch_sales_items", lambda body, operator, context: dispatch(
+        order_id=order_id, revision=body.get("expected_revision"), rows=body.get("items"),
+        day=_business_date(body), operator=operator, context=context,
+        charge=body.get("charge"),
+        expense=_dispatch_expense(body["expense"], operator) if "expense" in body else None,
+    ))
+
+
+def sales_dispatch_cost(request, order_id):
+    from .sales_dispatch import pay_cost
+    return _action(request, order_id, "pay_dispatch_cost", lambda body, operator, context: pay_cost(
+        order_id=order_id, batch_id=body.get("batch_id"), day=_business_date(body),
+        operator=operator, context=context, **_dispatch_expense(body, operator),
+    ))
+
+
 def sales_order_ship(request, order_id):
     return _action(request, order_id, "ship_sales_order", lambda body, operator, context: ship_sales_order(
         order_id=order_id, business_date=_business_date(body), operator=operator,

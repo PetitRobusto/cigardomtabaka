@@ -58,7 +58,7 @@ export default function SalesOrderListItem({ order, selected, onSelect }: {
       <span className="flex flex-wrap items-center gap-1">
         <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 font-bold ${tone.status}`}>
           {status === 'cancelled' ? <X aria-hidden="true" className="h-2.5 w-2.5" /> : <span aria-hidden="true" className="h-1 w-1 rounded-full bg-current" />}
-          {status === 'confirmed' ? '待发货' : statusLabel(status)}
+          {status === 'confirmed' ? (order.dispatches?.length ? '部分出库' : '待发货') : statusLabel(status)}
         </span>
         {stage && <><span aria-hidden="true" className="text-[#6E6353]">·</span><span className="text-[#6E6353]">{stage}</span></>}
       </span>

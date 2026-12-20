@@ -1,6 +1,7 @@
 import calendar
 from collections import defaultdict
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Min, Q, Sum
@@ -12,6 +13,7 @@ from accounting.selectors import (
     OPERATING_EXPENSE_CATEGORIES, OTHER_INCOME_CATEGORIES, _operating_profit_facts, _sum_category,
 )
 from cigars.constants import BRAND_CN_MAP
+from cigars.sales_reports import dispatch_refunds, posted_dispatch_events
 from cigars.models import (
     PurchaseBatch,
     SalesOrder,
@@ -316,6 +318,75 @@ def _apply_item_dimensions(brand_rows, product_rows, items, *, revenues, costs,
         _add_rank_value(product, **values)
 
 
+@dataclass(frozen=True)
+class _Fulfillment:
+    order_id: int
+    customer_id: int | None
+    revenue: Decimal
+    shipped: bool = True
+
+
+@dataclass(frozen=True)
+class _BatchLine:
+    cigar_id: int
+    cigar: object
+    quantity: int
+    revenue: Decimal
+    cost: Decimal
+
+
+def _split_shipments(start, end):
+    return posted_dispatch_events(
+        'dispatch_sales_items', LedgerTransaction.TransactionType.SALES_SHIPMENT, start=start, end=end,
+    )
+
+
+def _batch_lines(event):
+    items = {item.pk: item for item in event.sales_order.items.all()}
+    lines = []
+    for row in event.metadata['lines']:
+        item = items[row['id']]
+        units = row['quantity']
+        lines.append(_BatchLine(
+            item.cigar_id, item.cigar, units * (item.box_size if row['unit'] == '盒' else 1),
+            Decimal(row['unit_price']) * units, Decimal(row['cost']),
+        ))
+    return lines
+
+
+def _rank_split_sales(start, end, brand_rows, product_rows, customer_rows, fulfillments):
+    kind = LedgerTransaction.TransactionType
+    batches = _split_shipments(start, end)
+    closing_fees = posted_dispatch_events('adjust_sales_remainder', kind.SALES_SHIPMENT, start=start, end=end)
+    expenses = posted_dispatch_events('pay_dispatch_cost', kind.SALES_TRANSPORT_COST).filter(
+        metadata__batch_id__in=batches.values('pk'),
+    )
+    costs_by_batch = {event.metadata['batch_id']: Decimal(event.metadata['amount']) for event in expenses}
+    for event in (batches | closing_fees).select_related('sales_order__customer').prefetch_related(
+        'sales_order__items__cigar',
+    ):
+        order = event.sales_order
+        shipped = event.command_name == 'dispatch_sales_items'
+        # 取消最后余货只确认剩余费用，按已发商品额分配，不增加销量或订单数。
+        items = _batch_lines(event) if shipped else _order_items(order)
+        fee = Decimal(event.metadata['fee'])
+        human = costs_by_batch.get(event.pk, Decimal('0'))
+        fees = _allocate(fee, items, lambda item: item.revenue)
+        revenues = [amount + (item.revenue if shipped else 0) for item, amount in zip(items, fees)]
+        costs = [item.cost if shipped else Decimal('0') for item in items]
+        _apply_item_dimensions(
+            brand_rows, product_rows, items, revenues=revenues, costs=costs,
+            human_costs=_allocate(human, items, lambda item: item.revenue), quantity_sign=int(shipped),
+        )
+        revenue = sum(revenues, Decimal('0'))
+        fulfillments.append(_Fulfillment(order.pk, order.customer_id, revenue, shipped))
+        if order.customer_id:
+            customer = customer_rows.setdefault(order.customer_id, _empty_rank_value(order.customer.name))
+            _add_rank_value(customer, revenue=revenue, cost=sum(costs), human_cost=human,
+                            quantity=sum(item.quantity for item in items) if shipped else 0)
+    return sum(costs_by_batch.values(), Decimal('0'))
+
+
 def _rankings(*, start, end, total_human_cost):
     shipments = list(
         SalesShipment.objects.filter(
@@ -408,7 +479,13 @@ def _rankings(*, start, end, total_human_cost):
                 cost=-_money(returned.fifo_cost_cny),
             )
 
-    allocated_human_cost = Decimal('0.00')
+    fulfillments = [
+        _Fulfillment(s.sales_order_id, s.sales_order.customer_id, s.sales_order.amount_due_cny)
+        for s in shipments
+    ]
+    allocated_human_cost = _rank_split_sales(
+        start, end, brand_rows, product_rows, customer_rows, fulfillments,
+    )
     for cost_fact in transport_costs:
         order = cost_fact.sales_order
         items = _order_items(order)
@@ -435,17 +512,17 @@ def _rankings(*, start, end, total_human_cost):
         'brands': _rank_rows(brand_rows),
         'products': _rank_rows(product_rows),
         'customers': _rank_rows(customer_rows),
-        '_shipments': shipments,
+        '_shipments': fulfillments,
         '_returns': returns,
     }
 
 
 def _customer_summary(shipments, customer_rankings, *, start, end):
-    counts = defaultdict(int)
+    counts = defaultdict(set)
+    orders = {s.order_id for s in shipments if s.shipped}
     for shipment in shipments:
-        customer_id = shipment.sales_order.customer_id
-        if customer_id:
-            counts[customer_id] += 1
+        if shipment.shipped and shipment.customer_id:
+            counts[shipment.customer_id].add(shipment.order_id)
     first_dates = {
         row['sales_order__customer_id']: row['first_business_date']
         for row in SalesShipment.objects.filter(
@@ -456,16 +533,23 @@ def _customer_summary(shipments, customer_rankings, *, start, end):
             first_business_date=Min('business_date'),
         )
     }
+    for customer_id, first in _split_shipments(None, end).filter(
+        sales_order__customer_id__isnull=False,
+    ).values('sales_order__customer_id').annotate(first=Min('metadata__business_date')).values_list(
+        'sales_order__customer_id', 'first',
+    ):
+        day = date.fromisoformat(first)
+        first_dates[customer_id] = min(day, first_dates.get(customer_id, day))
     new_count = sum(
         start <= first_dates[customer_id] <= end
         for customer_id in counts
     )
     repeat_count = sum(
-        first_dates[customer_id] < start or order_count >= 2
-        for customer_id, order_count in counts.items()
+        first_dates[customer_id] < start or len(customer_orders) >= 2
+        for customer_id, customer_orders in counts.items()
     )
     fulfilled_revenue = sum(
-        (shipment.sales_order.amount_due_cny for shipment in shipments),
+        (shipment.revenue for shipment in shipments),
         Decimal('0.00'),
     )
     identified_customer_revenue = sum(
@@ -478,9 +562,9 @@ def _customer_summary(shipments, customer_rankings, *, start, end):
         'repeat_customer_count': repeat_count,
         'new_customer_rate': _ratio(Decimal(new_count), Decimal(len(counts))),
         'repeat_customer_rate': _ratio(Decimal(repeat_count), Decimal(len(counts))),
-        'fulfilled_order_count': len(shipments),
+        'fulfilled_order_count': len(orders),
         'average_order_revenue_cny': (
-            _money(fulfilled_revenue / len(shipments)) if shipments else None
+            _money(fulfilled_revenue / len(orders)) if orders else None
         ),
         'identified_customer_revenue_cny': _money(identified_customer_revenue),
         'guest_orders_excluded': True,
@@ -504,6 +588,7 @@ def _cash_facts(*, start, end):
         business_date__lte=end,
         ledger_transaction__status=LedgerTransaction.Status.POSTED,
     ).aggregate(total=Sum('amount_cny'))['total'] or Decimal('0.00')
+    refunds += dispatch_refunds(start=start, end=end)
     return {
         'sales_receipts_cny': _money(receipts),
         'refunds_cny': _money(refunds),
@@ -541,6 +626,11 @@ def _inventory_warnings(*, end, is_current):
     ).prefetch_related('sales_order__items')
     for shipment in recent_shipments:
         for item in shipment.sales_order.items.all():
+            sold[item.cigar_id] += item.quantity
+    for event in _split_shipments(velocity_start, end).select_related('sales_order').prefetch_related(
+        'sales_order__items__cigar',
+    ):
+        for item in _batch_lines(event):
             sold[item.cigar_id] += item.quantity
     warnings = []
     for row in inventory:
@@ -610,7 +700,7 @@ def _inventory_facts(*, start, end, product_cost, is_current):
 
 def _sales_facts(shipments, returns, net_revenue):
     fulfilled_revenue = sum(
-        (shipment.sales_order.amount_due_cny for shipment in shipments),
+        (shipment.revenue for shipment in shipments),
         Decimal('0.00'),
     )
     return_reduction = sum(
@@ -620,7 +710,7 @@ def _sales_facts(shipments, returns, net_revenue):
         'fulfilled_sales_revenue_cny': _money(fulfilled_revenue),
         'return_reduction_cny': _money(return_reduction),
         'net_sales_revenue_cny': _money(net_revenue),
-        'fulfillment_order_count': len(shipments),
+        'fulfillment_order_count': len({s.order_id for s in shipments if s.shipped}),
         'return_order_count': len(returns),
     }
 

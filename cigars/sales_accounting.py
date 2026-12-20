@@ -237,6 +237,8 @@ def ship_sales_order(*, order_id, business_date, operator, idempotency_key, note
                 return order
             raise OrderServiceError("出库幂等键参数不匹配")
         raise OrderServiceError("销售单已经出库")
+    if order.events.filter(command_name="dispatch_sales_items", metadata__single=False).exists():
+        raise OrderServiceError("请通过分批出库处理余货")
     existing_transaction = LedgerTransaction.objects.filter(idempotency_key=idempotency_key).first()
     if existing_transaction is not None:
         raise OrderServiceError("出库幂等事实不完整")
@@ -382,19 +384,18 @@ def receive_sales_order_payment(*, order_id, amount_cny, fund_account,
             and existing.fund_account_id == account_id
             and existing.business_date == business_date
             and existing.operator_id == operator_id
-            and len(postings) == 2
+            and len(postings) in (2, 3)
             and postings[0].account_id == account_id
             and postings[0].category == ""
             and postings[0].currency == FundAccount.Currency.CNY
             and postings[0].amount == amount
             and postings[0].cny_amount == amount
-            and postings[1].category in (
-                LedgerPosting.Category.ACCOUNTS_RECEIVABLE,
-                LedgerPosting.Category.CUSTOMER_PREPAYMENTS,
-            )
-            and postings[1].currency == FundAccount.Currency.CNY
-            and postings[1].amount == -amount
-            and postings[1].cny_amount == -amount
+            and len({p.category for p in postings[1:]}) == len(postings) - 1
+            and all(p.category in (LedgerPosting.Category.ACCOUNTS_RECEIVABLE,
+                                    LedgerPosting.Category.CUSTOMER_PREPAYMENTS)
+                    and p.currency == FundAccount.Currency.CNY and p.amount == p.cny_amount < 0
+                    for p in postings[1:])
+            and sum(p.amount for p in postings[1:]) == -amount
         )
         if not valid_replay:
             raise OrderServiceError("销售收款幂等键参数不匹配")
@@ -422,18 +423,27 @@ def receive_sales_order_payment(*, order_id, amount_cny, fund_account,
         raise LedgerError("销售收款账户必须是人民币账户")
     if order.payment_status not in (SalesOrder.PaymentStatus.UNPAID, SalesOrder.PaymentStatus.PARTIAL):
         raise OrderServiceError("销售单不是待收款状态")
-    credit_category = (
-        LedgerPosting.Category.CUSTOMER_PREPAYMENTS
-        if order.fulfillment_status == SalesOrder.FulfillmentStatus.CONFIRMED
-        else LedgerPosting.Category.ACCOUNTS_RECEIVABLE
-    )
+    batches = order.events.filter(command_name='dispatch_sales_items', metadata__single=False)
+    if order.events.filter(
+        command_name__in=['dispatch_sales_items', 'adjust_sales_remainder', 'refund_sales_difference'],
+        metadata__business_date__gt=business_date.isoformat(),
+    ).exists():
+        raise OrderServiceError('收款日期不能早于出库、余货变更或差额退款日期')
+    realized = (order.amount_due_cny if order.fulfillment_status == 'shipped' else
+                sum(Decimal(e.metadata['goods']) + Decimal(e.metadata['fee']) for e in batches))
+    receivable = min(amount, max(Decimal(0), realized - already_received))
+    credits = []
+    if receivable:
+        credits.append(_cny_posting(LedgerPosting.Category.ACCOUNTS_RECEIVABLE, -receivable))
+    if amount > receivable:
+        credits.append(_cny_posting(LedgerPosting.Category.CUSTOMER_PREPAYMENTS, receivable - amount))
     ledger = _post_transaction_once(
         transaction_type=LedgerTransaction.TransactionType.SALES_RECEIPT,
         business_date=business_date,
         postings=[
             PostingInput(account=account, currency=FundAccount.Currency.CNY,
                          amount=amount, cny_amount=amount),
-            _cny_posting(credit_category, -amount),
+            *credits,
         ],
         operator=operator, idempotency_key=idempotency_key,
         description=f"销售单 {order.order_number} 收款",
@@ -502,6 +512,8 @@ def withdraw_sales_order_payment(*, order_id, business_date, operator,
     except (SalesOrder.DoesNotExist, ValueError, TypeError):
         raise OrderServiceError('销售单不存在')
 
+    if order.events.filter(command_name='dispatch_sales_items', metadata__single=False).exists():
+        raise OrderServiceError("分批出库后不能整单撤回收款")
     existing_reversal = LedgerTransaction.objects.filter(
         idempotency_key=idempotency_key,
     ).first()
@@ -763,6 +775,8 @@ def record_sales_transport_cost(*, order_id, actual_cost_cny, fund_account,
         raise LedgerError("付款账户必须是已保存的资金账户")
     account_id = fund_account.pk
     existing_tx = LedgerTransaction.objects.filter(idempotency_key=idempotency_key).first()
+    if order.events.filter(command_name="dispatch_sales_items", metadata__single=False).exists():
+        raise OrderServiceError("请选择对应出库批次登记成本")
     existing = SalesTransportCost.objects.select_related("ledger_transaction").filter(sales_order=order).first()
     if existing is not None:
         tx = existing.ledger_transaction

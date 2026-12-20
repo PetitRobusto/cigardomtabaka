@@ -194,7 +194,9 @@ function ExpenseConfirmationModal({ confirmation, busy, error, onCancel, onConfi
           ['支付金额', `${formatDecimalAmount(payload.amount, currency)} ${currency}`],
           ['公司付款账户', `${accountLabel} · ${currency}`], ['业务日期', payload.business_date], ['备注', payload.note || '—'],
         ].map(([label, content]) => <div key={label}><dt>{label}</dt><dd className={`whitespace-pre-wrap ${label === '支付金额' || label === '业务日期' ? 'font-mono' : ''}`}>{content}</dd></div>)}</dl>
-        <p id="expense-confirmation-risk" className="expense-hint expense-hint--danger">费用将扣减公司付款账户，并按账面成本计入经营费用。正式记录不能直接修改或删除。</p>
+        <p id="expense-confirmation-risk" className="expense-hint expense-hint--danger">{payload.subcategory === 'transport_human'
+          ? '这笔付款会扣减公司账户余额，计入当月人肉成本，不分摊到订单。请扣除已在出库记录中单独登记的金额。'
+          : '费用将扣减公司付款账户，并按账面成本计入经营费用。'}正式记录不能直接修改或删除。</p>
         {error && <p role="alert" className="expense-hint expense-hint--danger">{error}</p>}
       </div>
       <footer className="expense-modal-foot"><button type="button" disabled={busy} onClick={onCancel} className="expense-button">返回修改</button><button type="button" disabled={busy} onClick={onConfirm} className="expense-button expense-button--primary"><Check aria-hidden="true" size={14} />{busy ? '入账中…' : '确认费用并入账'}</button></footer>

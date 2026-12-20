@@ -4,10 +4,33 @@ from datetime import date
 from decimal import Decimal
 
 from django.db.models import Sum, Count, Exists, F, Q, OuterRef, Prefetch, Subquery, DecimalField, Value
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Cast, Coalesce
 
 from accounting.business_time import moscow_business_date
+from accounting.models import LedgerTransaction
 from cigars.models import OrderEvent, SalesOrder, SalesOrderItem, SalesReceipt, StockAllocation
+
+
+def posted_dispatch_events(command, kind, *, start=None, end=None):
+    """仅统计已有正式凭证的分批业务，整单发货由 SalesShipment 统计。"""
+    ledgers = LedgerTransaction.objects.filter(
+        status=LedgerTransaction.Status.POSTED, transaction_type=kind, source_type='sales_order',
+    )
+    if start:
+        ledgers = ledgers.filter(business_date__gte=start)
+    if end:
+        ledgers = ledgers.filter(business_date__lte=end)
+    events = OrderEvent.objects.filter(command_name=command, metadata__ledger_id__in=ledgers.values('pk'))
+    if command == 'dispatch_sales_items':
+        events = events.filter(metadata__single=False)
+    return events
+
+
+def dispatch_refunds(*, start=None, end=None):
+    events = posted_dispatch_events(
+        'refund_sales_difference', LedgerTransaction.TransactionType.SALES_REFUND, start=start, end=end,
+    )
+    return sum((Decimal(value) for value in events.values_list('metadata__amount', flat=True)), Decimal('0'))
 
 
 def pending_collection_orders(orders):
@@ -26,10 +49,14 @@ def pending_collection_summary(orders=None):
     orders = pending_collection_orders(SalesOrder.objects.all() if orders is None else orders)
     receipts = SalesReceipt.objects.filter(sales_order_id=OuterRef('pk'), reversed_at__isnull=True).order_by().values('sales_order_id').annotate(total=Sum('amount_cny')).values('total')
     money = DecimalField(max_digits=14, decimal_places=2)
-    totals = orders.annotate(_received_cny=Coalesce(Subquery(receipts, output_field=money), Value(Decimal('0.00')), output_field=money)).aggregate(
-        count=Count('id'), due=Sum('amount_due_cny'), received=Sum('_received_cny'),
-    )
-    return {'order_count': totals['count'], 'amount_cny': ((totals['due'] or Decimal('0.00')) - (totals['received'] or Decimal('0.00'))).quantize(Decimal('0.01'))}
+    refunds = OrderEvent.objects.filter(command_name='refund_sales_difference', sales_order_id=OuterRef('pk')
+        ).order_by().values('sales_order_id').annotate(total=Sum(Cast('metadata__amount', money))).values('total')
+    totals = orders.annotate(
+        _received_cny=Subquery(receipts, output_field=money),
+        _refunded_cny=Subquery(refunds, output_field=money),
+    ).aggregate(count=Count('id'), due=Sum('amount_due_cny'), received=Sum('_received_cny'), refunded=Sum('_refunded_cny'))
+    outstanding = (totals['due'] or Decimal('0.00')) - (totals['received'] or 0) + (totals['refunded'] or 0)
+    return {'order_count': totals['count'], 'amount_cny': outstanding.quantize(Decimal('0.01'))}
 
 
 def _event_day(event, timestamp=None):
@@ -56,7 +83,14 @@ def _pending_at(order, cutoff):
                 return Decimal('0')
         elif event.command_name in ('cancel_confirmed_sales_order', 'cancel_sales_order'):
             cancelled = _event_day(event, order.cancelled_at)
-        elif event.command_name in ('change_sales_prices', 'change_sales_items'):
+        elif event.command_name == 'dispatch_sales_items' and _event_day(event) > cutoff:
+            if 'charge_before' in event.metadata:
+                due -= Decimal(event.metadata['order_fee']) - Decimal(event.metadata['charge_before']['fee'])
+        elif event.command_name == 'adjust_sales_remainder' and _event_day(event) > cutoff:
+            due -= Decimal(event.metadata['after']) - Decimal(event.metadata['before'])
+        elif event.command_name in ('change_sales_prices', 'change_sales_items', 'change_sales_charge'):
+            if event.metadata.get('fulfillment_status') == 'draft':
+                continue
             change = event.metadata
             # A shipped price correction posts both revenue and receivables on the shipment day.
             shipment_day = change.get('shipment_business_date')
@@ -66,9 +100,11 @@ def _pending_at(order, cutoff):
 
     if cancelled and cancelled <= cutoff:
         return Decimal('0')
-    received = Decimal('0')
+    received = -sum((Decimal(e.metadata['amount']) for e in order.period_events
+                     if e.command_name == 'refund_sales_difference' and _event_day(e) <= cutoff), Decimal('0'))
     shipment = getattr(order, 'sales_shipment', None)
-    dated_sale = bool(shipment and shipment.business_date <= cutoff)
+    dated_sale = bool(shipment and shipment.business_date <= cutoff) or any(
+        e.command_name == 'dispatch_sales_items' and _event_day(e) <= cutoff for e in order.period_events)
     for receipt in order.period_receipts:
         if receipt.business_date > cutoff:
             continue
@@ -93,7 +129,8 @@ def _pending_at(order, cutoff):
 
 def pending_collection_at(cutoff):
     commands = ('create_sales_order', 'confirm_sales_order', 'cancel_sales_order',
-                'cancel_confirmed_sales_order', 'change_sales_prices', 'change_sales_items')
+                'cancel_confirmed_sales_order', 'change_sales_prices', 'change_sales_items',
+                'adjust_sales_remainder', 'refund_sales_difference', 'dispatch_sales_items', 'change_sales_charge')
     orders = SalesOrder.objects.exclude(fulfillment_status=SalesOrder.FulfillmentStatus.DRAFT).select_related(
         'sales_shipment', 'sales_return',
     ).prefetch_related(
@@ -116,10 +153,11 @@ def sales_list_stats(orders):
     """先按订单范围汇总；仅完整预留的已确认订单参与利润估算。"""
     confirmed = SalesOrder.FulfillmentStatus.CONFIRMED
     shipped = SalesOrder.FulfillmentStatus.SHIPPED
+    partial = Exists(OrderEvent.objects.filter(sales_order_id=OuterRef('pk'), command_name='dispatch_sales_items'))
     totals = orders.aggregate(
         order_count=Count('id'),
         amount_due=Sum('amount_due_cny', filter=Q(fulfillment_status__in=(confirmed, shipped))),
-        shipped_profit=Sum('contribution_profit_cny', filter=Q(fulfillment_status=shipped)),
+        shipped_profit=Sum('contribution_profit_cny', filter=Q(fulfillment_status=shipped) | (Q(fulfillment_status=confirmed) & partial)),
     )
     incomplete_items = SalesOrderItem.objects.filter(sales_order_id=OuterRef('pk')).annotate(
         reserved=Sum('allocations__quantity', filter=Q(allocations__status='reserved'), default=0),

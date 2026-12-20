@@ -266,7 +266,10 @@ class PurchasePreorderTest(TestCase):
         self.arrive(first)
         self.assertEqual(StockAllocation.objects.count(), 1)
         with self.assertRaisesMessage(OrderServiceError, '尚未到货'): self.prepare(order)
-        self.assertNotIn('ship', serialize_sales_order(order)['available_actions'])
+        serialized = serialize_sales_order(order)
+        self.assertNotIn('ship', serialized['available_actions'])
+        self.assertTrue(serialized['can_dispatch'])
+        self.assertEqual(sorted(i['dispatch_ready'] for i in serialized['items']), [False, True])
         with self.assertRaisesMessage(OrderServiceError, '尚未到货'):
             ship_sales_order(order_id=order.pk, business_date=self.day, operator=self.operator, idempotency_key=self.key())
         self.assertEqual(StockAllocation.objects.count(), 1)

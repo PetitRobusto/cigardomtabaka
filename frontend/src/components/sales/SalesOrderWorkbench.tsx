@@ -38,6 +38,7 @@ import {
   validatePositiveMoneyInput,
 } from "./salesState";
 import {
+  remainingUnits,
   salesFundAccountError,
   salesOrderActionBusinessDate,
   salesOrderFinancialView,
@@ -50,6 +51,7 @@ import PaymentDialog from "../privnote/PaymentDialog";
 import SalesOrderStatusTags from "./SalesOrderStatusTags";
 import SalesOrderListItem from "./SalesOrderListItem";
 import { salesPreorderLabel } from "./preorderState";
+import SalesDispatchPanel from './SalesDispatchPanel';
 import SalesPriceEditor from './SalesPriceEditor';
 import SalesDraftItemsEditor from './SalesDraftItemsEditor';
 import { canEditItems } from './salesDraftItems';
@@ -250,8 +252,8 @@ export default function SalesOrderWorkbench({
                 <Overview order={selected} onCustomer={onCustomer} />
               </DetailSection>}
               <section className="order-1 p-4 lg:p-0">
-                <div className="mb-3 flex flex-wrap items-center gap-2"><h3 className="mr-auto text-sm font-semibold">商品明细</h3>{!editing && canEditItems(selected) && <button type="button" disabled={loadingEdit} onClick={() => { void beginEdit(); }} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-50">{loadingEdit ? '加载中…' : '编辑商品'}</button>}
-                  {!editing && !loadingEdit && ['confirmed', 'shipped'].includes(selected.fulfillment_status) && selected.price_revision && <SalesPriceEditor key={selected.id} order={selected} onChanged={onChanged} />}
+                <div className="mb-3 flex flex-wrap items-center gap-2"><h3 className="mr-auto text-sm font-semibold">商品明细</h3>{!editing && !selected.dispatches?.length && canEditItems(selected) && <button type="button" disabled={loadingEdit} onClick={() => { void beginEdit(); }} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-50">{loadingEdit ? '加载中…' : '编辑商品'}</button>}
+                  {!editing && !loadingEdit && !selected.dispatches?.some(batch => !batch.single) && ['confirmed', 'shipped'].includes(selected.fulfillment_status) && selected.price_revision && <SalesPriceEditor key={selected.id} order={selected} onChanged={onChanged} />}
                 </div>
                 {editing ? <StaffPrices><SalesDraftItemsEditor key={editing.id} order={editing} onStateChange={setEditState} onCancel={closeEditor} onSaved={order => { setSaved(order); setEditing(null); setEditState({ dirty: false, busy: false }); onChanged(); }} /></StaffPrices> : <Items order={selected} />}
               </section>
@@ -384,14 +386,16 @@ function Items({ order }: { order: SalesOrder }) {
                   {item.cigar_brand_cn || item.cigar_brand || "未标注品牌"}
                 </span>
                 <strong className="mt-0.5 block text-sm lg:text-xs">{item.cigar_name}</strong>
+                {item.specification && <span className="mt-1 block text-[11px] text-muted">{item.specification}</span>}
                 {item.fulfillment_type === 'preorder' && <div className="mt-1 space-y-1 text-[11px]">
-                  <span className="inline-flex rounded-full bg-[#F5E8D8] px-2 py-0.5 font-semibold text-gold">预售 · {order.fulfillment_status === 'shipped' ? '已出库' : order.fulfillment_status === 'returned' ? '已退货' : order.fulfillment_status === 'cancelled' ? '已取消' : order.fulfillment_status === 'draft' ? '草稿' : item.preorder_reserved || item.preorder_prepared ? '已预留 · 待出库' : '待到货 / 待预留'}</span>
+                  <span className="inline-flex rounded-full bg-[#F5E8D8] px-2 py-0.5 font-semibold text-gold">预售 · {order.fulfillment_status === 'shipped' ? '已出库' : order.fulfillment_status === 'returned' ? '已退货' : order.fulfillment_status === 'cancelled' ? '已取消' : order.fulfillment_status === 'draft' ? '草稿' : remainingUnits(item) === 0 ? '已出库' : item.preorder_reserved || item.preorder_prepared ? '已预留 · 待出库' : '待到货 / 待预留'}</span>
                   <span className="block text-muted">{item.source_purchase_order_number ? `来源采购单 ${item.source_purchase_order_number}` : '历史预售 · 未关联采购来源'}</span>
                 </div>}
               </td>
               <td className="whitespace-nowrap text-right text-sm font-semibold lg:px-3 lg:py-3 lg:text-xs">
                 {item.sale_unit === "box" ? item.sale_quantity : item.quantity}{" "}
                 {item.sale_unit === "box" ? "盒" : "支"}
+                {!!order.dispatches?.length && order.fulfillment_status === 'confirmed' && <span className="block text-xs text-accent">剩余 {remainingUnits(item)} {item.sale_unit === 'box' ? '盒' : '支'}</span>}
               </td>
               <td className="col-span-2 mt-2 font-mono lg:px-3 lg:py-3 lg:text-right">
                 <span className="text-muted lg:hidden">单价 </span>{formatCny(item.unit_price)}
@@ -637,12 +641,7 @@ function PaymentReviewModal({ order, accounts, onClose, onChanged }: { order: Sa
 
 function Amounts({ order }: { order: SalesOrder }) {
   const financial = salesOrderFinancialView(order);
-  const transportRecorded = Boolean(order.sales_transport_cost);
-  const transportLabel = transportRecorded
-    ? "实际人肉成本"
-    : order.fulfillment_status === "shipped"
-      ? "实际人肉成本（待记录）"
-      : "实际人肉成本（履约后记录）";
+  const transportRecorded = Boolean(order.sales_transport_cost || order.dispatches?.some(batch => batch.expense));
   return (
     <div className="space-y-3 rounded border border-border p-4 text-sm">
       <Money label="商品金额" value={order.goods_amount_cny} />
@@ -651,7 +650,7 @@ function Amounts({ order }: { order: SalesOrder }) {
       <div className="border-t border-border pt-3">
         <Money label={financial.costLabel} value={financial.totalCost} />
       </div>
-      <Money label={transportLabel} value={transportRecorded ? order.actual_transport_cost_cny : null} />
+      {transportRecorded && <Money label="本单已登记人肉成本" value={order.actual_transport_cost_cny} />}
       <Money
         label={financial.profitLabel}
         value={financial.contributionProfit}
@@ -863,7 +862,7 @@ function OrderActions({
   const [error, setError] = useState("");
   const selectedAccountId = selectActiveCnyAccountId(allAccounts, accountId);
   const actions = Array.isArray(order.available_actions)
-    ? order.available_actions.filter(action => action !== "prepare_preorder")
+    ? order.available_actions.filter(action => action !== "prepare_preorder" && !(order.dispatches && action === "ship"))
     : [];
   const needsBusinessDate = [
     "ship",
@@ -956,6 +955,7 @@ function OrderActions({
   return (
     <div className="mt-3">
       <div className="flex flex-wrap gap-2">
+        {order.dispatches && <SalesDispatchPanel order={order} accounts={accounts} onChanged={onChanged} />}
         {actions.map((item) => (
           <button
             key={item}

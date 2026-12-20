@@ -122,6 +122,238 @@ class SalesOrderApiTest(TestCase):
         self.login()
         return self.request("post", "/api/sales/orders/", body or self.body(), key)
 
+    def prepare_dispatch(self, units=3):
+        from cigars.tests.inventory_fixtures import create_stock_movement
+        batch = self.create_batch(quantity=25 * units)
+        create_stock_movement(operator=self.operator, movement_type='receive', purchase_batch=batch,
+                              cigar=self.cigar, quantity=batch.quantity)
+        body = self.body(sale_unit='box', sale_quantity=units)
+        body['customer_id'] = Customer.objects.create(name=body['customer_name']).pk
+        draft = self.create_order(body=body).json()['sales_order']
+        base = f"/api/sales/orders/{draft['id']}/"
+        order = self.request("post", base+"confirm/", {}, "confirm").json()['sales_order']
+        return base, {"business_date": "2026-11-01", "expected_revision": order["price_revision"],
+                      "items": [{"id": order["items"][0]["id"], "quantity": 1}]}
+
+    def test_customer_charge_edit_before_dispatch_preserves_order_and_costs(self):
+        from cigars.sales_reports import pending_collection_at
+        self.create_batch(quantity=50)
+        draft = self.create_order(body=self.body(sale_unit="box", sale_quantity=2)).json()["sales_order"]
+        base = f"/api/sales/orders/{draft['id']}/"
+        path = base + "customer-charge/"
+        payload = {"expected_revision": draft["draft_revision"], "business_date": "2026-08-10",
+                   "charge": {"payer": "company", "fee": "0"}}
+        edited = self.request("post", path, payload, "draft-fee").json()["sales_order"]
+        self.assertEqual((edited["status"], edited["items"], edited["amount_due_cny"]),
+                         (draft["status"], draft["items"], 40))
+        self.assertEqual(self.request("post", path, payload, "stale-draft").status_code, 409)
+        order = self.request("post", base + "confirm/", {}, "confirm").json()["sales_order"]
+        movements = StockMovement.objects.count()
+        payload.update(expected_revision=order["price_revision"], business_date="2026-09-01",
+                       charge={"payer": "customer", "fee": "12.50"})
+        result = self.request("post", path, payload, "customer-fee")
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json(), self.request("post", path, payload, "customer-fee").json())
+        changed = result.json()["sales_order"]
+        self.assertEqual(changed["items"], order["items"])
+        self.assertEqual((changed["amount_due_cny"], changed["dispatches"]), (52.5, []))
+        self.assertEqual(StockMovement.objects.count(), movements)
+        self.assertFalse(LedgerPosting.objects.exists())
+        with unittest.mock.patch("cigars.sales_reports.moscow_business_date", return_value=date(2026, 8, 10)):
+            self.assertEqual(pending_collection_at(date(2026, 8, 31))["amount_cny"], 40)
+            self.assertEqual(pending_collection_at(date(2026, 9, 1))["amount_cny"], Decimal("52.50"))
+        self.assertEqual(self.request("post", path, payload, "stale").status_code, 409)
+        ship = {"items": [{"id": order["items"][0]["id"], "quantity": 1}],
+                "expected_revision": changed["price_revision"], "business_date": "2026-09-01"}
+        partial = self.request("post", base + "dispatch/", ship, "ship").json()["sales_order"]
+        self.assertEqual(partial["dispatches"][0]["fee"], "6.25")
+        self.assertIsNone(partial["dispatches"][0]["expense"])
+        self.assertEqual(partial["actual_transport_cost_cny"], 0)
+        self.assertFalse(LedgerPosting.objects.filter(category=LedgerPosting.Category.TRANSPORT_EXPENSE).exists())
+        payload.update(expected_revision=partial["price_revision"], charge={"payer": "company", "fee": "0"})
+        self.assertEqual(self.request("post", path, payload, "locked").status_code, 409)
+
+    def test_customer_charge_rejects_overpayment_pending_proofs_and_nonstaff(self):
+        from privnote.models import PaymentSubmission, Privnote
+        base = f"/api/sales/orders/{self.action_order()}/"
+        path = base + "customer-charge/"
+        account = self.action_account()
+        paid = self.request("post", base+"receive/", {"amount_cny": "43", "fund_account_id": account.id,
+            "business_date": "2026-08-10"}, "prepay").json()["sales_order"]
+        payload = {"expected_revision": paid["price_revision"], "business_date": "2026-08-11",
+                   "charge": {"payer": "company", "fee": "0"}}
+        self.assertEqual(self.request("post", path, payload, "overpaid").status_code, 409)
+        payload["charge"] = {"payer": "customer", "fee": "5"}
+        self.login(self.non_staff)
+        self.assertEqual(self.request("post", path, payload, "forbidden").status_code, 403)
+        self.login()
+        changed = self.request("post", path, payload, "raise-fee").json()["sales_order"]
+        self.assertEqual((changed["payment_status"], changed["remaining_amount_cny"]), ("partial", 2))
+        self.assertEqual(changed["sales_receipts"], paid["sales_receipts"])
+        note = Privnote.create(note_type="payment", sales_order_id=paid["id"])
+        PaymentSubmission.objects.create(sales_order_id=paid["id"], privnote=note, fund_account=account,
+            amount_cny=2, idempotency_key="proof", request_hash="proof")
+        payload.update(expected_revision=changed["price_revision"], charge={"payer": "customer", "fee": "8"})
+        self.assertEqual(self.request("post", path, payload, "pending").status_code, 409)
+        self.assertEqual(self.client.get(base).json()["sales_order"]["amount_due_cny"], 45)
+
+    def test_dispatch_fee_choice_is_separate_from_payout_and_locks_after_first_batch(self):
+        base, payload = self.prepare_dispatch()
+        for index, charge in enumerate([{"payer": "company", "fee": "2"},
+                                       {"payer": "customer", "fee": "1.125"},
+                                       {"payer": "customer", "fee": "0"}]):
+            invalid = self.request("post", base+"dispatch/", dict(payload, charge=charge), f"bad-charge{index}")
+            self.assertEqual(invalid.status_code, 409)
+        self.assertEqual(PurchaseBatch.objects.get().physical_remaining, 75)
+        payload["charge"] = {"payer": "customer", "fee": "10.00"}
+        for index, fee in enumerate(["3.33", "3.33", "3.34"]):
+            response = self.request("post", base+"dispatch/", payload, f"split{index}")
+            self.assertEqual(response.status_code, 200, response.content)
+            order = response.json()["sales_order"]
+            self.assertEqual(order["amount_due_cny"], 70)
+            self.assertEqual(order["actual_transport_cost_cny"], 0)
+            batch = order["dispatches"][-1]
+            self.assertEqual(batch["fee"], fee)
+            self.assertEqual(batch["lines"][0]["brand"], "API Brand")
+            self.assertIn("25 支/盒", batch["lines"][0]["specification"])
+            payload["expected_revision"] = order["price_revision"]
+            if index == 0:
+                payload["charge"] = {"payer": "company", "fee": "0"}
+                self.assertEqual(self.request("post", base+"dispatch/", payload, "locked").status_code, 409)
+                payload.pop("charge")
+
+    def assert_report(self, revenue, quantity, cost, human=0, refunds=0, *, month=11, orders=1):
+        from accounting.monthly_reports import _period_facts
+        from cigars.inventory_audit import audit_inventory
+        facts = _period_facts(start=date(2026, month, 1), end=date(2026, month, 30),
+                              is_current=True, include_details=True)
+        self.assertEqual(facts['sales']['fulfillment_order_count'], orders)
+        self.assertEqual(facts['sales']['fulfilled_sales_revenue_cny'], revenue)
+        self.assertEqual(facts['sales']['net_sales_revenue_cny'], revenue)
+        self.assertEqual(facts['cash']['refunds_cny'], refunds)
+        for dimension in ['products', 'brands', 'customers']:
+            row, = facts['rankings'][dimension]
+            self.assertEqual(row['net_sales_revenue_cny'], revenue)
+            self.assertEqual(row['quantity'], quantity)
+            self.assertEqual(row['product_cost_cny'], cost)
+            self.assertEqual(row['human_cost_cny'], human)
+        self.assertEqual(facts['customers']['fulfilled_order_count'], orders)
+        self.assertEqual(facts['customers']['new_customer_count'], int(month == 11))
+        self.assertEqual(facts['customers']['repeat_customer_count'], 0)
+        self.assertEqual(audit_inventory().issues, ())
+        if month == 11 and SalesOrder.objects.get().amount_due_cny == revenue:
+            sales = self.client.get('/api/agent/reports/basic/').json()['sales']
+            self.assertEqual(sales['shipped_amount_due_cny'], revenue)
+            self.assertEqual(sales['fifo_cost_cny'], cost)
+            self.assertEqual(sales['refunded_cny'], refunds)
+            self.assertEqual(sales['contribution_profit_cny'], revenue - cost - human)
+
+    def test_dispatch_close_in_later_month_recognizes_fee_only(self):
+        base, payload = self.prepare_dispatch()
+        order = self.request('post', base+'dispatch/', payload, 'first').json()['sales_order']
+        payload.update(expected_revision=order['price_revision'], business_date='2026-12-01')
+        payload['items'][0]['quantity'] = 0
+        result = self.request('post', base+'adjust-remainder/', payload, 'cancel')
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assert_report(21, 25, 250)
+        self.assert_report(2, 0, 0, month=12, orders=0)
+
+    def test_dispatch_partial_and_finish(self):
+        base, payload = self.prepare_dispatch()
+        for index, rows in enumerate([[], payload["items"] * 2, [{"id": 9999, "quantity": 1}],
+                *[[dict(payload["items"][0], quantity=q)] for q in [0, True, 1.5, 4]]]):
+            self.assertEqual(self.request("post", base+"dispatch/", dict(payload, items=rows),
+                                          f"bad{index}").status_code, 409)
+        first = self.request("post", base+"dispatch/", payload, "first")
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(first.json(), self.request("post", base+"dispatch/", payload, "first").json())
+        order = first.json()["sales_order"]
+        self.assertEqual(order["fulfillment_status"], "confirmed")
+        batch = order["dispatches"][0]
+        self.assertEqual(batch["operator_id"], self.operator.pk)
+        self.assertEqual(batch["fee"], "1.00")
+        self.assert_report(21, 25, 250)
+        self.assertEqual(batch["lines"][0]["quantity"], 1)
+        self.assertEqual(PurchaseBatch.objects.get().physical_remaining, 50)
+        self.assertEqual(PurchaseBatch.objects.get().remaining, 0)
+        self.assertEqual(self.request("post", base+"dispatch/", payload, "stale").status_code, 409)
+        self.assertEqual(self.request("post", base+"ship/", {"business_date": "2026-11-01"}, "old").status_code, 409)
+        payload["expected_revision"] = order["price_revision"]
+        payload["items"][0]["quantity"] = 2
+        final = self.request("post", base+"dispatch/", payload, "last")
+        self.assertEqual(final.status_code, 200, final.content)
+        order = final.json()["sales_order"]
+        self.assertEqual(order["fulfillment_status"], "shipped")
+        self.assertEqual(order["dispatches"][1]["fee"], "2.00")
+        self.assertEqual(Decimal(str(order["fifo_cost"])), 750)
+        self.assert_report(63, 75, 750)
+        self.assertEqual(PurchaseBatch.objects.get().physical_remaining, 0)
+        self.assertEqual(list(StockMovement.objects.filter(movement_type="ship").order_by("pk")
+                              .values_list("quantity", flat=True)), [25, 50])
+        self.assertEqual(self.request("post", base+"dispatch/", payload, "again").status_code, 409)
+
+    def test_dispatch_remainder_refund_and_late_cost(self):
+        base, payload = self.prepare_dispatch()
+        account = self.action_account()
+        def post(action, body, key):
+            response = self.request("post", base+action+"/", body, key)
+            self.assertEqual(response.status_code, 200, response.content)
+            return response.json()["sales_order"]
+        partial = post("dispatch", payload, "partial")
+        batch = partial["dispatches"][0]["id"]
+        payment = {"business_date": "2026-11-02", "fund_account_id": account.pk}
+        paid = post("receive", dict(payment, amount_cny="63.00"), "paid")
+        self.assertEqual(paid["payment_status"], "paid")
+        cost = dict(payment, batch_id=batch, actual_cost_cny="2.50")
+        updated = post("dispatch-cost", cost, "late")
+        self.assertEqual(updated["dispatches"][0]["expense"]["amount"], "2.50")
+        self.assertEqual(self.request("post", base+"dispatch-cost/", cost, "twice").status_code, 409)
+        remaining = dict(payload, business_date="2026-11-03", expected_revision=updated["price_revision"])
+        adjusted = post("adjust-remainder", remaining, "adjust")
+        self.assertEqual(len(adjusted["items"]), 2)
+        self.assertEqual(adjusted["payment_status"], "refund_pending")
+        self.assertEqual(float(adjusted["refund_due"]), 20)
+        self.assertEqual(PurchaseBatch.objects.get().remaining, 25)
+        refund = dict(payment, business_date="2026-11-03", expected_revision=adjusted["price_revision"])
+        refunded = post("refund-difference", refund, "refund")
+        self.assertEqual(float(refunded["received_amount_cny"]), 43)
+        self.assertEqual(self.request("post", base+"refund-difference/", refund, "twice-refund").status_code, 409)
+        new = next(i for i in adjusted["items"] if i["id"] != payload["items"][0]["id"])
+        remaining.update(expected_revision=refunded["price_revision"], items=[{"id": new["id"], "quantity": 0}])
+        closed = post("adjust-remainder", remaining, "cancel")
+        self.assertEqual(closed["fulfillment_status"], "shipped")
+        self.assertEqual(closed["dispatch_adjustments"][-1]["fee"], "2.00")
+        self.assertEqual(float(closed["refund_due"]), 20)
+        self.assertEqual(PurchaseBatch.objects.get().remaining, 50)
+        final = post("refund-difference", dict(refund, expected_revision=closed["price_revision"]), "refund2")
+        self.assertEqual(float(final["received_amount_cny"]), 23)
+        self.assertEqual(final["payment_status"], "paid")
+        self.assert_report(23, 25, 250, Decimal("2.50"), 40)
+        for category in (LedgerPosting.Category.ACCOUNTS_RECEIVABLE, LedgerPosting.Category.CUSTOMER_PREPAYMENTS):
+            self.assertEqual(sum(p.amount for p in LedgerPosting.objects.filter(category=category)), 0)
+
+    def test_dispatch_full_and_cost_rollback(self):
+        base, payload = self.prepare_dispatch(1)
+        account = self.action_account()
+        record_opening_balance(account, "10", "10", LedgerPosting.Category.OPENING_CAPITAL,
+                               date(2026, 8, 10), self.operator, "dispatch-opening")
+        payload["charge"] = {"payer": "company", "fee": "0"}
+        payload["expense"] = {"actual_cost_cny": "1.25", "fund_account_id": account.pk}
+        account.is_active = False
+        account.save()
+        self.assertIn(self.request("post", base+"dispatch/", payload, "invalid").status_code, (400, 409))
+        self.assertFalse(SalesShipment.objects.exists())
+        self.assertEqual(PurchaseBatch.objects.get().physical_remaining, 25)
+        account.is_active = True
+        account.save()
+        result = self.request("post", base+"dispatch/", payload, "full")
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()["sales_order"]["dispatches"][0]["expense"]["amount"], "1.25")
+        self.assertEqual(result.json()["sales_order"]["amount_due_cny"], 20)
+        self.assertEqual(result.json()["sales_order"]["transport_payer"], "company")
+        self.assert_report(20, 25, 250, Decimal("1.25"))
+        self.assertEqual(SalesShipment.objects.count(), 1)
+
     def test_draft_rejects_unsafe_amounts_without_replacing_items(self):
         draft = self.create_order().json()["sales_order"]
         base = f"/api/sales/orders/{draft['id']}/"

@@ -440,39 +440,60 @@ def release_order(*, order, operator, context, note="", item_ids=None):
 
 @_retry_sqlite_locked
 @transaction.atomic
-def ship_order(*, order, operator, context, note=""):
-    """把完整预留转为物理出库，并返回逐明细 FIFO 成本。"""
+def ship_order(*, order, operator, context, note="", quantities=None):
+    """按支数履约。拆分同批预留不改变可售库存，盒装必须整盒。"""
     _acquire_sqlite_writer_gate()
     items = list(order.items.select_for_update().select_related("cigar").order_by("id"))
     if not items:
         raise InventoryError("销售单没有明细")
+    if quantities is not None and (not quantities or quantities.keys() - {i.pk for i in items}):
+        raise InventoryError("出库明细不属于订单")
+    selected = {}
+    for item in items:
+        if quantities is not None and item.pk not in quantities:
+            continue
+        target = item.quantity if quantities is None else quantities[item.pk]
+        allocations = list(StockAllocation.objects.select_for_update().filter(
+            sales_order_item=item).order_by("purchase_batch__purchased_at", "purchase_batch_id", "id"))
+        reserved = [a for a in allocations if a.status == StockAllocation.Status.RESERVED]
+        if (type(target) is not int or target <= 0
+                or any(a.status not in ('reserved', 'fulfilled') for a in allocations)
+                or sum(a.quantity for a in allocations) != item.quantity
+                or sum(a.quantity for a in reserved) < target
+                or (item.sale_unit == 'box' and (target % item.box_size or
+                    any(a.quantity % item.box_size for a in reserved)))):
+            raise InventoryError("销售明细库存预留不完整，不能出库")
+        selected[item] = []
+        for allocation in reserved:
+            if not target:
+                break
+            if target < allocation.quantity:
+                # 原预留保留未出的尾数，同一批次的新分配随即出库。整个过程在同一事务中。
+                with inventory_mutation_scope(action="partition_reservation", operator=operator,
+                                               _capability=_INVENTORY_WRITE_CAPABILITY):
+                    allocation.quantity -= target
+                    allocation.save(update_fields=["quantity"])
+                    allocation = StockAllocation.objects.create(
+                        sales_order_item=item, purchase_batch_id=allocation.purchase_batch_id,
+                        quantity=target, inventory_form=allocation.inventory_form,
+                        box_size_snapshot=allocation.box_size_snapshot)
+            selected[item].append(allocation)
+            target -= allocation.quantity
     item_costs = {}
     now = timezone.now()
     with inventory_mutation_scope(
         action="ship", operator=operator,
         _capability=_INVENTORY_WRITE_CAPABILITY,
     ):
-        for item in items:
-            allocations = list(
-                StockAllocation.objects.select_for_update()
-                .filter(sales_order_item=item)
-                .order_by("id")
-            )
-            reserved = [
-                allocation for allocation in allocations
-                if allocation.status == StockAllocation.Status.RESERVED
-            ]
-            if (
-                len(reserved) != len(allocations)
-                or sum(allocation.quantity for allocation in reserved) != item.quantity
-            ):
-                raise InventoryError("销售明细库存预留不完整，不能出库")
+        for item, reserved in selected.items():
             item_cost = Decimal("0.00")
             for allocation in reserved:
                 batch = PurchaseBatch.objects.select_for_update().get(
                     pk=allocation.purchase_batch_id
                 )
                 quantity = allocation.quantity
+                if item.sale_unit == 'box' and not _allocation_uses_boxes(allocation=allocation, batch=batch):
+                    raise InventoryError("出库盒规与预留批次不符")
                 if quantity > batch.physical_remaining:
                     raise InventoryError("出库时物理库存不足")
                 cost = _remove_remaining_cost(batch, quantity)

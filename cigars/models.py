@@ -194,7 +194,7 @@ def _validate_inventory_create(instance):
             _raise_inventory_mutation('采购批次雪茄与采购明细不一致')
         return
     if label == 'cigars.StockAllocation':
-        if (action != 'reserve' or instance.status != 'reserved'
+        if (action not in ('reserve', 'partition_reservation') or instance.status != 'reserved'
                 or instance.fulfilled_at is not None or instance.released_at is not None
                 or instance.returned_at is not None or instance.fulfilled_cost_cny is not None
                 or instance.quantity <= 0):
@@ -1503,7 +1503,12 @@ class StockAllocation(models.Model):
         fields = _requested_field_names(self, kwargs)
         _require_inventory_scope(self, operation='update', fields=fields)
         from .inventory_scope import current_inventory_action
-        persisted = type(self).objects.filter(pk=self.pk).values('status').first()
+        persisted = type(self).objects.filter(pk=self.pk).values('status', 'quantity').first()
+        if current_inventory_action() == 'partition_reservation':
+            if (not persisted or persisted['status'] != self.Status.RESERVED
+                    or not 0 < self.quantity < persisted['quantity']):
+                _raise_inventory_mutation('只能拆分有效预留')
+            return super().save(*args, **kwargs)
         expected = {
             'release': (self.Status.RESERVED, self.Status.RELEASED),
             'ship': (self.Status.RESERVED, self.Status.FULFILLED),

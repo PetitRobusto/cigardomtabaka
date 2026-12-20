@@ -8,6 +8,23 @@ const accounts = [{ id: 1, name: '公司人民币', currency: 'CNY', custodian_i
 const value = { amount: '120.50', business_date: '2026-09-14', note: '本月房租', fund_account_id: 1 as const };
 
 describe('费用确认交互', () => {
+  it('多单集中结算只提交一笔人肉费并提示排除已单独登记的支出', async () => {
+    const submit = vi.fn().mockResolvedValue({ id: 1 });
+    render(<ExpenseAction accounts={accounts} businessDate="2026-09-14" submit={submit} />);
+    fireEvent.change(screen.getByLabelText('费用分类'), { target: { value: 'transport' } });
+    fireEvent.change(screen.getByLabelText('金额（CNY）'), { target: { value: '320' } });
+    fireEvent.click(screen.getByRole('button', { name: '记录费用' }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByText(/计入当月人肉成本.*不分摊到订单.*单独登记/)).toBeTruthy();
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('button', { name: '确认费用并入账' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      category: 'transport', subcategory: 'transport_human', amount: '320',
+      fund_account_id: 1, business_date: '2026-09-14', note: '',
+    });
+  });
+
   it('提交只展示快照，取消保留输入并恢复焦点，确认后才入账', async () => {
     const submit = vi.fn().mockResolvedValue({ id: 1 });
     render(<ExpenseAction accounts={accounts} category="rent" value={value} submit={submit} />);

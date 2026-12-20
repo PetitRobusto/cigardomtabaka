@@ -162,6 +162,22 @@ export const changeSalesPrices = (id: number, expected_revision: string, items: 
 export const cancelSalesOrder = (id: number): Promise<SalesOrder> => salesAction(id, 'cancel');
 export const shipSalesOrder = (id: number, business_date: string, expected_revision?: string): Promise<SalesOrder> =>
   salesAction(id, 'ship', { business_date, ...(expected_revision ? { expected_revision } : {}) });
+export const changeSalesCharge = (id: number, payload: {
+  expected_revision: string | number; business_date: string; charge: { payer: 'customer' | 'company'; fee: string };
+}) => salesAction(id, 'customer-charge', payload);
+export const dispatchSalesItems = (id: number, payload: {
+  expected_revision: string; business_date: string; items: { id: number; quantity: number }[];
+  charge?: { payer: 'customer' | 'company'; fee: string };
+}) => salesAction(id, 'dispatch', payload);
+export const payDispatchCost = (id: number, payload: import('./types').DispatchExpense & {
+  business_date: string; batch_id: number;
+}) => salesAction(id, 'dispatch-cost', { ...payload });
+export const adjustSalesRemainder = (id: number, payload: {
+  business_date: string; expected_revision: string; items: { id: number; quantity: number }[];
+}) => salesAction(id, 'adjust-remainder', payload);
+export const refundSalesDifference = (id: number, payload: {
+  business_date: string; expected_revision: string; fund_account_id: number;
+}) => salesAction(id, 'refund-difference', payload);
 export const prepareSalesPreorder = (id: number, business_date: string): Promise<SalesOrder> => salesAction(id, 'prepare-preorder', { business_date });
 export const fetchPreorderSource = (id: number): Promise<import('./types').PreorderSource> => api.get(`/sales/preorder-sources/${id}/`).then(response => response.data);
 export const receiveSalesOrder = (id: number, payload: { amount_cny: string; fund_account_id: number; business_date: string }): Promise<SalesOrder> => salesAction(id, 'receive', payload);

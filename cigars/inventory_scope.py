@@ -64,6 +64,9 @@ ACTION_RULES = {
         },
         "cigars.StockMovement": {"create": True, "update": frozenset()},
     },
+    "partition_reservation": {
+        "cigars.StockAllocation": {"create": True, "update": frozenset({"quantity"})},
+    },
     "ship": {
         "cigars.PurchaseBatch": {"create": False, "update": _BATCH_SHIP_FIELDS},
         "cigars.StockAllocation": {

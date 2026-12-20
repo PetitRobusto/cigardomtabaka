@@ -7,7 +7,11 @@ def received_amount(order):
     receipts = cache.get('sales_receipts')
     if receipts is None:
         receipts = order.sales_receipts.filter(reversed_at__isnull=True)
-    return sum((r.amount_cny for r in receipts if r.reversed_at is None), Decimal('0.00'))
+    events = getattr(order, 'item_events', None)
+    if events is None:
+        events = order.events.filter(command_name='refund_sales_difference')
+    refunded = sum(Decimal(e.metadata['amount']) for e in events if e.command_name == 'refund_sales_difference')
+    return sum((r.amount_cny for r in receipts if r.reversed_at is None), Decimal('0.00')) - refunded
 
 
 def remaining_amount(order):

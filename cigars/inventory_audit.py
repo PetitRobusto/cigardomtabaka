@@ -7,6 +7,7 @@ from decimal import Decimal
 from .models import (
     InventoryAdjustmentAction,
     InventoryAdjustmentLine,
+    OrderEvent,
     PurchaseBatch,
     PurchaseOrder,
     SalesReturn,
@@ -760,9 +761,18 @@ def _audit_sales_shipments(issues):
         LedgerPosting.Category.COST_OF_GOODS_SOLD,
         LedgerPosting.Category.INVENTORY,
     }
-    for shipment in shipments:
-        transaction_obj = shipment.ledger_transaction
-        cost = shipment.fifo_cost_cny
+    def facts():
+        for shipment in shipments:
+            yield shipment.sales_order_id, shipment.ledger_transaction, shipment.fifo_cost_cny
+        batches = list(OrderEvent.objects.filter(command_name='dispatch_sales_items', metadata__single=False))
+        ledgers = LedgerTransaction.objects.prefetch_related('postings').in_bulk(
+            [batch.metadata['ledger_id'] for batch in batches],
+        )
+        for batch in batches:
+            cost = sum(Decimal(line['cost']) for line in batch.metadata['lines'])
+            yield batch.sales_order_id, ledgers.get(batch.metadata['ledger_id']), cost
+
+    for order_id, transaction_obj, cost in facts():
         expected = Counter({
             (
                 None, LedgerPosting.Category.COST_OF_GOODS_SOLD,
@@ -774,17 +784,18 @@ def _audit_sales_shipments(issues):
             ): 1,
         })
         valid = (
-            transaction_obj.status == LedgerTransaction.Status.POSTED
+            transaction_obj is not None
+            and transaction_obj.status == LedgerTransaction.Status.POSTED
             and transaction_obj.transaction_type == LedgerTransaction.TransactionType.SALES_SHIPMENT
             and transaction_obj.source_type == 'sales_order'
-            and transaction_obj.source_id == str(shipment.sales_order_id)
+            and transaction_obj.source_id == str(order_id)
             and _posting_counter(transaction_obj, categories) == expected
         )
         if not valid:
             _issue(
                 issues, 'SALES_SHIPMENT_LEDGER_MISMATCH',
-                f'销售单 {shipment.sales_order_id} 的出库账务交易与 FIFO 成本不一致',
-                order_id=shipment.sales_order_id,
+                f'销售单 {order_id} 的出库账务交易与 FIFO 成本不一致',
+                order_id=order_id,
             )
 
 

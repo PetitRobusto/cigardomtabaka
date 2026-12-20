@@ -33,7 +33,7 @@ const today = () => {
 
 export default function SalesOrderForm({ onSubmit, busy = false, error, onCancel }: Props) {
   const [customer, setCustomer] = useState<CustomerSelection>({ customerId: null, name: '' });
-  const [transportPayer, setTransportPayer] = useState<TransportPayer>('customer');
+  const [transportPayer, setTransportPayer] = useState<TransportPayer>('company');
   const [customerTransport, setCustomerTransport] = useState('0');
   const [note, setNote] = useState('');
   const [validationError, setValidationError] = useState('');
@@ -87,7 +87,7 @@ export default function SalesOrderForm({ onSubmit, busy = false, error, onCancel
     });
     setCustomer({ customerId: null, name: '' });
     setCustomerTransport('0');
-    setTransportPayer('customer');
+    setTransportPayer('company');
     setNote('');
     setItems([]);
   };

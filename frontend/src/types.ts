@@ -637,6 +637,8 @@ export interface PaymentOrder {
 }
 
 export interface SalesOrderItem {
+  dispatch_ready?: boolean;
+  specification?: string;
   id: number;
   cigar_id: number;
   cigar_brand?: string;
@@ -659,7 +661,19 @@ export interface SalesOrderItem {
   allocations: { id: number; batch_id: number; quantity: number; status: string; unit_cost_cny?: number | string; cost_cny?: number | string }[];
 }
 
+export interface DispatchExpense { actual_cost_cny: string; fund_account_id: number }
+export interface SalesDispatch {
+  single?: boolean;
+  id: number; business_date: string; at: string; operator_name: string; goods: string; fee: string;
+  lines: { id: number; name: string; brand?: string; specification?: string; quantity: number; unit: string; cost: string }[];
+  expense: { amount: string; account_id: number; business_date: string } | null;
+}
+
 export interface SalesOrder {
+  can_dispatch?: boolean;
+  dispatches?: SalesDispatch[];
+  dispatch_adjustments?: { id: number; business_date: string; operator_name: string; summary: string }[];
+  refund_due?: number;
   item_changes?: { at: string; before: string[]; removed_ids: number[]; removed: string[]; added: string[]; old_due: string; new_due: string }[];
   price_revision?: string | null;
   draft_revision?: number | null;

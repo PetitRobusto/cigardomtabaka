@@ -142,7 +142,7 @@ export const MANUAL_CHAPTERS: readonly ManualChapter[] = [
     route: '/accounting',
     tourStepId: 'accounting-reconciliation',
     sections: [
-      guidedSection('accounting-actions-expense', '记录实际人肉成本', '订单出库后，按实际花了多少钱记人肉成本。它和客户付的人肉费是两回事：客户付的是收入，实际花的是成本，两笔金额可以不一样。'),
+      guidedSection('accounting-actions-expense', '记录实际人肉成本', '多单集中结算时，选择“交通 / 物流”里的“人肉费（雪茄运输）”，按实际付款日期和金额记一笔。已在出库记录中单独登记的支出不要重复记。'),
       guidedSection('accounting-actions-expense', '记录日常费用', '工资一般从人民币账户出，房租水电一般从卢布账户出——以实际付款的账户为准，填好日期和备注。费用记在费用里，不要混进销售订单。'),
       guidedSection('accounting-reconciliation', '完成对账', '从资金账户旁点“对账”，选择业务日，按银行或钱包的实际原币余额填写。相符即可确认。有差异时先保存，查流水、补录遗漏的业务，再重新核对。确认只保留当时的快照。'),
       guidedSection('accounting-profit-month', '查看月度经营报告', '进入独立月报页选择月份，再逐项核对销售收入、商品成本、实际人肉成本、日常费用、回款和库存。退款和冲正会算进实际发生的月份。'),
@@ -160,12 +160,12 @@ export const MANUAL_CHAPTERS: readonly ManualChapter[] = [
     sections: [
       guidedSection('sales-orders', '创建销售草稿', '打开 /sales，从“新建销售单”开始。完整引导会逐项高亮本节所有字段，但它只演示怎么填，不会替你保存、确认、出库或收款。'),
       guidedSection('sales-customer', '填写客户', '填客户姓名或一个好找的称呼。临时客户可以写“散客”；长期往来的客户，名称要保持一致，以后查单才方便。'),
-      guidedSection('sales-transport-payer', '设置人肉费', '先选客户承担还是公司承担。客户承担时，填向客户收取的人民币金额，这笔钱计入订单应收；公司承担时，客户人肉费固定为 0，实际成本等出库后再记。'),
+      guidedSection('sales-transport-payer', '设置人肉费', '默认公司承担，客户人肉费为 0。由客户承担时，填写整单收费金额，计入应收。首次出库前可在订单页点“修改客户人肉费”单独保存。'),
       guidedSection('sales-item-search', '从库存添加雪茄', '点一下搜索框就能看到当前库存，也可以输入中文名、英文名或品牌来筛选。选好商品后再选整盒或单支；库存不够时，单子保存不了也确认不了。'),
       guidedSection('sales-item-unit', '填写包装、数量和售价', '按整盒卖，数量填盒数，注意核对每盒支数；按单支卖，数量填支数。售价一律填人民币单价，别把卢布采购成本填进来——商品成本由系统根据实际出库批次自动计算。'),
       guidedSection('sales-order-note', '填写备注并保存', '交货约定或报价说明写在备注里。核对商品、数量、售价和应收总额后保存草稿；草稿不会占用库存，也不会产生资金流水。'),
       guidedSection('sales-confirm', '确认并预留', '在订单列表里打开刚保存的草稿，再核对一遍后点“确认”。确认后库存立即预留；如果出库前客户不要了，可以取消订单释放预留。'),
-      guidedSection('sales-ship', '按实际日期出库', '货真正交付时，打开已确认的订单点“出库”，填实际交付日期后提交。出库会扣减库存，这张单子的批次成本也在这一刻定下来。'),
+      guidedSection('sales-ship', '按实际日期出库', '交付时点“出库”，默认选中所有可出库余货。按本次实发调整商品、数量和业务日期，盒装按整盒出库。集中结算的支出在账务工作台登记。'),
       guidedSection('sales-receive', '按实际到账记录收款', '客户付款后打开原订单，填实际到账日期和人民币金额，选真正收到钱的人民币账户，记录本次人民币收款，未收完的余款以后继续登记。如果客户先付了款，也可以先收款、后出库。'),
     ],
   },

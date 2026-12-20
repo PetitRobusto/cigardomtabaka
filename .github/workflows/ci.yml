@@ -67,7 +67,13 @@ jobs:
             --verbosity=1 2>&1 | tee /tmp/backend-test-output.log
           test_status=${PIPESTATUS[0]}
           if [ "$test_status" -ne 0 ]; then
-            annotation=$(tail -n 120 /tmp/backend-test-output.log | python3 -c 'import sys; value=sys.stdin.read()[-60000:]; print(value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))')
+            # Put the failure before noisy request logs and the slowest-test list.
+            annotation=$(python3 -c '
+          import re, sys
+          log = sys.stdin.read()
+          failures = re.findall(r"^(?:FAIL|ERROR): .*?(?=^={20,}|^Slowest test durations|^-{20,}\nRan |\Z)", log, re.M | re.S)
+          value = "\n".join(block.strip() for block in failures)[:3900] or log[-3900:]
+          print(value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))' < /tmp/backend-test-output.log)
             echo "::error title=Backend tests failed (${{ matrix.group }})::$annotation"
           fi
           exit "$test_status"

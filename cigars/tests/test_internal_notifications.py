@@ -269,6 +269,17 @@ class TelegramErrorHandlerTest(TestCase):
 
 @override_settings(TELEGRAM_NOTIFICATIONS_ENABLED=False)
 class TelegramDisabledTest(TestCase):
+    def test_direct_test_runner_clears_inherited_telegram_configuration(self):
+        import runpy
+        from cigardomtabaka_backend import settings as base
+
+        with patch.multiple(base, TELEGRAM_NOTIFICATIONS_ENABLED=True,
+                            TELEGRAM_COMMANDS_ENABLED=True, TELEGRAM_BOT_TOKEN="test-token"):
+            isolated = runpy.run_module("cigardomtabaka_backend.settings_test")
+        self.assertFalse(isolated["TELEGRAM_NOTIFICATIONS_ENABLED"])
+        self.assertFalse(isolated["TELEGRAM_COMMANDS_ENABLED"])
+        self.assertFalse(isolated["TELEGRAM_BOT_TOKEN"])
+
     def test_error_handler_and_transport_do_not_dispatch_in_tests(self):
         record = logging.LogRecord(
             name="django.request", level=logging.ERROR, pathname=__file__,

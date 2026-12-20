@@ -3,7 +3,7 @@ import json
 import unittest.mock
 from decimal import Decimal
 
-from django.db import IntegrityError, close_old_connections
+from django.db import IntegrityError, OperationalError, close_old_connections
 from django.test import Client, TestCase, TransactionTestCase
 from django.utils import timezone
 
@@ -121,6 +121,34 @@ class SalesOrderApiTest(TestCase):
     def create_order(self, key="create-key", body=None):
         self.login()
         return self.request("post", "/api/sales/orders/", body or self.body(), key)
+
+    def test_contending_writers_stagger_retries_and_replay_the_committed_order(self):
+        from accounting.services import _acquire_sqlite_writer_gate
+
+        def contend_once():
+            if gate.call_count == 1:
+                raise OperationalError("database table is locked")
+            return _acquire_sqlite_writer_gate()
+
+        with unittest.mock.patch("cigars.sales_api._acquire_sqlite_writer_gate", side_effect=contend_once) as gate, \
+                unittest.mock.patch("accounting.services.random.uniform", return_value=0.005), \
+                unittest.mock.patch("cigars.sales_api.time") as clock:
+            result = self.create_order()
+            self.assertEqual(result.status_code, 201)
+            clock.sleep.assert_called_once_with(0.025)
+        self.assertEqual(self.create_order().json(), result.json())
+        self.assertEqual(SalesOrder.objects.count(), 1)
+        self.assertEqual(IdempotencyRecord.objects.count(), 1)
+
+    def test_persistent_writer_lock_returns_conflict_without_writing(self):
+        with unittest.mock.patch("cigars.sales_api._acquire_sqlite_writer_gate",
+                                 side_effect=OperationalError("database is locked")) as gate, \
+                unittest.mock.patch("cigars.sales_api.time") as clock:
+            self.assertEqual(self.create_order().status_code, 409)
+            self.assertEqual(gate.call_count, 8)
+            self.assertEqual(clock.sleep.call_count, 7)
+        self.assertFalse(SalesOrder.objects.exists())
+        self.assertFalse(IdempotencyRecord.objects.exists())
 
     def prepare_dispatch(self, units=3):
         from cigars.tests.inventory_fixtures import create_stock_movement

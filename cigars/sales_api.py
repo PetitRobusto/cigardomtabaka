@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from accounting.models import FundAccount
 from accounting.guards import Day1IncompleteError
-from accounting.services import LedgerError, _acquire_sqlite_writer_gate
+from accounting.services import LedgerError, _acquire_sqlite_writer_gate, _sqlite_retry_delay
 
 from .models import Customer, IdempotencyRecord, SalesOrder
 from .sales_pricing import PriceConflictError, change_sales_prices
@@ -160,7 +160,7 @@ def _write(request, command, handler, success_status=200):
                 raise
             if attempt == 7:
                 return _error("请求正在处理中，请稍后重试", 409)
-            time.sleep(0.02 * (attempt + 1))
+            time.sleep(_sqlite_retry_delay(attempt, 0.02))
     return _error("请求正在处理中，请稍后重试", 409)
 
 

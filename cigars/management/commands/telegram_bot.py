@@ -40,30 +40,44 @@ def register():
     api('setMyCommands', scope={'type': 'all_private_chats'}, commands=commands)
     if settings.TELEGRAM_BUSINESS_CHAT_ID:
         scope = {'type': 'chat', 'chat_id': settings.TELEGRAM_BUSINESS_CHAT_ID}
-        group_commands = [dict(c, is_ephemeral=True) if c['command'] in ('order', 'pending') else c
-                          for c in commands]
+        group_commands = [dict(c, is_ephemeral=True) for c in commands]
         api('setMyCommands', scope=scope, commands=group_commands)
         ephemeral = {c['command'] for c in api('getMyCommands', scope=scope) if c.get('is_ephemeral')}
-        if not {'order', 'pending'} <= ephemeral:
+        if not COMMANDS.keys() <= ephemeral:
             raise CommandError('Telegram 未确认临时消息支持，停止接收命令。')
     return Bot(api, username)
+
+
+def _cleanup_error(exc):
+    logger.warning('Telegram menu cleanup failed (%s)', getattr(exc, 'code', type(exc).__name__))
+
+
+def _backoff(bot, remaining):
+    while remaining > 0:
+        step = min(remaining, bot.poll_timeout())
+        time.sleep(step)
+        remaining -= step
+        bot.expire(_cleanup_error)
 
 
 def poll(bot):
     offset = None
     delay = 1
     while True:
+        bot.expire(_cleanup_error)
         try:
-            updates = api('getUpdates', offset=offset, timeout=25, allowed_updates=['message', 'callback_query'])
+            updates = api('getUpdates', offset=offset, timeout=bot.poll_timeout(),
+                          allowed_updates=['message', 'callback_query'])
         except TelegramError as exc:
             if exc.code in (401, 409):
                 raise CommandError('请检查机器人凭据和单实例配置。') from None
             logger.warning('Telegram polling failed (%s)', exc.code)
-            time.sleep(max(delay, exc.retry_after))
+            _backoff(bot, max(delay, exc.retry_after))
             delay = min(delay * 2, 60)
             continue
         delay = 1
         for update in updates:
+            bot.expire(_cleanup_error)
             if offset is not None and update['update_id'] < offset:
                 continue
             close_old_connections()
@@ -74,7 +88,7 @@ def poll(bot):
             except Exception as exc:
                 logger.warning('Telegram update %s failed (%s)', update['update_id'], type(exc).__name__)
                 if isinstance(exc, TelegramError) and exc.retry_after:
-                    time.sleep(exc.retry_after)
+                    _backoff(bot, exc.retry_after)
             finally:
                 offset = update['update_id'] + 1
                 close_old_connections()

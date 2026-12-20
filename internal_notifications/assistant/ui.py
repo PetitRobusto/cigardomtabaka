@@ -1,6 +1,7 @@
 """Views are plain text. Only server-side navigation state contains query arguments."""
 from dataclasses import dataclass, field
 from decimal import Decimal
+from unicodedata import east_asian_width
 
 from django.conf import settings
 from django.utils.crypto import constant_time_compare, salted_hmac
@@ -30,12 +31,43 @@ def notification_order(data, chat):
     return None
 
 
+GROUP_ENTRIES = {
+    'menu': ('📋 打开工作菜单', ('menu',)),
+    'quotes': ('💰 价格单', ('quotes',)),
+    'order': ('📋 查看订单', ('recent',)),
+    'pending': ('🚚 待发货', ('pending',)),
+}
+
+
+def _entry_button(name, chat, label=None):
+    tag = salted_hmac('telegram-entry', f'{chat}:{name}', secret=settings.TELEGRAM_BOT_TOKEN)
+    return {'text': label or GROUP_ENTRIES[name][0], 'callback_data': f'entry:{name}:{tag.hexdigest()[:24]}'}
+
+
+def group_entry(data, chat):
+    name = data.split(':', 2)[1] if data.startswith('entry:') else ''
+    if name in GROUP_ENTRIES and constant_time_compare(data, _entry_button(name, chat)['callback_data']):
+        return GROUP_ENTRIES[name][1]
+    return None
+
+
+def launcher_card(chat):
+    rows = [('menu',), ('quotes',), ('order', 'pending')]
+    return {
+        'text': 'CDM 助手 · 员工工作台\n菜单仅本人可见，闲置 2 分钟后自动收起。\n发送的报价和链接全群可见。',
+        'reply_markup': {'inline_keyboard': [[_entry_button(name, chat) for name in row] for row in rows]},
+        'disable_notification': True,
+    }
+
+
 def notification_buttons(pk, chat):
     row = []
     if settings.TELEGRAM_COMMANDS_ENABLED:
         row.append({'text': '📋 查看订单', 'callback_data': order_token(pk, chat)})
     if url := sales_url(pk):
         row.append({'text': '🌐 打开后台', 'url': url})
+    if settings.TELEGRAM_COMMANDS_ENABLED:
+        row.append(_entry_button('menu', chat, '工作菜单'))
     return {'inline_keyboard': [row]} if row else None
 
 
@@ -46,6 +78,28 @@ class Screen:
     private: bool = False
     separate: bool = False
     prompt: str = ''
+    entities: list = field(default_factory=list)
+
+    def table(self, headers, rows):
+        """Telegram preformatted columns, with entity ranges in UTF-16 units."""
+        def width(value):
+            return sum(2 if east_asian_width(ch) in ('F', 'W') else 1 for ch in value)
+
+        cells = [headers, *rows]
+        widths = [max(map(width, column)) for column in zip(*cells)]
+        lines = []
+        for row in cells:
+            line = []
+            for i, value in enumerate(row):
+                padding = ' ' * (widths[i] - width(value))
+                line.append(value + padding if i == 0 else padding + value)
+            lines.append('  '.join(line))
+        block = '\n'.join(lines)
+        self.text += '\n\n'
+        self.entities.append({'type': 'pre', 'offset': len(self.text.encode('utf-16-le')) // 2,
+                              'length': len(block.encode('utf-16-le')) // 2})
+        self.text += block
+        return self
 
     def row(self, *buttons):
         if buttons:

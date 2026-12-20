@@ -5,17 +5,23 @@ from dataclasses import dataclass
 from django.db import transaction
 from django.db.models import F, Q, Sum
 
-from accounting.business_time import moscow_business_date
+from accounting.business_time import MOSCOW_TIME_ZONE
 from cigars.display_names import branded_name
 from cigars.models import PurchaseOrder, SalesOrder, SalesOrderItem
 from cigars.receipt_totals import received_amount
 from cigars.services import sales_item_prefetches
 from .ui import Screen, blocks, money, paginate, sales_url
 
-READY = '🟢 可备货'
 ARRIVAL = '🟡 待到货'
 RESERVE = '🟠 待预留'
 REFUND = '🔴 待退差额'
+
+
+def order_time(order, *, short=False, confirmed=False):
+    value = order.confirmed_at if confirmed else getattr(order, 'created_at', None)
+    if not value:
+        return '—'
+    return value.astimezone(MOSCOW_TIME_ZONE).strftime('%m/%d %H:%M' if short else '%Y-%m-%d %H:%M')
 
 
 def customer(order):
@@ -29,7 +35,7 @@ def fulfillment(order):
             partial = order.items.filter(allocations__status='fulfilled').exists()
         else:
             partial = any(a.status == 'fulfilled' for i in items for a in i.allocations.all())
-        return '部分出库' if partial else '待出库'
+        return '部分发货' if partial else '待发货'
     return order.get_fulfillment_status_display()
 
 
@@ -78,7 +84,7 @@ def item_line(order, item):
     ):
         state = ARRIVAL
     elif reserved == item.quantity - shipped:
-        state = READY
+        state = ''
     else:
         state = RESERVE
     if order.payment_status == 'refund_pending':
@@ -91,6 +97,26 @@ def orders():
     return SalesOrder.objects.filter(deleted_at__isnull=True).select_related('customer').prefetch_related(
         *sales_item_prefetches(), 'sales_receipts__fund_account',
     )
+
+
+def recent(page=0):
+    # Only prefetch fulfillment and payment data for the visible page.
+    query = orders().order_by('-created_at', '-pk')
+    count = max(1, (query.count() + 4) // 5)
+    page = min(page, count - 1)
+    screen = Screen('📋 查看订单 · 莫斯科时间', private=True)
+    screen.row(('🔎 按单号查询', ('ask', 'order')))
+    rows = []
+    for order in query[page * 5:page * 5 + 5]:
+        rows.append((str(order.pk), order_time(order, short=True), fulfillment(order)))
+        label = f'{order.order_number} · {customer(order)[:15]} · {payment(order)}'
+        screen.row((label, ('order', order.pk, ('recent', page))))
+    if rows:
+        screen.table(('单号', '下单时间', '状态'), rows)
+    else:
+        screen.text += '\n暂无订单'
+    screen.pages(page, count, ('recent',))
+    return screen.row(('🔄 刷新', ('recent', 0)), ('◀ 主菜单', ('menu',)))
 
 
 def open_orders():
@@ -112,17 +138,34 @@ def _quantities(counter):
 
 
 def _remaining(line):
-    return f'{line.state}  {line.name} × {line.left}{line.unit} · 已预留 {line.reserved}{line.unit}'
+    suffix = f' · {line.state}' if line.state else ''
+    return f'{line.name} · 未发 {line.left}{line.unit} · 已预留 {line.reserved}{line.unit}{suffix}'
 
 
-def _order_rows(entries):
-    today = moscow_business_date()
-    for order, lines in entries:
-        day = moscow_business_date(order.confirmed_at) if order.confirmed_at else None
-        age = f'{day:%m/%d} 确认 · 已等{max(0, (today-day).days)}天' if day else '确认日期待核对'
-        header = f'{order.order_number} · {customer(order)}\n{age} · {fulfillment(order)} · {payment(order)}'
-        for block in blocks(header, [_remaining(i) for i in lines]):
-            yield block, (order.order_number, order.pk)
+def _order_table(screen, entries, page):
+    count = max(1, (len(entries) + 4) // 5)
+    page = min(page, count - 1)
+    rows = []
+    exceptions = []
+    for order, lines in entries[page * 5:page * 5 + 5]:
+        left = Counter()
+        for line in lines:
+            left[line.unit] += line.left
+        rows.append((str(order.pk), order_time(order, short=True, confirmed=True), _quantities(left)))
+        issues = list(dict.fromkeys(payment(order) if line.state == REFUND else line.state
+                                    for line in lines if line.state))
+        if issues:
+            exceptions.append(f'#{order.pk}  ' + ' · '.join(issues))
+        label = f'{order.order_number} · {customer(order)[:15]} · {payment(order)}'
+        screen.row((label, ('order', order.pk, ('pending', 'orders', None, page))))
+    if rows:
+        screen.text += ' · 莫斯科时间'
+        screen.table(('单号', '确认时间', '未发'), rows)
+        if exceptions:
+            screen.text += '\n' + '\n'.join(exceptions)
+    else:
+        screen.text += '\n当前暂无待发货明细'
+    return page, count
 
 
 def _group_rows(entries, key):
@@ -139,38 +182,39 @@ def _group_rows(entries, key):
         for order, _ in entries:
             if qty := allocated[key][order.pk]:
                 unit = names[key][1]
-                text = f'{order.order_number} · {customer(order)} × {qty}{unit} · 已预留 {reserved[key][order.pk]}{unit}'
+                text = f'{order.order_number} · 下单 {order_time(order, short=True)}（莫斯科）\n{customer(order)} × {qty}{unit} · 已预留 {reserved[key][order.pk]}{unit}'
                 yield text, (order.order_number, order.pk)
     else:
-        for group in sorted(allocated, key=lambda g: ((READY, ARRIVAL, RESERVE, REFUND).index(g[0]), names[g])):
+        for group in sorted(allocated, key=lambda g: (('', ARRIVAL, RESERVE, REFUND).index(g[0]), names[g])):
             name, unit = names[group]
             qty = sum(allocated[group].values())
             held = sum(reserved[group].values())
-            yield f'{group[0]}  {name} × {qty}{unit} · 已预留 {held}{unit}', (name, group)
+            yield f'{name}\n未发 {qty}{unit} · 已预留 {held}{unit}  {group[0]}'.rstrip(), (name, group)
 
 
 @transaction.atomic
 def pending(mode='orders', key=None, page=0):
     entries = list(open_orders())
-    totals = defaultdict(Counter)
+    total = Counter()
     title = f'🚚 待发货 · {len(entries)} 单'
     for _, lines in entries:
         for line in lines:
-            totals[line.state][line.unit] += line.left
-            if key == (line.state, *line.sku):
-                title = f'{line.state} · {line.name}'
-    if not key:
-        title += ''.join(f'\n{s}  {_quantities(totals[s])}' for s in (READY, ARRIVAL, RESERVE, REFUND) if totals[s])
+            if not key or key == (line.state, *line.sku):
+                total[line.unit] += line.left
+                if key:
+                    title = f'{line.name}  {line.state}'.rstrip()
+    title += f' · 未发 {_quantities(total)}'
     route = ('pending', mode, key)
-    by_order = mode == 'orders'
-    rows = _order_rows(entries) if by_order else _group_rows(entries, key)
-    rows, page, count = paginate(rows, page, 5 if by_order or key else 8)
-    body = '\n\n'.join(f'{n}. {row[0]}' for n, row in enumerate(rows, 1)) or '当前暂无待发货明细'
-    screen = Screen(title + '\n\n' + body, private=True)
+    screen = Screen(title, private=True)
     screen.row(('📋 按订单', ('pending',)), ('📦 按商品汇总', ('pending', 'sku')))
-    for n, (_, (label, target)) in enumerate(rows, 1):
-        action = ('order', target, (*route, page)) if by_order or key else ('pending', 'sku', target)
-        screen.row((f'{n}. {label[:42]}', action))
+    if mode == 'orders':
+        page, count = _order_table(screen, entries, page)
+    else:
+        rows, page, count = paginate(_group_rows(entries, key), page, 5 if key else 8)
+        screen.text += '\n\n' + ('\n\n'.join(f'{n}. {row[0]}' for n, row in enumerate(rows, 1)) or '当前暂无待发货明细')
+        for n, (_, (label, target)) in enumerate(rows, 1):
+            action = ('order', target, (*route, page)) if key else ('pending', 'sku', target)
+            screen.row((f'{n}. {label[:42]}', action))
     screen.pages(page, count, route)
     return screen.row(('🔄 刷新', (*route, page)), ('✕ 关闭', ('close',)))
 
@@ -212,7 +256,10 @@ def detail(pk, back=None, tab='summary', page=0):
         return Screen('订单不存在或已删除。', private=True).row(('✕ 关闭', ('close',)))
     items = list(order.items.all())
     lines = [item_line(order, item) for item in items]
-    title = f'📋 {order.order_number} · {customer(order)}\n{fulfillment(order)} · {payment(order)}'
+    title = f'📋 {order.order_number} · {customer(order)}\n下单 {order_time(order)}（莫斯科）'
+    if order.confirmed_at:
+        title += f'\n确认 {order_time(order, confirmed=True)}'
+    title += f'\n{fulfillment(order)} · {payment(order)}'
     base = ('order', pk, back)
     if tab == 'summary':
         total = Counter()
@@ -220,19 +267,30 @@ def detail(pk, back=None, tab='summary', page=0):
         for line in lines:
             total[line.unit] += line.quantity
             sent[line.unit] += line.shipped
-        body = (f'商品金额  {money(order.goods_amount_cny)}\n客户运费  {money(order.customer_transport_fee_cny)}'
-                f'\n订单总额  {money(order.amount_due_cny)}\n累计实收（扣差额退款）  {money(received_amount(order))}'
-                f'\n商品  {_quantities(total)} · 已出 {_quantities(sent)}')
+        screen = Screen(title, private=True)
+        screen.table(('项目', '金额（元）'), [
+            ('商品金额', money(order.goods_amount_cny)),
+            ('客户运费', money(order.customer_transport_fee_cny)),
+            ('订单总额', money(order.amount_due_cny)),
+            ('累计实收', money(received_amount(order))),
+        ])
+        screen.text += '\n累计实收已扣差额退款。'
         if order.fulfillment_status == 'confirmed':
-            body += f' · 待出 {_quantities(total - sent)}'
-        screen = Screen(title + '\n\n' + body, private=True)
+            screen.table(('订购', '已发', '未发'), [
+                (f'{total[u]}{u}', f'{sent[u]}{u}', f'{total[u] - sent[u]}{u}')
+                for u in ('盒', '支') if total[u]
+            ])
+        else:
+            screen.text += f'\n订购 {_quantities(total)} · 已出库 {_quantities(sent)}'
     else:
         if tab == 'goods':
             rows = []
             for line, item in zip(lines, items):
                 progress = f'已出 {line.shipped}{line.unit}'
                 if order.fulfillment_status == 'confirmed' and line.left:
-                    progress += f' · {line.state} {line.left}{line.unit} · 已预留 {line.reserved}{line.unit}'
+                    progress += f' · 未发 {line.left}{line.unit} · 已预留 {line.reserved}{line.unit}'
+                    if line.state:
+                        progress += f' · {line.state}'
                 rows.append(f'{line.name} × {line.quantity}{line.unit}\n{money(item.unit_price)}/{line.unit} · 小计 {money(item.revenue)} · {progress}')
         elif tab == 'history':
             rows = _history(order, lines)
@@ -245,7 +303,7 @@ def detail(pk, back=None, tab='summary', page=0):
     screen.row(('🛒 商品明细', (*base, 'goods')), ('🚚 出库记录', (*base, 'history')))
     screen.row(('💰 收款记录', (*base, 'payments')), ('🔄 刷新', (*base, tab, page)))
     if back:
-        screen.row(('◀ 返回待发货', back))
+        screen.row(('◀ 返回订单列表' if back[0] == 'recent' else '◀ 返回待发货', back))
     if url := sales_url(pk):
         screen.row(('🌐 打开后台', url))
     return screen.row(('✕ 关闭', ('close',)))

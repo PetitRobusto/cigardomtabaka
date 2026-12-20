@@ -11,7 +11,7 @@ from django.db import transaction
 from accounting.business_time import moscow_business_date
 from cigars.display_names import branded_name
 from cigars.receipt_totals import received_amount
-from .assistant.orders import customer, fulfillment, payment
+from .assistant.orders import customer, fulfillment, order_time, payment
 from .assistant.ui import notification_buttons
 from .transport import dispatch, send_evidence_image, send_text
 
@@ -61,6 +61,7 @@ def _order_snapshot(order, operator, *, items=None, account_name="", amount=None
     paid = received_amount(order)
     return {
         "order_number": order.order_number,
+        "created": order_time(order),
         "customer_name": customer(order),
         "items": tuple(_item_lines(items or ())),
         "amount_due": order.amount_due_cny,
@@ -79,10 +80,11 @@ def _render_order(kind: str, snapshot: dict) -> str:
         "waiting_shipment": "📦 <b>待出库提醒</b>",
         "shipped": "🚚 <b>出库成功</b>",
         "received": "💰 <b>收款成功</b>",
-        "cancelled": "🛑 <b>订单已取消 · 停止备货</b>",
+        "cancelled": "🛑 <b>订单已取消 · 停止发货</b>",
     }
     lines = [
         f"{titles[kind]} · <code>{_value(snapshot['order_number'])}</code>",
+        f"下单 {snapshot['created']}（莫斯科）",
         f"{_value(snapshot['customer_name'], max_chars=100)} · {_value(snapshot['progress'])}",
     ]
     details = ""
@@ -132,6 +134,7 @@ def schedule_payment_submission_notification(submission, order, attachment_paths
         buttons = notification_buttons(order.pk, chat_id)
         message = "\n".join([
             f"🧾 <b>付款凭证待核实</b> · <code>{_value(order.order_number)}</code>",
+            f"下单 {order_time(order)}（莫斯科）",
             f"{_value(customer(order), max_chars=100)} · {_value(fulfillment(order))} · {_value(payment(order, paid))}",
             f"累计实收 {_money(paid)} / 应收 {_money(order.amount_due_cny)}",
             f"本次凭证 {len(paths)} 张 · 尚未计入收款",

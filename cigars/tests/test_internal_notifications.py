@@ -81,7 +81,7 @@ class BusinessNotificationTest(TestCase):
             SimpleNamespace(reversed_at=None, amount_cny=Decimal("80.50")))
         snapshot = business._order_snapshot(order, operator, reason="退订 <B>")
         message = business._render_order("cancelled", snapshot)
-        self.assertIn("停止备货", message)
+        self.assertIn("停止发货", message)
         self.assertIn("已释放预留", message)
         self.assertIn("待退款 ¥80.50", message)
         self.assertIn("退订 &lt;B&gt;", message)

@@ -8,7 +8,7 @@ from cigars.models import CigarPrice, SalesOrder, StockMovement, User
 from cigars.tests import test_sales_order_api as sales
 from internal_notifications.assistant import catalog, orders
 from internal_notifications.assistant.bot import Bot, parse
-from internal_notifications.assistant.ui import notification_buttons
+from internal_notifications.assistant.ui import launcher_card, notification_buttons
 from privnote.models import Privnote
 
 
@@ -62,22 +62,21 @@ class TelegramAssistantTests(TestCase):
         self.message('API Cigar')
         self.api.assert_not_called()
         self.message('/q@testbot')
-        self.assertTrue(self.api.call_args.kwargs['reply_markup']['force_reply'])
-        self.api.reset_mock()
-        self.message('API Cigar', uid=43, reply_to_message={'message_id': 7})
+        self.message('/q D4')
+        self.message('/stock')
         self.api.assert_not_called()
-        self.message('API Cigar', reply_to_message={'message_id': 7})
-        self.assertIn('零售 ¥2,222', self.api.call_args.kwargs['text'])
-        self.message('/stock', chat=42)
+        self.message('/order', chat=42)
         self.assertEqual(self.api.call_args.kwargs['chat_id'], 42)
+        self.assertIn('按单号查询', str(self.api.call_args.kwargs))
+        self.assertNotIn('ephemeral_message_parameters', self.api.call_args.kwargs)
 
     def test_button_bound_to_employee_and_message_and_expiration(self):
         self.message('/menu')
         key = button(self.api.call_args.kwargs, '待发货')
-        self.click(key, uid=43)
-        self.click(key, mid=6)
+        self.click(key, uid=43, ephemeral_message_id=75)
+        self.click(key, ephemeral_message_id=76)
         with patch('internal_notifications.assistant.bot.time.monotonic', return_value=10**12):
-            self.click(key)
+            self.click(key, ephemeral_message_id=75)
         User.objects.filter(pk=self.operator.pk).update(is_active=False)
         self.click(key)
         for call in self.api.call_args_list[1:]:
@@ -113,7 +112,8 @@ class TelegramAssistantTests(TestCase):
         self.assertEqual(self.api.call_args.kwargs['ephemeral_message_parameters'], {'receiver_user_id': 42})
         self.assertEqual(self.api.call_args.kwargs['reply_parameters'], {'ephemeral_message_id': 71})
         self.message('/order 1')
-        self.assertNotIn('接口客户', self.api.call_args.kwargs['text'])
+        self.assertEqual(self.api.call_args.kwargs['ephemeral_message_parameters'], {'receiver_user_id': 42})
+        self.assertNotIn('reply_parameters', self.api.call_args.kwargs)
         self.assertEqual(parse('order', 'SO-009471'), ('order', 9471))
         self.assertEqual(parse('order', '9471abc')[0], 'invalid')
         self.api.reset_mock()
@@ -158,7 +158,7 @@ class TelegramAssistantTests(TestCase):
         self.assertNotIn('1,111', catalog.quote('r').text)
         self.message('/quote')
         for label in ['自定义链接', '6小时', '改为阅后即焚', '改为含运费', '生成链接']:
-            self.click(button(self.api.call_args.kwargs, label))
+            self.click(button(self.api.call_args.kwargs, label), ephemeral_message_id=75)
         note = Privnote.objects.get(burn_after_read=True)
         self.assertAlmostEqual((note.expires_at-note.created_at).total_seconds(), 21600, delta=5)
         url = f'/api/privnote/{note.token}/'
@@ -169,18 +169,17 @@ class TelegramAssistantTests(TestCase):
 
     def test_partial_dispatch_summary_drill_down_and_refund_block(self):
         base, payload = self.prepare_dispatch()
-        self.assertIn('预留 3盒', catalog.stock().text)
         self.assertIn('暂无可售', catalog.quote('w').text)
         self.assertIn('暂', catalog.link(self.operator, 'empty', catalog.Options('w')).text)
         self.assertFalse(Privnote.objects.exists())
         self.request('post', base+'dispatch/', payload, 'first')
         order = SalesOrder.objects.get()
         self.assertEqual(orders.pending_count(), 1)
-        self.assertIn('部分出库', orders.pending().text)
-        self.assertIn('待出 2盒', orders.detail(order.pk).text)
+        self.assertIn('未发 2盒', orders.pending().text)
+        self.assertIn('2盒', orders.detail(order.pk).text)
         self.assertIn('第 1 批', orders.detail(order.pk, tab='history').text)
         pivot = orders.pending('sku')
-        self.assertIn('× 2盒', pivot.text)
+        self.assertIn('未发 2盒', pivot.text)
         action = pivot.rows[1][0][1]
         breakdown = orders.pending(*action[1:])
         self.assertIn('接口客户 × 2盒', breakdown.text)
@@ -192,7 +191,7 @@ class TelegramAssistantTests(TestCase):
             payload, expected_revision=paid['price_revision'], business_date='2026-11-03'), 'adjust')
         pending = orders.pending().text
         self.assertIn('待退差额 ¥20', pending)
-        self.assertNotIn('可备货', pending)
+        self.assertNotIn('可发', pending)
         self.assertIn('已预留 1盒', orders.pending('sku').text)
         self.assertIn('可售 1盒', catalog.quote('w').text)
 
@@ -209,19 +208,22 @@ class TelegramAssistantTests(TestCase):
             confirm_sales_order(sales_order_id=order.pk, operator=self.operator)
         self.assertEqual(orders.pending_count(), 2)
         text = orders.pending().text
-        self.assertLess(text.index(two.order_number), text.index(one.order_number))
-        self.assertIn('待到货  1盒', text)
-        self.assertIn('可备货  4支', text)
-        self.assertIn('× 4支', orders.pending('sku').text)
+        self.assertLess(text.index(f'\n{two.pk} '), text.index(f'\n{one.pk} '))
+        self.assertIn('待到货', text)
+        self.assertIn('未发 1盒 + 4支', text)
+        self.assertNotIn('备货', text)
+        self.assertNotIn('可发', text)
+        self.assertIn('未发 4支 · 已预留 4支', orders.pending('sku').text)
 
-    def test_first_page_brand_filter_and_single_forwardable_quote(self):
+    def test_first_page_brand_filter_and_forwardable_quote(self):
         for size in range(10, 22):
             self.create_batch(quantity=size, box_size=size)
         self.message('/quote')
-        self.click(button(self.api.call_args.kwargs, '选择品牌'))
-        self.click(button(self.api.call_args.kwargs, '接口品牌'))
-        self.click(button(self.api.call_args.kwargs, '零售 · 文字'))
+        self.click(button(self.api.call_args.kwargs, '选择品牌'), ephemeral_message_id=75)
+        self.click(button(self.api.call_args.kwargs, '接口品牌'), ephemeral_message_id=75)
+        self.click(button(self.api.call_args.kwargs, '零售 · 文字'), ephemeral_message_id=75)
         first = self.api.call_args.kwargs
+        self.assertNotIn('ephemeral_message_parameters', first)
         self.assertIn('第 1/2 页', first['text'])
         self.assertEqual(first['text'].count('可售'), 10)
         self.click(button(first, '下一页'))
@@ -229,10 +231,6 @@ class TelegramAssistantTests(TestCase):
         self.assertIn('第 2/2 页', self.api.call_args.kwargs['text'])
         self.click(button(self.api.call_args.kwargs, '生成完整链接'))
         self.assertEqual(Privnote.objects.get().data_json['brand'], self.cigar.brand)
-        self.message('/q API Cigar')
-        self.click(button(self.api.call_args.kwargs, '发批发价'))
-        self.assertEqual(self.api.call_args.args[0], 'sendMessage')
-        self.assertNotIn('预留', self.api.call_args.kwargs['text'])
 
     def test_burning_quote_loses_race_before_response(self):
         self.create_batch(quantity=25)
@@ -279,17 +277,160 @@ class TelegramAssistantTests(TestCase):
             group = api.call_args_list[3].kwargs
             self.assertEqual(group['scope'], {'type': 'chat', 'chat_id': '-10'})
             self.assertEqual({c['command'] for c in group['commands'] if c.get('is_ephemeral')},
-                             {'order', 'pending'})
+                             set(telegram_bot.COMMANDS))
         with patch.object(telegram_bot, 'api', side_effect=[*setup, group['commands']]):
             self.assertEqual(telegram_bot.register().username, 'testbot')
 
     def test_group_keypad_stays_private_and_opens_selected_order(self):
         self.prepare_dispatch()
         self.message('/menu')
-        self.click(button(self.api.call_args.kwargs, '查订单'))
-        self.assertEqual(self.api.call_args.kwargs['ephemeral_message_parameters'], {'callback_query_id': 'cb'})
+        self.click(button(self.api.call_args.kwargs, '查看订单'), ephemeral_message_id=75)
+        self.click(button(self.api.call_args.kwargs, '按单号查询'), ephemeral_message_id=75)
+        self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
         for digit in str(SalesOrder.objects.get().pk):
             self.click(button(self.api.call_args.kwargs, digit), ephemeral_message_id=75)
         self.click(button(self.api.call_args.kwargs, '查订单'), ephemeral_message_id=75)
         self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
         self.assertIn('接口客户', self.api.call_args.kwargs['text'])
+
+    def test_permanent_launcher_survives_restart_and_authenticates_each_click(self):
+        card = launcher_card('-10')
+        self.assertTrue(card['disable_notification'])
+        for label in ('打开工作菜单', '价格单', '查看订单', '待发货'):
+            key = button(card, label)
+            self.assertLessEqual(len(key.encode()), 64)
+            for uid in (42, 43):
+                self.bot = Bot(self.api, 'testbot')
+                self.click(key, uid=uid)
+                self.assertEqual(self.api.call_args.args[0], 'sendMessage')
+                payload = self.api.call_args.kwargs
+                self.assertEqual(payload['ephemeral_message_parameters'], {'callback_query_id': 'cb'})
+                self.assertNotIn('chat_id', payload)
+        entry = button(card, '打开工作菜单')
+        self.api.reset_mock()
+        self.click(entry + 'x')
+        self.click(entry, uid=999)
+        self.click(entry, ephemeral_message_id=75)
+        self.click(button(launcher_card(-11), '打开工作菜单'))
+        self.click(entry, chat={'id': -11, 'type': 'supergroup'})
+        User.objects.filter(pk=self.operator.pk).update(is_active=False)
+        self.click(entry)
+        self.assertEqual(self.api.call_count, 6)
+        self.assertTrue(all(c.args[0] == 'answerCallbackQuery' for c in self.api.call_args_list))
+
+    @patch('internal_notifications.assistant.bot.time.monotonic')
+    def test_group_idle_timer_refreshes_and_never_edits_pinned_or_order_notice(self, clock):
+        clock.return_value = 0
+        notice = notification_buttons(3, -10)
+        key = button({'reply_markup': notice}, '工作菜单')
+        self.click(key)
+        menu = self.api.call_args.kwargs
+        clock.return_value = 119
+        self.assertEqual(self.bot.poll_timeout(), 1)
+        self.click(button(menu, '查看订单'), ephemeral_message_id=75)
+        self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+        self.api.reset_mock()
+        clock.return_value = 238
+        self.bot.expire(self.fail)
+        self.api.assert_not_called()
+        clock.return_value = 239
+        self.bot.expire(self.fail)
+        self.bot.expire(self.fail)
+        self.api.assert_called_once_with('deleteEphemeralMessage', chat_id=-10, receiver_user_id=42,
+                                         ephemeral_message_id=75)
+        self.assertFalse(self.bot.sessions)
+
+    @patch('internal_notifications.assistant.bot.time.monotonic')
+    def test_close_only_and_new_id_reuse_cancel_cleanup_retry(self, clock):
+        clock.return_value = 10
+        self.message('/help')
+        self.assertIn('ephemeral_message_parameters', self.api.call_args.kwargs)
+        clock.return_value = 130
+        errors = []
+        self.api.side_effect = telegram_bot.TelegramError(429, 6)
+        self.bot.expire(errors.append)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(self.bot.poll_timeout(), 6)
+        self.api.side_effect = None
+        self.message('/order')
+        self.assertIn('查看订单', self.api.call_args.kwargs['text'])
+        self.api.reset_mock()
+        clock.return_value = 136
+        self.bot.expire(self.fail)
+        self.api.assert_not_called()
+        clock.return_value = 250
+        self.bot.expire(self.fail)
+        self.api.assert_called_once_with('deleteEphemeralMessage', chat_id=-10, receiver_user_id=42,
+                                         ephemeral_message_id=75)
+
+    @patch('internal_notifications.assistant.bot.time.monotonic')
+    def test_private_chat_and_published_quote_text_survive_group_expiration(self, clock):
+        clock.return_value = 0
+        self.message('/menu', chat=42)
+        self.message('/quote w')
+        self.api.reset_mock()
+        clock.return_value = 120
+        self.bot.expire(self.fail)
+        self.api.assert_called_once_with('editMessageReplyMarkup', chat_id=-10, message_id=7,
+                                        reply_markup={'inline_keyboard': []})
+        self.assertEqual(len(self.bot.sessions), 1)
+        self.assertEqual(next(iter(self.bot.sessions))[0], 42)
+
+    def test_recent_orders_open_and_return_in_place(self):
+        self.prepare_dispatch()
+        order = SalesOrder.objects.get()
+        card = launcher_card(-10)
+        self.assertNotIn('查库存', str(card))
+        self.assertNotIn('查商品', str(card))
+        self.click(button(card, '查看订单'))
+        first = self.api.call_args.kwargs
+        self.assertEqual(first['ephemeral_message_parameters'], {'callback_query_id': 'cb'})
+        self.assertIn('接口客户', str(first['reply_markup']))
+        self.click(button(first, order.order_number), ephemeral_message_id=75)
+        self.assertIn('订单总额', self.api.call_args.kwargs['text'])
+        self.click(button(self.api.call_args.kwargs, '返回订单列表'), ephemeral_message_id=75)
+        self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+        self.assertIn(order.order_number, str(self.api.call_args.kwargs['reply_markup']))
+
+    @patch('internal_notifications.assistant.bot.time.monotonic')
+    def test_expired_actions_fail_and_transient_cleanup_failures_retry(self, clock):
+        clock.return_value = 0
+        self.message('/menu')
+        key = button(self.api.call_args.kwargs, '查看订单')
+        clock.return_value = 120
+        self.click(key, ephemeral_message_id=75)
+        self.assertEqual(self.api.call_args.args[0], 'answerCallbackQuery')
+        self.api.reset_mock()
+        self.api.side_effect = [telegram_bot.TelegramError('network'), telegram_bot.TelegramError(429, 8), True]
+        errors = []
+        self.bot.expire(errors.append)
+        clock.return_value = 124
+        self.bot.expire(errors.append)
+        self.assertEqual(self.bot.poll_timeout(), 8)
+        clock.return_value = 132
+        self.bot.expire(errors.append)
+        self.bot.expire(errors.append)
+        self.assertEqual(self.api.call_count, 3)
+        self.assertEqual(len(errors), 2)
+        self.assertEqual(self.api.call_args.args[0], 'deleteEphemeralMessage')
+
+    def test_order_times_and_monospace_ranges_across_midnight(self):
+        from datetime import datetime, timezone
+        self.prepare_dispatch()
+        SalesOrder.objects.update(created_at=datetime(2026, 12, 1, 22, 15, tzinfo=timezone.utc),
+                                  confirmed_at=datetime(2026, 12, 2, 1, 30, tzinfo=timezone.utc),
+                                  customer_name='客户👍<示例>')
+        self.message('/order')
+        payload = self.api.call_args.kwargs
+        self.assertIn('12/02 01:15', payload['text'])
+        self.assertEqual(payload['entities'][0]['type'], 'pre')
+        self.assertIn('12/02 04:30', orders.pending().text)
+        detail = orders.detail(SalesOrder.objects.get().pk)
+        self.assertIn('下单 2026-12-02 01:15', detail.text)
+        self.assertIn('确认 2026-12-02 04:30', detail.text)
+        self.assertIn('累计实收已扣差额退款', detail.text)
+        encoded = detail.text.encode('utf-16-le')
+        for entity, start in zip(detail.entities, ['项目', '订购'], strict=True):
+            offset = entity['offset'] * 2
+            block = encoded[offset:offset + entity['length'] * 2].decode('utf-16-le')
+            self.assertTrue(block.startswith(start))

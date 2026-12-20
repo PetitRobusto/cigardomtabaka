@@ -9,26 +9,27 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 
 from cigars.models import User
 from . import catalog, orders
-from .ui import Screen, notification_order
+from .ui import Screen, group_entry, notification_order
+
+GROUP_IDLE_SECONDS = 120
 
 COMMANDS = {
-    'menu': '打开工作菜单', 'quote': '现货价格单', 'stock': '内部库存',
-    'q': '查商品', 'order': '按编号查订单', 'pending': '待发货', 'help': '使用帮助',
+    'menu': '打开工作菜单', 'quote': '现货价格单',
+    'order': '查看订单', 'pending': '待发货', 'help': '使用帮助',
 }
 HELP = ('/menu 工作菜单\n/quote 现货报价，w 批发，r 零售，例如 /quote r 或 /quote w link'
-        '\n/stock 内部库存，可加关键词\n/q D4 查商品\n/order 9471 查订单\n/pending 待发货'
-        '\n群内报价、查商品和库存回复全群可见。订单详情和待发货仅本人可见。')
+        '\n/order 查看订单 · /order 9471 查单号\n/pending 待发货'
+        '\n群内菜单和查询仅本人可见，闲置 2 分钟自动收起。发出的报价和链接全群可见。')
 ROUTES = {
     'quotes': catalog.quote_menu, 'quote': catalog.quote, 'custom': catalog.custom, 'brands': catalog.brands,
-    'share': catalog.share, 'stock': catalog.stock, 'product': catalog.product, 'search': catalog.search,
+    'recent': orders.recent,
     'pending': orders.pending, 'order': orders.detail,
 }
 
 
 def menu():
-    screen = Screen('员工工作菜单 · 群内报价和库存全群可见')
-    screen.row(('生成价格单', ('quotes',)), ('内部库存', ('stock',)))
-    screen.row(('查商品', ('ask', 'q')), ('查订单', ('ask', 'order')))
+    screen = Screen('员工工作菜单')
+    screen.row(('💰 生成价格单', ('quotes',)), ('📋 查看订单', ('recent',)))
     return screen.row((f'🚚 待发货 · {orders.pending_count()} 单', ('pending',)))
 
 
@@ -43,6 +44,8 @@ def keypad(number=''):
 
 
 def parse(command, arg):
+    if command not in COMMANDS and command != 'start':
+        return None
     if len(arg) > 100:
         return ('invalid', command)
     if command in ('start', 'menu'):
@@ -50,8 +53,8 @@ def parse(command, arg):
     if command == 'order' and arg:
         match = re.fullmatch(r'(?:SO-)?([0-9]{1,18})', arg, re.I)
         return ('order', int(match[1])) if match else ('invalid', command)
-    if command in ('q', 'order'):
-        return ('search', arg) if arg else ('ask', command)
+    if command == 'order':
+        return ('recent',)
     if command == 'quote':
         if not arg:
             return ('quotes',)
@@ -62,8 +65,6 @@ def parse(command, arg):
         if match[2] in ('link', 'privlink'):
             return ('link', catalog.Options(tier))
         return ('quote', tier)
-    if command == 'stock':
-        return ('stock', arg)
     if command in ('pending', 'help'):
         return (command,)
 
@@ -75,10 +76,9 @@ def render(action, operator, request_id, group):
     if route == 'link':
         return catalog.link(operator, request_id, *args)
     if route == 'ask':
-        if args[0] == 'order' and group:
+        if group:
             return keypad()
-        prompt = '商品名或简称，例如 D4' if args[0] == 'q' else '销售单号，例如 9471'
-        return Screen('请回复这条消息，输入' + prompt, prompt=args[0], separate=True)
+        return Screen('请回复这条消息，输入销售单号，例如 9471', prompt='order', separate=True)
     if route == 'digits':
         return keypad(args[0][:18])
     if route == 'invalid':
@@ -134,19 +134,68 @@ class Bot:
         self.api = api
         self.username = username.lower()
         self.sessions = OrderedDict()
+        self.cleanup_retries = {}
 
     def _save(self, key, actions):
+        # Telegram may reuse an expired message ID. Cancel stale deletion work
+        # for this address even if the staff binding has since changed.
         self.sessions.pop(key, None)
-        if actions:
-            self.sessions[key] = (time.monotonic() + 900, actions)
-        while len(self.sessions) > 1000:
-            self.sessions.popitem(last=False)
+        if key[0] != key[1]:
+            address = (*key[:2], *key[3:])
+            self.cleanup_retries.pop(address, None)
+            for old in list(self.sessions):
+                if (*old[:2], *old[3:]) == address:
+                    del self.sessions[old]
+        if actions or key[3]:
+            ttl = GROUP_IDLE_SECONDS if key[0] != key[1] else 900
+            self.sessions[key] = (time.monotonic() + ttl, actions)
 
     def _lookup(self, key, data):
         deadline, actions = self.sessions.get(key, (0, {}))
         if deadline > time.monotonic():
             return actions.get(data)
-        self.sessions.pop(key, None)
+
+    def poll_timeout(self):
+        """Wake the single poller at the next group deadline, even with no updates."""
+        now = time.monotonic()
+        deadline = min((end for key, (end, _) in self.sessions.items() if key[0] != key[1]),
+                       default=now + 25)
+        if self.cleanup_retries:
+            deadline = min(deadline, min(end for end, _ in self.cleanup_retries.values()))
+        return min(25, max(1, int(deadline - now)))
+
+    def _cleanup(self, address):
+        chat, uid, ephemeral, mid = address
+        if ephemeral:
+            self.api('deleteEphemeralMessage', chat_id=chat, receiver_user_id=uid,
+                     ephemeral_message_id=mid)
+        else:
+            # A published quote remains forwardable after its controls expire.
+            self.api('editMessageReplyMarkup', chat_id=chat, message_id=mid,
+                     reply_markup={'inline_keyboard': []})
+
+    def _try_cleanup(self, address, on_error, attempt=0):
+        try:
+            self._cleanup(address)
+        except Exception as exc:
+            on_error(exc)
+            if attempt < 5 and getattr(exc, 'code', None) in ('network', 429):
+                delay = max(3 * 2**attempt, exc.retry_after)
+                self.cleanup_retries[address] = (time.monotonic() + delay, attempt + 1)
+
+    def expire(self, on_error):
+        for address, (deadline, attempt) in list(self.cleanup_retries.items()):
+            if deadline <= time.monotonic():
+                del self.cleanup_retries[address]
+                self._try_cleanup(address, on_error, attempt)
+        for key, (deadline, _) in list(self.sessions.items()):
+            if len(self.sessions) <= 1000 and deadline > time.monotonic():
+                continue
+            del self.sessions[key]
+            chat, uid, _, ephemeral, mid = key
+            if chat == uid:
+                continue
+            self._try_cleanup((chat, uid, ephemeral, mid), on_error)
 
     def handle(self, update):
         cb = update.get('callback_query')
@@ -170,15 +219,18 @@ class Bot:
         mid = ephemeral_id if is_ephemeral else message.get('message_id')
         key = (*scope, is_ephemeral, mid)
         if cb:
-            data = cb.get('data', '')
+            data = cb.get('data') or ''
             pk = notification_order(data, chat) if group and not is_ephemeral else None
-            action = ('order', pk) if pk else self._lookup(key, data)
+            entry = group_entry(data, chat) if group and not is_ephemeral else None
+            action = ('order', pk) if pk else entry or self._lookup(key, data)
             if is_ephemeral and constant_time_compare(data, _close_token(scope)):
                 action = ('close',)
             if not action:
                 self.api('answerCallbackQuery', callback_query_id=cb['id'], text='请使用自己的菜单，或重新发送 /menu。')
                 return
             self.api('answerCallbackQuery', callback_query_id=cb['id'])
+            if key in self.sessions and not (pk or entry):
+                self._save(key, self.sessions[key][1])
             request_id = data
         else:
             if text.startswith('/'):
@@ -206,12 +258,23 @@ class Bot:
         if action == ('close',):
             self.api('deleteEphemeralMessage' if is_ephemeral else 'deleteMessage', **address)
             self.sessions.pop(key, None)
+            self.cleanup_retries.pop((chat, uid, is_ephemeral, mid), None)
             return
 
         screen = render(action, operator, request_id, group)
-        private = screen.private and group
+        # Only explicitly requested customer outputs may enter group history.
+        private = group and (screen.private or action[0] not in ('quote', 'link'))
+        if private:
+            if action[0] == 'menu':
+                screen.text += ' · 仅本人可见 · 闲置 2 分钟自动收起'
+            if action[0] in ('quotes', 'custom'):
+                screen.text += '\n发出的报价和链接全群可见。'
+            if not any(target == ('close',) for row in screen.rows for _, target in row):
+                screen.row(('✕ 关闭', ('close',)))
         actions = {}
         payload = {'text': screen.text, 'link_preview_options': {'is_disabled': True}}
+        if screen.entities:
+            payload['entities'] = screen.entities
         if markup := _markup(screen, actions, scope if private else None):
             payload['reply_markup'] = markup
         if screen.prompt:
@@ -223,24 +286,11 @@ class Bot:
         if private:
             if cb:
                 payload['ephemeral_message_parameters'] = {'callback_query_id': cb['id']}
-            elif is_ephemeral:
+            else:
+                # The group admin bot can also reply privately to legacy commands.
                 payload['ephemeral_message_parameters'] = {'receiver_user_id': uid}
-                payload['reply_parameters'] = {'ephemeral_message_id': mid}
-            else:
-                # Older clients can submit ordinary commands. Offer a safe callback.
-                actions = {}
-                hint = Screen('点击后仅本人可见。').row(('查看', action))
-                payload = {'text': hint.text, 'reply_markup': _markup(hint, actions)}
-                private = False
-        elif screen.prompt and group:
-            # ForceReply selective targets the replied-to user. On a menu click
-            # the original sender is the bot, so explicitly mention the employee.
-            if cb:
-                payload['text'] = '请在这里' + screen.text[1:]
-                payload['entities'] = [{'type': 'text_link', 'offset': 2, 'length': 2,
-                                        'url': f'tg://user?id={uid}'}]
-            else:
-                payload['reply_parameters'] = {'message_id': mid}
+                if is_ephemeral:
+                    payload['reply_parameters'] = {'ephemeral_message_id': mid}
         # A callback reply needs no chat target. Omitting it also prevents
         # delivery as a normal message if the API ignores the new parameter.
         if not (private and cb):
@@ -248,6 +298,6 @@ class Bot:
             if thread := message.get('message_thread_id'):
                 payload['message_thread_id'] = thread
         result = self.api('sendMessage', **payload)
-        if actions:
+        if actions or private:
             sent_id = result['ephemeral_message_id' if private else 'message_id']
             self._save((*scope, private, sent_id), actions)

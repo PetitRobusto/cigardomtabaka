@@ -33,7 +33,7 @@ class CigarSearchEngine:
     """
 
     @classmethod
-    def search(cls, cigars, query, stock_only=False, limit=DEFAULT_RESULT_LIMIT):
+    def search(cls, cigars, query, stock_only=False, limit=DEFAULT_RESULT_LIMIT, *, distinct_editions=False):
         """
         对给定雪茄列表进行搜索排序。
 
@@ -41,6 +41,7 @@ class CigarSearchEngine:
         :param query: 搜索字符串
         :param stock_only: 是否只返回有库存的结果（已在 QuerySet 层过滤时设为 False）
         :param limit: 最大返回条数
+        :param distinct_editions: 按目录记录区分同名发行版本，供内部库存查询使用
         :return: list[Cigar] — 排序后的雪茄列表
         """
         if limit <= 0:
@@ -66,7 +67,7 @@ class CigarSearchEngine:
                 query_compact=query_compact,
             )
             if score >= MIN_SEARCH_SCORE:
-                key = (cigar.brand, cigar.english_name, cigar.vitola)
+                key = cigar.pk if distinct_editions else (cigar.brand, cigar.english_name, cigar.vitola)
                 previous = best_by_product.get(key)
                 if previous is None or score > previous[0]:
                     best_by_product[key] = (score, position, cigar)

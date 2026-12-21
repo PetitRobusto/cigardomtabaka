@@ -1,10 +1,11 @@
-from unittest.mock import Mock, patch
+from io import StringIO
+from unittest.mock import Mock, call, patch
 
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 
 from cigars.management.commands import telegram_bot
-from cigars.models import CigarPrice, SalesOrder, StockMovement, User
+from cigars.models import Cigar, CigarPrice, SalesOrder, StockMovement, User
 from cigars.tests import test_sales_order_api as sales
 from internal_notifications.assistant import catalog, orders
 from internal_notifications.assistant.bot import Bot, parse
@@ -63,7 +64,8 @@ class TelegramAssistantTests(TestCase):
         self.api.assert_not_called()
         self.message('/q@testbot')
         self.message('/q D4')
-        self.message('/stock')
+        self.message('/stock', uid=999)
+        self.message('/stock D4', chat=-11)
         self.api.assert_not_called()
         self.message('/order', chat=42)
         self.assertEqual(self.api.call_args.kwargs['chat_id'], 42)
@@ -203,6 +205,71 @@ class TelegramAssistantTests(TestCase):
             self.message('/pending', ephemeral_message_id=72)
         self.assertEqual(self.api.call_count, 1)
 
+    def test_internal_stock_shortcut_includes_fully_reserved_and_refreshes_privately(self):
+        base, payload = self.prepare_dispatch()
+        self.create_batch(quantity=3)
+        self.create_batch(quantity=2, box_size=10)
+        self.message('/menu')
+        panel = self.api.call_args.kwargs
+        labels = [b['text'] for row in panel['reply_markup']['inline_keyboard'] for b in row]
+        self.assertEqual([label for label in labels if '库存' in label], ['🔒 查看库存'])
+        self.assertFalse(any('查商品' in label for label in labels))
+
+        def tap(label):
+            self.click(button(self.api.call_args.kwargs, label), ephemeral_message_id=75)
+            self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+            return self.api.call_args.kwargs['text']
+
+        with patch.object(catalog, 'live_quote') as quote, patch.object(catalog, 'create_stock_quote') as link:
+            first = tap('查看库存')
+            self.assertIn('25支装\n在手 3盒 · 已预留 3盒 · 可售 0盒', first)
+            self.assertIn('散支\n在手 5支 · 已预留 0支 · 可售 5支', first)
+            self.assertNotIn('¥', first)
+            self.assertNotIn('链接', str(self.api.call_args.kwargs))
+            tap('选择品牌')
+            self.assertIn('内部库存 · 接口品牌', tap('接口品牌'))
+            self.assertEqual(self.request('post', base+'dispatch/', payload, 'first').status_code, 200)
+            self.assertIn('在手 2盒 · 已预留 2盒 · 可售 0盒', tap('刷新'))
+            self.assertIn('员工工作台', tap('主菜单'))
+            quote.assert_not_called()
+            link.assert_not_called()
+        self.assertFalse(Privnote.objects.exists())
+
+    def test_stock_search_keeps_separate_quantities_for_same_name_editions(self):
+        self.create_batch(quantity=25)
+        self.cigar = Cigar.objects.create(brand=self.cigar.brand, name=self.cigar.name,
+                                          english_name=self.cigar.english_name,
+                                          release_type='Limited', release_type_cn='限量版', release_name='2025')
+        self.create_batch(quantity=50)
+        self.message('/stock 接口雪茄', chat=42)
+        body = self.api.call_args.kwargs['text']
+        self.assertIn('接口雪茄 · 25支装\n在手 1盒', body)
+        self.assertIn('接口雪茄 · 限量版 · 2025 · 25支装\n在手 2盒', body)
+
+    def test_stock_search_reuses_stock_command_and_keeps_filter_on_next_page(self):
+        for size in range(10, 17):
+            self.create_batch(quantity=size, box_size=size)
+        self.message('/stock 接口雪茄', ephemeral_message_id=71)
+        first = self.api.call_args.kwargs
+        self.assertEqual(first['ephemeral_message_parameters'], {'receiver_user_id': 42})
+        self.assertIn('第 1/2 页', first['text'])
+        next_page = button(first, '下一页')
+        self.click(next_page, uid=43, ephemeral_message_id=75)
+        self.assertEqual(self.api.call_args.args[0], 'answerCallbackQuery')
+        self.click(next_page, ephemeral_message_id=75)
+        self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+        second = self.api.call_args.kwargs['text']
+        self.assertIn('内部库存 · 接口雪茄', second)
+        self.assertIn('第 2/2 页', second)
+        for size in range(10, 17):
+            self.assertEqual((first['text'] + second).count(f'{size}支装'), 1)
+        self.message('/stock zzzzzzzzzzz', chat=42)
+        self.assertIn('暂无匹配库存', self.api.call_args.kwargs['text'])
+        self.message('/stock API Cigar', chat=42)
+        self.assertIn('接口雪茄', self.api.call_args.kwargs['text'])
+        self.assertNotIn('ephemeral_message_parameters', self.api.call_args.kwargs)
+        self.assertFalse(StockMovement.objects.exists())
+
     def test_price_tiers_loose_stock_shipping_burn_and_idempotency(self):
         self.create_batch(quantity=53)
         self.create_batch(quantity=2, box_size=10)
@@ -255,7 +322,7 @@ class TelegramAssistantTests(TestCase):
         self.assertFalse(Privnote.objects.exists())
         self.request('post', base+'dispatch/', payload, 'first')
         order = SalesOrder.objects.get()
-        self.assertEqual(orders.pending_count(), 1)
+        self.assertEqual(orders.pending_counts(), (0, 1))
         self.assertIn('未发 2盒', orders.pending().text)
         self.assertIn('2盒', orders.detail(order.pk).text)
         self.assertIn('第 1 批', orders.detail(order.pk, tab='history').text)
@@ -271,6 +338,8 @@ class TelegramAssistantTests(TestCase):
         self.request('post', base+'adjust-remainder/', dict(
             payload, expected_revision=paid['price_revision'], business_date='2026-11-03'), 'adjust')
         pending = orders.pending().text
+        self.assertEqual(orders.pending_counts(), (0, 1))
+        self.assertIn('部分发货 · 1 单 · 未发 1盒', orders.pending('partial').text)
         self.assertIn('待退差额 ¥20', pending)
         self.assertNotIn('可发', pending)
         self.assertIn('已预留 1盒', orders.pending('sku').text)
@@ -287,9 +356,9 @@ class TelegramAssistantTests(TestCase):
         two = create_sales_order_draft(items=self.body()['items'], operator=self.operator)
         for order in (two, one):
             confirm_sales_order(sales_order_id=order.pk, operator=self.operator)
-        self.assertEqual(orders.pending_count(), 2)
+        self.assertEqual(orders.pending_counts(), (2, 0))
         text = orders.pending().text
-        self.assertLess(text.index(f'\n{two.pk} '), text.index(f'\n{one.pk} '))
+        self.assertLess(text.index(f'\n{one.pk} '), text.index(f'\n{two.pk} '))
         self.assertIn('待到货', text)
         self.assertIn('未发 1盒 + 4支', text)
         self.assertNotIn('备货', text)
@@ -359,8 +428,50 @@ class TelegramAssistantTests(TestCase):
             self.assertEqual(group['scope'], {'type': 'chat', 'chat_id': '-10'})
             self.assertEqual({c['command'] for c in group['commands'] if c.get('is_ephemeral')},
                              set(telegram_bot.COMMANDS))
-        with patch.object(telegram_bot, 'api', side_effect=[*setup, group['commands']]):
+        with patch.object(telegram_bot, 'api', side_effect=[*setup, group['commands'], True]) as api:
             self.assertEqual(telegram_bot.register().username, 'testbot')
+            api.assert_called_with('setChatMenuButton', menu_button={'type': 'commands'})
+            self.assertEqual(api.call_args_list[2].kwargs['scope'], {'type': 'all_private_chats'})
+
+    @override_settings(TELEGRAM_BUSINESS_CHAT_ID='')
+    def test_default_menu_error_does_not_disable_commands(self):
+        with patch.object(telegram_bot, 'api', side_effect=[
+            {}, {'username': 'testbot'}, True, telegram_bot.TelegramError(400),
+        ]), self.assertLogs(telegram_bot.logger, level='WARNING'):
+            self.assertEqual(telegram_bot.register().username, 'testbot')
+
+    def test_private_chat_restores_menu_after_sending_workbench_only_for_staff(self):
+        self.message('/menu', chat=999, uid=999)
+        self.api.assert_not_called()
+        for command, uid in (('/start', 42), ('/menu', 43)):
+            self.message(command, uid=uid, chat=uid)
+            self.api.assert_called_with('setChatMenuButton', chat_id=uid, menu_button={'type': 'commands'})
+            panel = self.api.call_args_list[-2].kwargs
+            self.assertIn('当前没有待发货订单', panel['text'])
+            for label in ('查看订单', '按单号查询', '查看库存', '生成价格单', '按商品汇总', '使用帮助', '刷新'):
+                self.assertTrue(button(panel, label))
+            self.api.reset_mock()
+            self.message('/menu', uid=uid, chat=uid)
+            self.assertEqual([c.args[0] for c in self.api.call_args_list], ['sendMessage'])
+
+    def test_group_launcher_published_once_and_pin_retried_without_polling(self):
+        output = StringIO()
+        command = telegram_bot.Command(stdout=output)
+        with patch.object(telegram_bot, 'api', side_effect=[
+            {'message_id': 71}, telegram_bot.TelegramError(403), True,
+        ]) as api:
+            with self.assertRaises(CommandError):
+                command.handle(publish_menu=True)
+            self.assertIn('--pin-menu 71', output.getvalue())
+            command.handle(pin_menu=71)
+            pin = call('pinChatMessage', chat_id='-10', message_id=71, disable_notification=True)
+            self.assertEqual(api.call_args_list, [call('sendMessage', chat_id='-10', **launcher_card('-10')), pin, pin])
+        with patch.object(telegram_bot, 'api') as api:
+            with override_settings(TELEGRAM_BUSINESS_CHAT_ID='42'), self.assertRaises(CommandError):
+                command.handle(publish_menu=True)
+            with self.assertRaises(CommandError):
+                command.handle(pin_menu=0)
+            api.assert_not_called()
 
     def test_group_keypad_stays_private_and_opens_selected_order(self):
         self.prepare_dispatch()
@@ -377,7 +488,7 @@ class TelegramAssistantTests(TestCase):
     def test_permanent_launcher_survives_restart_and_authenticates_each_click(self):
         card = launcher_card('-10')
         self.assertTrue(card['disable_notification'])
-        for label in ('打开工作菜单', '价格单', '查看订单', '待发货'):
+        for label in ('打开工作菜单', '价格单', '查看库存', '查看订单', '待发货'):
             key = button(card, label)
             self.assertLessEqual(len(key.encode()), 64)
             for uid in (42, 43):
@@ -461,7 +572,7 @@ class TelegramAssistantTests(TestCase):
         self.prepare_dispatch()
         order = SalesOrder.objects.get()
         card = launcher_card(-10)
-        self.assertNotIn('查库存', str(card))
+        self.assertIn('查看库存', str(card))
         self.assertNotIn('查商品', str(card))
         self.click(button(card, '查看订单'))
         first = self.api.call_args.kwargs
@@ -547,6 +658,50 @@ class TelegramAssistantTests(TestCase):
         self.assertIn('当前没有待发商品', closed)
         self.assertNotIn('接口雪茄', closed)
         self.assertIn('暂无待发货', tap('返回待发货'))
+
+    def test_pending_new_confirmations_first_and_status_filters_survive_paging(self):
+        from cigars.services import confirm_sales_order, create_sales_order_draft
+
+        base, payload = self.prepare_dispatch()
+        self.assertEqual(self.request('post', base+'dispatch/', payload, 'first').status_code, 200)
+        partial = SalesOrder.objects.get()
+        self.create_batch(quantity=14)
+        fresh = []
+        for _ in range(6):
+            order = create_sales_order_draft(items=self.body()['items'], operator=self.operator)
+            confirm_sales_order(sales_order_id=order.pk, operator=self.operator)
+            fresh.append(order)
+        draft = create_sales_order_draft(items=self.body()['items'], operator=self.operator)
+
+        def tap(label):
+            self.click(button(self.api.call_args.kwargs, label), ephemeral_message_id=75)
+            self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+            return self.api.call_args.kwargs
+
+        self.message('/menu')
+        panel = self.api.call_args.kwargs
+        self.assertIn('待发货 7 单', panel['text'])
+        self.assertIn('未发货 6 单', panel['text'])
+        self.assertIn('部分发货 1 单', panel['text'])
+        self.assertIn('ephemeral_message_parameters', panel)
+        listing = tap('全部待发货')
+        self.assertIn('第 1/2 页', listing['text'])
+        self.assertIn('未发 2盒 + 12支', listing['text'])
+        self.assertIn(fresh[-1].order_number, str(listing['reply_markup']))
+        self.assertNotIn(draft.order_number, str(listing['reply_markup']))
+        self.assertNotIn(partial.order_number, str(listing['reply_markup']))
+        self.assertIn(partial.order_number, str(tap('下一页')['reply_markup']))
+        self.assertIn('未发货 · 6 单', tap('未发货')['text'])
+        second = tap('下一页')
+        self.assertNotIn(partial.order_number, str(second['reply_markup']))
+        self.assertIn('未发 2支', tap(fresh[0].order_number)['text'])
+        self.assertEqual(tap('返回待发货')['text'], second['text'])
+        self.assertEqual(tap('刷新')['text'], second['text'])
+        self.assertIn('员工工作台', tap('主菜单')['text'])
+        remaining = tap('部分发货')
+        self.assertIn('部分发货 · 1 单 · 未发 2盒', remaining['text'])
+        self.assertIn(partial.order_number, str(remaining['reply_markup']))
+        self.assertNotIn(fresh[0].order_number, str(remaining['reply_markup']))
 
     def test_pending_filters_finished_lines_and_excludes_nonconfirmed_orders(self):
         self.prepare_dispatch()

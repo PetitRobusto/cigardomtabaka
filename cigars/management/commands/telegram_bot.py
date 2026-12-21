@@ -8,6 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections
 
 from internal_notifications.assistant.bot import Bot, COMMANDS
+from internal_notifications.assistant.ui import launcher_card
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,10 @@ def register():
         ephemeral = {c['command'] for c in api('getMyCommands', scope=scope) if c.get('is_ephemeral')}
         if not COMMANDS.keys() <= ephemeral:
             raise CommandError('Telegram 未确认临时消息支持，停止接收命令。')
+    try:
+        api('setChatMenuButton', menu_button={'type': 'commands'})
+    except TelegramError as exc:
+        logger.warning('Telegram default menu setup failed (%s)', exc.code)
     return Bot(api, username)
 
 
@@ -97,10 +102,30 @@ def poll(bot):
 class Command(BaseCommand):
     help = '启动 Telegram 员工助手（每个 Bot 仅运行一个进程）'
 
+    def add_arguments(self, parser):
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument('--publish-menu', action='store_true', help='向指定内部群发送并置顶工作台入口，然后退出')
+        group.add_argument('--pin-menu', type=int, metavar='ID', help='仅置顶指定内部群已有的入口消息，然后退出')
+
+    def pin_menu(self, message_id):
+        chat = settings.TELEGRAM_BUSINESS_CHAT_ID
+        if not chat or not chat.startswith('-') or not chat[1:].isdigit():
+            raise CommandError('请先配置内部群数字 ID。')
+        if message_id is not None and message_id <= 0:
+            raise CommandError('入口消息 ID 必须为正数。')
+        if message_id is None:
+            result = api('sendMessage', chat_id=chat, **launcher_card(chat))
+            message_id = result['message_id']
+            self.stdout.write(f'已发送入口，消息 ID {message_id}。置顶失败时请用 --pin-menu {message_id} 重试。')
+        api('pinChatMessage', chat_id=chat, message_id=message_id, disable_notification=True)
+        self.stdout.write(f'已置顶工作台入口 {message_id}。')
+
     def handle(self, *args, **options):
         if not settings.TELEGRAM_COMMANDS_ENABLED or not settings.TELEGRAM_BOT_TOKEN:
             raise CommandError('请先配置 TELEGRAM_COMMANDS_ENABLED 和 TELEGRAM_BOT_TOKEN。')
         try:
+            if options.get('publish_menu') or options.get('pin_menu') is not None:
+                return self.pin_menu(options.get('pin_menu'))
             bot = register()
         except TelegramError as exc:
             raise CommandError(str(exc)) from None

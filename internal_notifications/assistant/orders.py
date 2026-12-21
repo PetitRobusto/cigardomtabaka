@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from django.db import transaction
-from django.db.models import F, Q, Sum
+from django.db.models import Count, Exists, F, OuterRef, Q, Sum
 
 from accounting.business_time import MOSCOW_TIME_ZONE
 from cigars.display_names import branded_name
@@ -28,14 +28,16 @@ def customer(order):
     return order.customer_name or (order.customer.name if order.customer_id else '散客')
 
 
+def _has_shipped(order):
+    items = getattr(order, '_prefetched_objects_cache', {}).get('items')
+    if items is None:
+        return order.items.filter(allocations__status='fulfilled').exists()
+    return any(a.status == 'fulfilled' for i in items for a in i.allocations.all())
+
+
 def fulfillment(order):
     if order.fulfillment_status == 'confirmed':
-        items = getattr(order, '_prefetched_objects_cache', {}).get('items')
-        if items is None:
-            partial = order.items.filter(allocations__status='fulfilled').exists()
-        else:
-            partial = any(a.status == 'fulfilled' for i in items for a in i.allocations.all())
-        return '部分发货' if partial else '待发货'
+        return '部分发货' if _has_shipped(order) else '待发货'
     return order.get_fulfillment_status_display()
 
 
@@ -120,7 +122,7 @@ def recent(page=0):
 
 
 def open_orders():
-    for order in orders().filter(fulfillment_status='confirmed').order_by('confirmed_at', 'id'):
+    for order in orders().filter(fulfillment_status='confirmed').order_by('-confirmed_at', '-id'):
         lines = [item_line(order, item) for item in order.items.all()]
         if remaining := _outstanding(order, lines):
             yield order, remaining
@@ -136,11 +138,17 @@ def _pending_target(pk, back):
     return ('order', pk, back, 'remaining')
 
 
-def pending_count():
-    return SalesOrderItem.objects.filter(
+def pending_counts():
+    open_items = SalesOrderItem.objects.filter(
         sales_order__deleted_at__isnull=True, sales_order__fulfillment_status='confirmed',
     ).annotate(sent=Sum('allocations__quantity', filter=Q(allocations__status__in=('fulfilled', 'returned')),
-                       default=0)).filter(quantity__gt=F('sent')).values('sales_order_id').distinct().count()
+                       default=0)).filter(quantity__gt=F('sent'))
+    # A completed line can be the only evidence of a partial shipment.
+    shipped = SalesOrderItem.objects.filter(sales_order_id=OuterRef('pk'), allocations__status='fulfilled')
+    counts = SalesOrder.objects.filter(pk__in=open_items.values('sales_order_id')).aggregate(
+        total=Count('pk'), partial=Count('pk', filter=Exists(shipped)),
+    )
+    return counts['total'] - counts['partial'], counts['partial']
 
 
 def quantities(counter):
@@ -152,7 +160,7 @@ def _remaining(line):
     return f'{line.name} · 未发 {line.left}{line.unit} · 已预留 {line.reserved}{line.unit}{suffix}'
 
 
-def _order_table(screen, entries, page):
+def _order_table(screen, entries, page, route):
     count = max(1, (len(entries) + 4) // 5)
     page = min(page, count - 1)
     rows = []
@@ -166,15 +174,16 @@ def _order_table(screen, entries, page):
                                     for line in lines if line.state))
         if issues:
             exceptions.append(f'#{order.pk}  ' + ' · '.join(issues))
-        label = f'{order.order_number} · {customer(order)[:15]} · {payment(order)}'
-        screen.row((label, _pending_target(order.pk, ('pending', 'orders', None, page))))
+        status = '部分发货' if _has_shipped(order) else '未发货'
+        label = f'{order.order_number} · {status} · {customer(order)[:15]} · {payment(order)}'
+        screen.row((label, _pending_target(order.pk, (*route, page))))
     if rows:
-        screen.text += ' · 莫斯科时间'
+        screen.text += '\n最新确认在前 · 莫斯科时间'
         screen.table(('单号', '确认时间', '未发'), rows)
         if exceptions:
             screen.text += '\n' + '\n'.join(exceptions)
     else:
-        screen.text += '\n当前暂无待发货明细'
+        screen.text += '\n当前暂无待发货明细' if route[1] == 'orders' else '\n当前没有符合筛选条件的订单'
     return page, count
 
 
@@ -205,8 +214,11 @@ def _group_rows(entries, key):
 @transaction.atomic
 def pending(mode='orders', key=None, page=0):
     entries = list(open_orders())
+    if mode in ('unshipped', 'partial'):
+        entries = [(order, lines) for order, lines in entries if _has_shipped(order) == (mode == 'partial')]
     total = Counter()
-    title = f'🚚 待发货 · {len(entries)} 单'
+    label = {'unshipped': '未发货', 'partial': '部分发货'}.get(mode, '待发货')
+    title = f'🚚 {label} · {len(entries)} 单'
     for _, lines in entries:
         for line in lines:
             if not key or key == (line.state, *line.sku):
@@ -216,9 +228,10 @@ def pending(mode='orders', key=None, page=0):
     title += f' · 未发 {quantities(total)}'
     route = ('pending', mode, key)
     screen = Screen(title, private=True)
-    screen.row(('📋 按订单', ('pending',)), ('📦 按商品汇总', ('pending', 'sku')))
-    if mode == 'orders':
-        page, count = _order_table(screen, entries, page)
+    screen.row(('📋 全部待发货', ('pending',)), ('📦 按商品汇总', ('pending', 'sku')))
+    if mode != 'sku':
+        screen.row(('未发货', ('pending', 'unshipped')), ('部分发货', ('pending', 'partial')))
+        page, count = _order_table(screen, entries, page, route)
     else:
         rows, page, count = paginate(_group_rows(entries, key), page, 5 if key else 8)
         screen.text += '\n\n' + ('\n\n'.join(f'{n}. {row[0]}' for n, row in enumerate(rows, 1)) or '当前暂无待发货明细')
@@ -226,7 +239,7 @@ def pending(mode='orders', key=None, page=0):
             action = _pending_target(target, (*route, page)) if key else ('pending', 'sku', target)
             screen.row((f'{n}. {label[:42]}', action))
     screen.pages(page, count, route)
-    return screen.row(('🔄 刷新', (*route, page)), ('✕ 关闭', ('close',)))
+    return screen.row(('🔄 刷新', (*route, page)), ('◀ 主菜单', ('menu',)), ('✕ 关闭', ('close',)))
 
 
 def _history(order, lines):

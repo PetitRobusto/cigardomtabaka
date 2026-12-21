@@ -35,6 +35,7 @@ def notification_action(data, chat):
 GROUP_ENTRIES = {
     'menu': ('📋 打开工作菜单', ('menu',)),
     'quotes': ('💰 价格单', ('quotes',)),
+    'stock': ('🔒 查看库存', ('stock',)),
     'order': ('📋 查看订单', ('recent',)),
     'pending': ('🚚 待发货', ('pending',)),
 }
@@ -53,7 +54,7 @@ def group_entry(data, chat):
 
 
 def launcher_card(chat):
-    rows = [('menu',), ('quotes',), ('order', 'pending')]
+    rows = [('menu',), ('order', 'pending'), ('stock', 'quotes')]
     return {
         'text': 'CDM 助手 · 员工工作台\n菜单仅本人可见，闲置 2 分钟后自动收起。\n发送的报价和链接全群可见。',
         'reply_markup': {'inline_keyboard': [[_entry_button(name, chat) for name in row] for row in rows]},

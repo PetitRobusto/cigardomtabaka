@@ -157,8 +157,9 @@ INTERNAL_SITE_URL=https://cigardomtabaka.com
 在服务器 .env 设置 `TELEGRAM_COMMANDS_ENABLED=True`，按现有部署方式安装
 [telegram-bot.service](telegram-bot.service)，重新加载 systemd 并启用该单实例服务。
 Gunicorn 读取同一开关，重启后新通知才带「查看订单」。后续发布同时重启员工助手以加载新代码。
-服务启动会注册私聊和指定群的命令，核验群内临时命令支持，发现 webhook 时退出并保留 webhook。
+服务启动会注册私聊和指定群的命令，核验群内临时命令支持，发现 webhook 时退出并保留 webhook。服务为私聊设置默认命令菜单，设置失败会记录告警并继续接收命令。员工首次私聊发送 `/menu` 或 `/start` 时会单独设置该会话的菜单按钮。
 确保机器人为群管理员，具备置顶权限。先在私聊检查 /menu，再用两名员工确认群内菜单只向点击人显示。
-需要首次发布入口时，用生产环境的 `launcher_card(chat)` 构造消息（chat 取指定内部群 ID），通过 `sendMessage` 静默发送一次，记录返回的消息 ID，再调用 `pinChatMessage` 静默置顶该 ID。不要取消其他置顶。若置顶失败，重试原 ID，勿重新发卡。重启机器人不会重新发卡。
+经授权并确认群里尚无入口时，执行一次 `venv/bin/python manage.py telegram_bot --publish-menu`，向指定内部群静默发送入口并置顶。记录命令输出的消息 ID。已有入口或置顶失败时，使用 `venv/bin/python manage.py telegram_bot --pin-menu 消息ID` 置顶原卡，重复发布会产生新卡片。两条命令均不会取消其他置顶，执行后直接退出。正常启动和重启不会发卡。
+重新置顶保留原卡的按钮。旧卡可通过「打开工作菜单」进入新版工作台查看库存，新发布的卡片另有「查看库存」快捷按钮。
 回退时停止并禁用该服务，将开关改回 False 后重启网站。命令菜单可能在客户端保留，已发出的现货链接仍依赖对应的前后端支持。
 详见[命令、权限与通知范围](../docs/telegram-notifications-design.md)。

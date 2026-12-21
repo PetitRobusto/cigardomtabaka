@@ -5,32 +5,47 @@ import time
 from collections import OrderedDict
 
 from django.conf import settings
+from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
+from accounting.business_time import MOSCOW_TIME_ZONE
 from cigars.models import User
-from . import catalog, orders
+from . import catalog, orders, stock
 from .ui import CopyText, Screen, group_entry, notification_action
 
 GROUP_IDLE_SECONDS = 120
 
 COMMANDS = {
-    'menu': '打开工作菜单', 'quote': '现货价格单',
-    'order': '查看订单', 'pending': '待发货', 'help': '使用帮助',
+    'menu': '员工工作台', 'pending': '待发货 · 查未发和部分发货',
+    'stock': '查看库存 · 可追加商品关键词',
+    'order': '查看订单 · 可追加单号', 'quote': '现货价格单 · 批发和零售', 'help': '使用帮助',
 }
 HELP = ('/menu 工作菜单\n/quote 现货报价，w 批发，r 零售，例如 /quote r 或 /quote w link'
+        '\n/stock 内部库存 · /stock D4 查商品库存，仅本人可见'
         '\n/order 查看订单 · /order 9471 查单号\n/pending 待发货'
         '\n群内菜单和查询仅本人可见，闲置 2 分钟自动收起。发出的报价和链接全群可见。')
 ROUTES = {
     'quotes': catalog.quote_menu, 'quote': catalog.quote, 'custom': catalog.custom, 'brands': catalog.brands,
     'recent': orders.recent,
+    'stock': stock.listing, 'stock_brands': stock.brands,
     'pending': orders.pending, 'order': orders.detail,
 }
 
 
 def menu():
-    screen = Screen('员工工作菜单')
-    screen.row(('💰 生成价格单', ('quotes',)), ('📋 查看订单', ('recent',)))
-    return screen.row((f'🚚 待发货 · {orders.pending_count()} 单', ('pending',)))
+    unshipped, partial = orders.pending_counts()
+    total = unshipped + partial
+    summary = (f'🚚 待发货 {total} 单\n未发货 {unshipped} 单  ·  部分发货 {partial} 单'
+               if total else '当前没有待发货订单')
+    updated = timezone.localtime(timezone.now(), MOSCOW_TIME_ZONE)
+    title = 'CDM 助手 · 员工工作台'
+    screen = Screen(f'{title}\n莫斯科时间 {updated:%m/%d %H:%M}\n\n{summary}', private=True)
+    screen.entities.append({'type': 'bold', 'offset': 0, 'length': len(title)})
+    screen.row(('🚚 全部待发货', ('pending',)), ('📦 按商品汇总', ('pending', 'sku')))
+    screen.row(('查看未发货', ('pending', 'unshipped')), ('查看部分发货', ('pending', 'partial')))
+    screen.row(('📋 查看订单', ('recent',)), ('🔎 按单号查询', ('ask', 'order')))
+    screen.row(('🔒 查看库存', ('stock',)), ('💰 生成价格单', ('quotes',)))
+    return screen.row(('🔄 刷新', ('menu',)), ('❓ 使用帮助', ('help',)), ('✕ 关闭', ('close',)))
 
 
 def keypad(number=''):
@@ -50,6 +65,8 @@ def parse(command, arg):
         return ('invalid', command)
     if command in ('start', 'menu'):
         return ('menu',)
+    if command == 'stock':
+        return ('stock', arg)
     if command == 'order' and arg:
         match = re.fullmatch(r'(?:SO-)?([0-9]{1,18})', arg, re.I)
         return ('order', int(match[1])) if match else ('invalid', command)
@@ -84,7 +101,7 @@ def render(action, operator, request_id, group):
     if route == 'invalid':
         return Screen('请输入完整订单号，例如 /order 9471。', private=True) if args[0] == 'order' else Screen(HELP)
     if route == 'help':
-        return Screen(HELP)
+        return Screen(HELP).row(('◀ 主菜单', ('menu',)))
     return ROUTES[route](*args)
 
 
@@ -139,6 +156,7 @@ class Bot:
         self.username = username.lower()
         self.sessions = OrderedDict()
         self.cleanup_retries = {}
+        self.private_menus = set()
 
     def _save(self, key, actions):
         # Telegram may reuse an expired message ID. Cancel stale deletion work
@@ -271,7 +289,7 @@ class Bot:
         private = group and (screen.private or action[0] not in ('quote', 'link'))
         if private:
             if action[0] == 'menu':
-                screen.text += ' · 仅本人可见 · 闲置 2 分钟自动收起'
+                screen.text += '\n\n仅本人可见 · 闲置 2 分钟自动收起'
             if action[0] in ('quotes', 'custom'):
                 screen.text += '\n发出的报价和链接全群可见。'
             if not any(target == ('close',) for row in screen.rows for _, target in row):
@@ -306,3 +324,8 @@ class Bot:
         if actions or private:
             sent_id = result['ephemeral_message_id' if private else 'message_id']
             self._save((*scope, private, sent_id), actions)
+        if not group and not cb and action == ('menu',) and chat not in self.private_menus:
+            # A per-chat override takes precedence over the bot's default menu.
+            # Restore it after sending so the workbench remains usable on API errors.
+            self.api('setChatMenuButton', chat_id=chat, menu_button={'type': 'commands'})
+            self.private_menus.add(chat)

@@ -72,6 +72,7 @@ it('待收卢布单列，补收时只选择卢布账户', async () => {
     accounts={accounts} onChanged={vi.fn()} /></QueryClientProvider>);
   expect((await screen.findByText('合计待还')).nextElementSibling?.textContent).toBe('¥0.00');
   expect(screen.queryByText('公司账户还款')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /卢布人.*待收/ }));
   fireEvent.click(screen.getByText('补收卢布'));
   expect(screen.getByLabelText('本次到账（RUB）').getAttribute('max')).toBe('4600.00');
   expect(screen.getByLabelText('卢布收款账户').textContent).not.toContain('人民币');
@@ -88,7 +89,9 @@ it('台账分列借款和换汇欠款，合计包含垫款，沿用还款入口'
   render(<QueryClientProvider client={new QueryClient()}><LoanRegisterCard open onOpen={vi.fn()} onClose={vi.fn()}
     accounts={accounts} onChanged={vi.fn()} /></QueryClientProvider>);
   expect((await screen.findByText('合计待还')).nextElementSibling?.textContent).toBe('¥2,338.02');
-  const article = screen.getByText(/石 · 卢布人/).closest('article')!;
+  const group = screen.getByRole('button', { name: /卢布人.*待还/ });
+  fireEvent.click(group);
+  const article = group.closest('article')!;
   fireEvent.click(within(article).getByText('公司账户还款'));
   expect(screen.getByLabelText('本金（元）').getAttribute('max')).toBe('2238.02');
 });

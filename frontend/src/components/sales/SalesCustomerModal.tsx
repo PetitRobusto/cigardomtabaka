@@ -1,3 +1,4 @@
+import CustomerAddressBook from './CustomerAddressBook';
 import { useState, type FormEvent } from 'react';
 import { Trash2, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -83,6 +84,7 @@ export default function SalesCustomerModal({ customerId, mode, onClose, onCreate
         {customerQuery.error && <p className="px-5 py-4 text-sm text-red-700">{apiErrorMessage(customerQuery.error)}</p>}
         {customer && <div className="space-y-5 p-5">
           <div className="rounded border border-border bg-[#FFFDFA] p-3 text-xs"><span className="text-muted">备注</span><p className="mt-1 whitespace-pre-wrap font-medium">{customer.remark || '—'}</p></div>
+          <CustomerAddressBook key={customer.id} customerId={customer.id} />
           <div className="grid grid-cols-3 overflow-hidden rounded border border-border text-center"><Metric label="历史订单" value={String(customer.order_count)} /><Metric label="有效订单" value={String(customer.active_order_count)} /><Metric label="累计应收" value={formatCny(customer.total_amount_cny)} /></div>
           <div><div className="mb-2 flex items-center justify-between"><h3 className="text-xs font-bold uppercase tracking-wide">最近订单</h3><button type="button" onClick={() => { setName(customer.name); setPhone(customer.phone); setRemark(customer.remark || ''); setEditing(true); }} className="text-xs font-semibold text-accent">编辑资料</button></div>
             <div className="overflow-hidden rounded border border-border">{customer.recent_orders.length ? customer.recent_orders.map(order => <div key={order.id} className="grid grid-cols-[1fr_auto] gap-2 border-b border-border px-3 py-2 text-xs last:border-0"><span><strong className="font-mono">{order.order_number}</strong><small className="mt-0.5 block text-muted">{formatShanghaiDateTime(order.created_at).slice(0, 10)} · {orderDisplayStatus(order)}</small></span><strong className="font-mono">{formatCny(order.amount_due_cny)}</strong></div>) : <p className="px-3 py-8 text-center text-sm text-muted">暂无历史订单</p>}</div>

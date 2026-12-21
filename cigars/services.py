@@ -234,6 +234,8 @@ def sales_item_spec(item):
 
 
 def serialize_sales_order(order):
+    from .shipping import can_edit_shipping, snapshot
+
     items = []
     if hasattr(order, '_prefetched_objects_cache') and 'items' in order._prefetched_objects_cache:
         order_items = order._prefetched_objects_cache['items']
@@ -319,6 +321,10 @@ def serialize_sales_order(order):
         'payment_status': order.payment_status,
         'customer_id': order.customer_id,
         'customer_name': order.customer_name,
+        'shipping_address': snapshot(order),
+        'can_edit_shipping_address': can_edit_shipping(order, batches or any(
+            a['status'] == 'fulfilled' for item in items for a in item['allocations']
+        )),
         'customer': ({
             'id': order.customer_id,
             'name': order.customer.name,
@@ -599,6 +605,7 @@ def _draft_items(items, transport_fee):
 
 @transaction.atomic
 def create_sales_order_draft(*, items, operator, customer=None, customer_id=None,
+                             shipping_address=...,
                              customer_name="", payment_method_id=None,
                              payment_manual=None, customer_transport_fee_cny=0,
                              transport_payer=None, note="", agent_context=None, business_date=None):
@@ -619,7 +626,8 @@ def create_sales_order_draft(*, items, operator, customer=None, customer_id=None
         if payment_method_id not in (None, "") else None
     )
     snapshots, goods_amount = _draft_items(items, transport_fee)
-    order = SalesOrder.objects.create(
+    from .shipping import apply_shipping
+    order = SalesOrder(
         customer=customer_obj,
         customer_name=customer_name or "",
         operator=operator,
@@ -632,6 +640,8 @@ def create_sales_order_draft(*, items, operator, customer=None, customer_id=None
         payment_manual=payment_manual or {},
     )
 
+    apply_shipping(order, shipping_address)
+    order.save()
     for item in snapshots:
         item.sales_order = order
         item.save()
@@ -674,6 +684,7 @@ def sales_price_revision(order):
 
 @transaction.atomic
 def update_sales_order_draft(*, sales_order_id, items, operator, customer=None, customer_id=None,
+                             shipping_address=...,
                              customer_name="", payment_method_id=None, payment_manual=None,
                              customer_transport_fee_cny=0, transport_payer=None,
                              note="", agent_context=None, business_date=None,
@@ -688,11 +699,14 @@ def update_sales_order_draft(*, sales_order_id, items, operator, customer=None, 
         raise OrderServiceError("当前订单不能编辑草稿")
     if StockAllocation.objects.filter(sales_order_item__sales_order=order).exists():
         raise OrderServiceError("存在库存分配的订单不能编辑草稿")
-    if items_only:
+    if items_only and shipping_address is not ...:
+        raise OrderServiceError("编辑商品时不能同时修改收货地址")
+    if items_only or shipping_address is not ... or expected_revision is not None:
         if type(expected_revision) is not int or expected_revision < 0:
-            raise OrderServiceError("请重新打开草稿后编辑商品")
+            raise OrderServiceError("请重新打开草稿后编辑商品或收货地址")
         if expected_revision != sales_order_revision(order):
             raise OrderServiceError("订单已被其他人修改，请保留当前输入并重新打开最新草稿")
+    if items_only:
         # 商品编辑仅替换明细，保留锁内读取的客户、收款配置、运费和备注。
         customer, customer_id = order.customer, order.customer_id
         customer_name = order.customer_name
@@ -714,7 +728,12 @@ def update_sales_order_draft(*, sales_order_id, items, operator, customer=None, 
         item.save()
     from .preorders import validate_sources
     validate_sources(list(order.items.all()), allow_received=True)
+    customer_changed = (order.customer_id != getattr(customer_obj, 'pk', None) or
+                        (not customer_obj and order.customer_name != (customer_name or "")))
     order.customer, order.customer_name = customer_obj, customer_name or ""
+    if not items_only and (shipping_address is not ... or customer_changed):
+        from .shipping import apply_shipping
+        apply_shipping(order, shipping_address)
     order.payment_method_id = _to_positive_int(payment_method_id, "收款方式ID") if payment_method_id not in (None, "") else None
     order.payment_manual, order.note = payment_manual or {}, note or ""
     order.goods_amount_cny = goods_amount.quantize(MONEY_PLACES)

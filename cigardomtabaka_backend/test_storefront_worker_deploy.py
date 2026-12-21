@@ -8,6 +8,29 @@ import unittest
 
 
 class StorefrontWorkerDeployTests(unittest.TestCase):
+    def test_address_schema_precedes_models_and_spa_activation_requires_live_web(self):
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/deploy.yml').read_text()
+        positions = [workflow.index(step) for step in [
+            'check_database_integrity.py" cigars.db', 'manage.py migrate cigars 0050',
+            'git reset --hard "$DEPLOY_SHA"', 'static/frontend --defer-spa',
+            'manage.py collectstatic', 'systemctl restart gunicorn', 'DEPLOY_STAGE=activate-spa',
+        ]]
+        self.assertEqual(positions, sorted(positions))
+        activation = dedent(workflow[workflow.index('            DEPLOY_STAGE=activate-spa'):
+                                     workflow.index('            # Verify the public responses')])
+        with TemporaryDirectory() as directory:
+            manifest = Path(directory) / 'static/frontend/.vite/manifest.json'
+            manifest.parent.mkdir(parents=True)
+            pending = manifest.with_name('manifest.next.json')
+            manifest.write_text('old')
+            pending.write_text('new')
+            for status, expected in [(7, 'old'), (0, 'new')]:
+                result = subprocess.run(['bash', '-e', '-c', f'curl() {{ return {status}; }}\n' + activation],
+                                        cwd=directory, capture_output=True, text=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(manifest.read_text(), expected)
+                self.assertEqual(pending.exists(), status != 0)
+
     def test_public_acceptance_runs_after_reload_and_failure_fails_deploy(self):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/deploy.yml').read_text()
         marker = '            # Verify the public responses'

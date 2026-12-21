@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PriceBookContext } from '../../features/pricing/references';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render as renderView, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { searchCigars } from '../../api';
 import type { SearchCigarResult } from '../../types';
@@ -10,6 +11,8 @@ vi.mock('../../api', async importOriginal => ({
   ...await importOriginal<typeof import('../../api')>(),
   searchCigars: vi.fn(),
 }));
+
+const render = (view: React.ReactElement) => renderView(<QueryClientProvider client={new QueryClient()}>{view}</QueryClientProvider>);
 
 const cigar: SearchCigarResult = {
   id: 281, name: '乌普曼 2 号', english_name: 'Upmann No.2', brand: 'H. Upmann',

@@ -105,6 +105,19 @@ jobs:
             # orphan records as a deployment side effect; remediation is separate.
             sudo -u www-data venv/bin/python "$ARTIFACT_DIR/check_database_integrity.py" cigars.db
 
+            # One-time, backwards-compatible expansion before a replacement
+            # Gunicorn worker can import models that select the new columns.
+            ADDRESS_MIGRATION=cigars/migrations/0050_customer_addresses_and_order_shipping.py
+            if ! git cat-file -e "HEAD:$ADDRESS_MIGRATION" 2>/dev/null; then
+              DEPLOY_STAGE=expand-order-addresses
+              if [ -e "$ADDRESS_MIGRATION" ]; then
+                test "$(git hash-object "$ADDRESS_MIGRATION")" = "$(git rev-parse "$DEPLOY_SHA:$ADDRESS_MIGRATION")"
+              else
+                git restore --source="$DEPLOY_SHA" --worktree -- "$ADDRESS_MIGRATION"
+              fi
+              sudo -u www-data env DJANGO_DEBUG=False venv/bin/python manage.py migrate cigars 0050 --noinput
+            fi
+
             # Keep the old Web process on its cached pages while preparing the
             # new generation. Do not let an old worker load a new renderer.
             DEPLOY_STAGE=pause-storefront-worker
@@ -148,7 +161,7 @@ jobs:
 
             echo "=== install verified frontend ==="
             DEPLOY_STAGE=install-frontend
-            python "$ARTIFACT_DIR/frontend_artifact.py" install "$ARTIFACT_DIR" "$DEPLOY_SHA" static/frontend
+            python "$ARTIFACT_DIR/frontend_artifact.py" install "$ARTIFACT_DIR" "$DEPLOY_SHA" static/frontend --defer-spa
 
             echo "=== collectstatic ==="
             DJANGO_DEBUG=False python manage.py collectstatic --noinput
@@ -188,6 +201,16 @@ jobs:
             DEPLOY_STAGE=reload-nginx
             sudo nginx -t
             sudo systemctl reload nginx
+
+            # Only publish the new SPA after its API and collected assets are live.
+            DEPLOY_STAGE=activate-spa
+            curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 \
+              --unix-socket /run/gunicorn/gunicorn.sock -H 'Host: cigardomtabaka.com' \
+              http://localhost/api/auth/me/ -o /dev/null
+            if [ -f static/frontend/.vite/manifest.next.json ]; then
+              touch static/frontend/.vite/manifest.next.json
+              mv -f static/frontend/.vite/manifest.next.json static/frontend/.vite/manifest.json
+            fi
 
             # Verify the public responses after the new services and assets are live.
             # Keep the existing pre-restart cache/sitemap gates above.

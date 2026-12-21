@@ -8,7 +8,7 @@ import type {
   BrandListResponse, BrandDetailResponse, CigarDetailResponse,
   InventoryResponse, PrivnoteResponse,
   PaymentMethod, SearchCigarResult, InventoryViewData,
-  CustomerResult, SalesCustomer, SalesCustomerDirectory, QuoteProduct, RecentChangesResponse,
+  CustomerResult, CustomerAddress, ShippingAddress, ShippingSelection, SalesCustomer, SalesCustomerDirectory, QuoteProduct, RecentChangesResponse,
   SalesOrder, SalesOrderListResponse, PaymentOrder, SalesOrderPayload, ConfirmedOrderItemInput, FundAccount, MonthlyProfitReport, MonthlyBusinessReport, PaymentSubmission,
   AccountingSummary, AccountingDashboard, DashboardMonthSnapshot, Reconciliation,
   Day1State,
@@ -136,6 +136,26 @@ export const deleteSalesCustomer = (id: number): Promise<SalesCustomer> =>
     api.delete(`/sales/customers/${id}/`, { ...config, data: {} }),
   ).then(r => r.customer);
 
+const addressPath = (id: number) => `/sales/customers/${id}/addresses/`;
+
+export const fetchCustomerAddresses = (id: number): Promise<CustomerAddress[]> =>
+  api.get(addressPath(id)).then(r => r.data.results);
+
+export const addCustomerAddress = (id: number, payload: ShippingAddress & { is_default: boolean }) =>
+  writeWithIdempotency(`add-address-${id}`, payload, config => api.post(addressPath(id), payload, config));
+
+export const editCustomerAddress = (id: number, row: CustomerAddress, changes: ShippingAddress | { is_default: true }) => {
+  const body = { ...changes, updated_at: row.updated_at };
+  return writeWithIdempotency(`edit-address-${id}-${row.id}`, body, config =>
+    api.patch(`${addressPath(id)}${row.id}/`, body, config));
+};
+
+export const deleteCustomerAddress = (id: number, row: CustomerAddress) => {
+  const data = { updated_at: row.updated_at };
+  return writeWithIdempotency(`delete-address-${id}-${row.id}`, data, config =>
+    api.delete(`${addressPath(id)}${row.id}/`, { ...config, data }));
+};
+
 export const fetchSalesOrder = (id: number): Promise<SalesOrder> =>
   api.get(`/sales/orders/${id}/`).then(r => r.data.sales_order);
 
@@ -155,6 +175,8 @@ const salesAction = (id: number, action: string, payload: Record<string, unknown
   ).then(r => r.sales_order);
 
 export const confirmSalesOrder = (id: number): Promise<SalesOrder> => salesAction(id, 'confirm');
+export const changeShippingAddress = (id: number, shipping_address: ShippingSelection, expected_revision: number | string, business_date: string) =>
+  salesAction(id, 'shipping-address', { shipping_address, expected_revision, business_date });
 export const changeSalesItems = (id: number, expected_revision: string, items: ConfirmedOrderItemInput[]) =>
   salesAction(id, 'items', { expected_revision, items });
 export const changeSalesPrices = (id: number, expected_revision: string, items: { id: number; unit_price: string }[]) =>

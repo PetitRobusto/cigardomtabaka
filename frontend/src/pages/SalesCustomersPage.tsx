@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Plus, RefreshCw, Search, UserRound, UsersRound } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiErrorMessage, fetchSalesCustomer, fetchSalesCustomerDirectory } from '../api';
+import CustomerAddressBook from '../components/sales/CustomerAddressBook';
 import SalesCustomerModal from '../components/sales/SalesCustomerModal';
 import SalesOrderStatusTags from '../components/sales/SalesOrderStatusTags';
 import SalesSectionNav from '../components/sales/SalesSectionNav';
@@ -117,6 +118,7 @@ function CustomerRow({ customer, selected, onSelect }: { customer: CustomerResul
 function CustomerDetail({ customer, onEdit }: { customer: Awaited<ReturnType<typeof fetchSalesCustomer>>; onEdit: () => void }) {
   return <aside className="overflow-hidden rounded-md border border-border bg-white shadow-sm">
     <div className="border-b border-border p-5"><div className="flex items-start justify-between gap-3"><div><p className="font-mono text-[10px] uppercase tracking-wide text-muted">#{customer.id} · 客户资料</p><h2 className="mt-1 font-display text-2xl font-semibold">{customer.name}</h2><p className="mt-1 text-sm text-muted">{customer.phone || '未填写电话'}</p><p className="mt-2 max-w-md whitespace-pre-wrap text-xs text-muted">{customer.remark || '未填写备注'}</p></div><button type="button" onClick={onEdit} className="rounded border border-border px-3 py-1.5 text-xs font-semibold hover:border-gold">编辑资料</button></div></div>
+    <div className="border-b border-border p-5"><CustomerAddressBook key={customer.id} customerId={customer.id} /></div>
     <div className="p-5"><div className="grid grid-cols-3 overflow-hidden rounded border border-border text-center"><DetailMetric label="历史订单" value={String(customer.order_count)} /><DetailMetric label="有效订单" value={String(customer.active_order_count)} /><DetailMetric label="累计应收" value={formatCny(customer.total_amount_cny)} /></div>
       <div className="mt-5"><h3 className="text-xs font-bold uppercase tracking-wide">最近订单</h3><div className="mt-2 overflow-hidden rounded border border-border">{customer.recent_orders.length ? customer.recent_orders.map(order => <div key={order.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-border px-3 py-3 last:border-0"><span className="min-w-0"><strong className="font-mono text-xs">{order.order_number}</strong><small className="mt-1 block text-[10px] text-muted">{order.created_at ? formatShanghaiDateTime(order.created_at).slice(0, 10) : '—'}</small><span className="mt-1.5 flex"><SalesOrderStatusTags order={order} compact /></span></span><strong className="font-mono text-xs">{formatCny(order.amount_due_cny)}</strong></div>) : <p className="px-3 py-10 text-center text-sm text-muted">暂无历史订单</p>}</div></div>
     </div>

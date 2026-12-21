@@ -20,6 +20,7 @@ from accounting.guards import Day1IncompleteError
 from accounting.services import LedgerError, _acquire_sqlite_writer_gate, _sqlite_retry_delay
 
 from .models import Customer, IdempotencyRecord, SalesOrder
+from .shipping import AddressConflict, active_addresses, address_payload, change_shipping, save_address
 from .sales_pricing import PriceConflictError, change_sales_prices
 from .sales_items import ItemConflictError, change_sales_items
 from .sales_reports import pending_collection_orders, pending_collection_summary, sales_list_stats
@@ -126,7 +127,10 @@ def _write(request, command, handler, success_status=200):
                             key=context.idempotency_key,
                             command_name=command,
                             request_hash=request_hash,
-                            request_body=body,
+                            # 原始请求摘要用于幂等校验，避免在请求副本中另存收货信息。
+                            request_body={} if command.endswith("_customer_address") else {
+                                k: v for k, v in body.items() if k != "shipping_address"
+                            },
                             response_body={},
                             status_code=0,
                             operator=request.user,
@@ -147,7 +151,7 @@ def _write(request, command, handler, success_status=200):
             return _error("销售单不存在", 404)
         except ActionInputError as exc:
             return _error(str(exc), 400, getattr(exc, "details", None))
-        except (ActionConflictError, PriceConflictError, ItemConflictError) as exc:
+        except (ActionConflictError, AddressConflict, PriceConflictError, ItemConflictError) as exc:
             return _error(str(exc), 409, getattr(exc, "details", None))
         except Day1IncompleteError as exc:
             return _error(str(exc), 409, getattr(exc, "details", None), exc.code)
@@ -188,6 +192,7 @@ def _response(order):
 
 def _create_handler(body, operator, context):
     return _response(create_sales_order_draft(
+        shipping_address=body.get("shipping_address", ...),
         items=body.get("items"), operator=operator,
         customer_id=body.get("customer_id"),
         customer_name=str(body.get("customer_name") or "").strip(),
@@ -519,6 +524,28 @@ def sales_customer_detail(request, customer_id):
     return _write(request, command, handler)
 
 
+def sales_customer_addresses(request, customer_id, address_id=None):
+    denied = _denied(request)
+    if denied:
+        return denied
+    allowed = {"GET", "POST"} if address_id is None else {"PATCH", "DELETE"}
+    if request.method not in allowed:
+        return _method(request, allowed)
+    if request.method == "GET":
+        try:
+            rows = active_addresses(customer_id)
+        except OrderServiceError:
+            return _error("客户不存在", 404)
+        return _json({"results": [address_payload(row) for row in rows]})
+
+    def handler(body, operator, context):
+        row = save_address(customer_id, body, pk=address_id, delete=request.method == "DELETE")
+        return {"address": address_payload(row) if not row.deleted_at else None}
+
+    command = {"POST": "add", "PATCH": "edit", "DELETE": "delete"}[request.method]
+    return _write(request, f"{command}_customer_address", handler, 201 if address_id is None else 200)
+
+
 def sales_order_detail(request, order_id):
     denied = _denied(request)
     if denied:
@@ -537,6 +564,7 @@ def sales_order_detail(request, order_id):
         if type(items_only) is not bool:
             raise ActionInputError("items_only 必须是布尔值")
         return _response(update_sales_order_draft(
+            shipping_address=body.get("shipping_address", ...),
             sales_order_id=order.id, items=body.get("items"), operator=operator,
             customer_id=body.get("customer_id"),
             customer_name=str(body.get("customer_name") or "").strip(),
@@ -696,6 +724,22 @@ def sales_refund_difference(request, order_id):
         order_id=order_id, revision=body.get("expected_revision"), account=_account(body, operator),
         day=_business_date(body), operator=operator, context=context,
     ))
+
+
+def sales_order_shipping_address(request, order_id):
+    def change(body, operator, context):
+        if body.keys() != {"expected_revision", "shipping_address", "business_date"}:
+            raise ActionInputError("修改地址只接受订单版本、收货地址和业务日期")
+        try:
+            return change_shipping(order_id=order_id, selection=body["shipping_address"],
+                                   revision=body["expected_revision"], day=_business_date(body),
+                                   operator=operator, context=context)
+        except AddressConflict:
+            raise
+        except OrderServiceError as exc:
+            raise ActionInputError(str(exc)) from exc
+
+    return _action(request, order_id, "change_shipping_address", change)
 
 
 def sales_order_charge(request, order_id):

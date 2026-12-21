@@ -135,7 +135,24 @@ def verify(artifact, sha):
         extract_verified(artifact, sha, Path(directory))
 
 
-def install(artifact, sha, destination):
+def defer_spa_entry(release, destination):
+    """Let the storefront render the new build while Django serves the previous SPA."""
+    current = destination / '.vite/manifest.json'
+    if not current.exists() and not destination.exists():
+        return
+    previous = json.loads(current.read_text())['index.html']
+    manifest = release / '.vite/manifest.json'
+    pending = manifest.with_name('manifest.next.json')
+    data = json.loads(manifest.read_text())
+    # The template tag only reads these two fields. Keep the new storefront
+    # entry and its dependency graph available to the cache/sitemap checks.
+    data['index.html'] = {**data['index.html'], 'file': previous['file'], 'css': previous.get('css', [])}
+    manifest.rename(pending)
+    manifest.write_text(json.dumps(data))
+    validate_build(release)
+
+
+def install(artifact, sha, destination, *, defer_spa=False):
     # Stage on the same filesystem so replacement and rollback use renames.
     destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='.frontend-install-', dir=destination.parent) as directory:
@@ -160,7 +177,9 @@ def install(artifact, sha, destination):
                 target = release / 'assets' / source.relative_to(old_assets)
                 if not target.exists():
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(source, target)
+                    shutil.copy2(source, target)
+        if defer_spa:
+            defer_spa_entry(release, destination)
         if destination.exists():
             destination.rename(previous)
         try:
@@ -184,6 +203,7 @@ def main():
         command.add_argument('sha')
         if name == 'install':
             command.add_argument('destination', type=Path)
+            command.add_argument('--defer-spa', action='store_true')
     args = vars(parser.parse_args())
     command = args.pop('command')
     {'pack': pack, 'verify': verify, 'install': install}[command](**args)

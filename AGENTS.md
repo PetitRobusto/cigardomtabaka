@@ -58,9 +58,6 @@
 
 - 产品页面全部使用 `frontend/` React SPA，不新增 Django 产品模板页面。
 - `/privnote/` 和 `/p/:token/` 走 React；后端只提供 JSON API。修改全局导航时同时检查桌面导航和移动底部导航。
-- 新 UI、布局、配色或整体视觉方向先在既有 OpenDesign 项目 `CigarDomTabaka`（slug `cigardomtabaka`）预览；先读取项目已有设计和 `brand-spec.md`，每次设计使用独立 conversation/run。纯功能、类型、文案和明确小修复可直接改 React。
-- OpenDesign 只能通过当前会话已注册并暴露的 MCP 工具调用，不得直接请求 OpenDesign daemon HTTP API。若 MCP 未注册或未暴露，说明阻塞原因并请用户启用；不得用 `curl`、`fetch` 或其他 HTTP 调用绕过。
-- OpenDesign 的设计生成必须使用 Claude Code。先通过已注册工具确认可用运行器，启动时明确选择 Claude Code；不得使用 Codex，也不得在失败时自动切换到 Codex。Claude Code 不可用时说明阻塞原因。
 
 ### SEO 计划与迭代
 
@@ -70,7 +67,7 @@
 
 ### 商品图片与批量工作
 
-- 图片盘点、下载、逐张生成、格式导出等重复工作优先委派，主 Agent 负责整合、质量和最终验证。此规则不改变 OpenDesign 必须使用 Claude Code 的要求。
+- 图片盘点、下载、逐张生成、格式导出等重复工作优先委派，主 Agent 负责整合、质量和最终验证。
 - 商品图沿用网络参考图 → imagegen 统一方向 → 固定店铺水印的流程，保留原图、来源 URL、生成提示和成图清单。已有准确素材优先复用；不把处理后的图片称为门店实拍或当前批次证明。
 - 单支竖直、打开的盒子朝右下方，保留正确型号、茄标和盒规。水印使用同一店铺 Logo 和统一归一化坐标，由确定性导出固定位置，不由每次图像生成自由绘制。参数及版本见 [`docs/storefront-images.md`](docs/storefront-images.md)。媒体不提交 Git。
 - 产品图已有新版时只展示新版，同款单支和同盒规不重复展示旧版；尚无新版的图片继续使用。旧媒体及关联保留作归档，不因展示替换删除来源。水印统一规则用于新生成版本。

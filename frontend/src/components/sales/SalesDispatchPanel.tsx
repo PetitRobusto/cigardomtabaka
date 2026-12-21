@@ -1,3 +1,4 @@
+import { AddressCard } from './ShippingAddress';
 import { useRef, useState } from 'react';
 import { Minus, Plus, Truck, X } from 'lucide-react';
 import type { FundAccount, SalesOrder, SalesOrderItem } from '../../types';
@@ -132,6 +133,11 @@ function DispatchDialog({ order, accounts, mode, batch, onClose, onChanged }: Pr
         <button type="button" disabled={busy} onClick={onClose} className="self-start p-1" aria-label="关闭"><X size={18} /></button>
       </header>
       <fieldset disabled={busy} className="min-w-0 space-y-4 p-4 sm:px-6">
+        {shipping && <section className="rounded border border-border bg-[#FFFDFA] p-3">
+          <h4 className="mb-2 text-xs font-bold">核对收货地址</h4>
+          <AddressCard value={order.shipping_address} />
+          {!order.shipping_address && !locked && <p className="mt-1 text-xs text-muted">如需补填，请在首次出库前返回订单添加。</p>}
+        </section>}
         {(shipping || editing) && <div>
           {shipping ? <div className="mb-2 flex items-center gap-2">
             <strong className="mr-auto text-xs">已选 {picked.length} / {ready.length} 项</strong>

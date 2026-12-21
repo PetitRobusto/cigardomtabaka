@@ -1,3 +1,5 @@
+import { ShippingPicker } from './ShippingPicker';
+import { useDraftCustomer } from './useShipping';
 import { boxDefault, usePriceBook } from '../../features/pricing/references';
 import { BoxPrices } from '../../features/pricing/StaffPrices';
 import { useRef, useState, type FormEvent } from 'react';
@@ -6,7 +8,7 @@ import { X } from 'lucide-react';
 import { apiErrorMessage, createSalesOrder, fetchPreorderSource } from '../../api';
 import type { PreorderSource, SalesOrder, SalesOrderPayload } from '../../types';
 import PaymentDialog from '../privnote/PaymentDialog';
-import { CustomerAutocomplete, type CustomerSelection } from '../search';
+import { CustomerAutocomplete } from '../search';
 import { formatCny, validateMoneyInput } from './salesState';
 import { preorderItems, preorderProductName, preorderUnitQuantity, type PreorderSelection } from './preorderState';
 import PreorderProductSearch from './PreorderProductSearch';
@@ -27,7 +29,7 @@ export default function PreorderOrderModal({ purchaseId, onClose, onCreated }: {
     setBusy(true);
     setError('');
     try { onCreated(await createSalesOrder(payload)); }
-    catch (failure) { setError(apiErrorMessage(failure, '预售草稿保存失败')); }
+    catch (failure) { setError(apiErrorMessage(failure, '预售草稿保存失败')); throw failure; }
     finally { inFlight.current = false; setBusy(false); }
   };
   return <PaymentDialog title="创建预售单" onClose={onClose} busy={busy} width="3xl">
@@ -43,7 +45,7 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
   source: PreorderSource; busy: boolean; error: string;
   onSave: (payload: SalesOrderPayload) => Promise<void>; onClose: () => void;
 }) {
-  const [customer, setCustomer] = useState<CustomerSelection>({ customerId: null, name: '' });
+  const { customer, selectCustomer, shipping } = useDraftCustomer();
   const book = usePriceBook();
   const [rows, setRows] = useState<PreorderSelection[]>(() => source.items.map(item => ({
     selected: false, quantity: '1', unitPrice: boxDefault(book, item.cigar_id, item.sale_unit, item.box_size),
@@ -55,13 +57,14 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
   const total = rows.reduce((sum, row) => sum + (row.selected ? Number(row.quantity) * Number(row.unitPrice) : 0), 0) + Number(transport);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || shipping.blocked) return;
     try {
       const items = preorderItems(source, rows);
       if (!customer.name.trim()) throw new Error('请填写客户名称');
       if (!validateMoneyInput(transport)) throw new Error('请填写非负、最多两位小数的客户人肉费');
       setValidation('');
-      await onSave({ items, customer_id: customer.customerId, customer_name: customer.name.trim(), customer_transport_fee_cny: transport, transport_payer: Number(transport) > 0 ? 'customer' : 'company', note: note.trim() });
+      await onSave({ items, shipping_address: shipping.value, customer_id: customer.customerId, customer_name: customer.name.trim(), customer_transport_fee_cny: transport, transport_payer: Number(transport) > 0 ? 'customer' : 'company', note: note.trim() });
+      shipping.afterSave();
     } catch (failure) { setValidation(apiErrorMessage(failure)); }
   };
   return <form onSubmit={submit}>
@@ -69,7 +72,8 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
       <p className="text-xs leading-relaxed text-muted">确认订单后可收预付款；到货后自动预留，在同一销售单直接出库。</p>
       {(error || validation) && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error || validation}</p>}
       {!source.can_create && <p role="alert" className="text-sm text-accent">这张采购单当前不能创建预售单。</p>}
-      <CustomerAutocomplete value={customer} onChange={setCustomer} disabled={busy} />
+      <CustomerAutocomplete value={customer} onChange={selectCustomer} disabled={busy} />
+      <ShippingPicker key={customer.customerId ?? 'guest'} shipping={shipping} busy={busy} />
       <PreorderProductSearch source={source} rows={rows} disabled={busy} onSelect={index => update(index, { selected: true })} />
       {!rows.some(row => row.selected) && <p className="text-xs text-muted">搜索并添加采购商品后，填写本次预售数量和售价。</p>}
       {source.items.map((item, index) => {
@@ -96,7 +100,7 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
     </fieldset>
     <footer className="flex flex-wrap justify-end gap-2 border-t border-border p-5">
       <button type="button" disabled={busy} onClick={onClose} className="rounded border border-border px-3 py-2 text-sm disabled:opacity-50">取消</button>
-      <button disabled={busy || !source.can_create || !rows.some(row => row.selected)} className="rounded bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{busy ? '保存中…' : '保存草稿并查看'}</button>
+      <button disabled={busy || shipping.blocked || !source.can_create || !rows.some(row => row.selected)} className="rounded bg-accent px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{busy ? '保存中…' : '保存草稿并查看'}</button>
     </footer>
   </form>;
 }

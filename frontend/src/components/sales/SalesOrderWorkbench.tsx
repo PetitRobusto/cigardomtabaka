@@ -1,3 +1,5 @@
+import { OrderShipping } from './ShippingPicker';
+import { copyText } from '../../utils/copyText';
 import { StaffPrices } from '../../features/pricing/StaffPrices';
 import DateField from '../DateField';
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -73,27 +75,6 @@ function publicPrivnoteUrl(value: string): string {
     return current.origin + parsed.pathname + parsed.search + parsed.hash;
   }
   return parsed.href;
-}
-
-async function copyText(value: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(value);
-      return true;
-    }
-  } catch {
-    // 使用兼容旧浏览器和非 HTTPS 局域网访问的降级方案。
-  }
-  const textarea = document.createElement("textarea");
-  textarea.value = value;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.opacity = "0";
-  document.body.appendChild(textarea);
-  textarea.select();
-  const copied = document.execCommand("copy");
-  textarea.remove();
-  return copied;
 }
 
 interface Props {
@@ -249,7 +230,7 @@ export default function SalesOrderWorkbench({
             </div>
             <div className="contents lg:block lg:min-h-[360px] lg:max-h-[calc(100vh-24rem)] lg:space-y-6 lg:overflow-y-auto lg:p-5">
               {!editing && <DetailSection title="概览">
-                <Overview order={selected} onCustomer={onCustomer} />
+                <Overview key={selected.id} order={selected} onCustomer={onCustomer} onSaved={order => { setSaved(order); onChanged(); }} />
               </DetailSection>}
               <section className="order-1 p-4 lg:p-0">
                 <div className="mb-3 flex flex-wrap items-center gap-2"><h3 className="mr-auto text-sm font-semibold">商品明细</h3>{!editing && !selected.dispatches?.length && canEditItems(selected) && <button type="button" disabled={loadingEdit} onClick={() => { void beginEdit(); }} className="rounded border border-border px-3 py-2 text-xs disabled:opacity-50">{loadingEdit ? '加载中…' : '编辑商品'}</button>}
@@ -300,11 +281,13 @@ function DetailSection({
 }
 
 function Overview({
+  onSaved,
   order,
   onCustomer,
 }: {
   order: SalesOrder;
   onCustomer: (id: number) => void;
+  onSaved: (order: SalesOrder) => void;
 }) {
   const financial = salesOrderFinancialView(order);
   return (
@@ -336,6 +319,7 @@ function Overview({
           </p>
         </div>
       </div>
+      <OrderShipping order={order} onSaved={onSaved} />
       <div>
         <h3 className="mb-2 text-xs font-bold uppercase tracking-wide">
           订单信息

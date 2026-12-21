@@ -459,6 +459,26 @@ class Customer(models.Model):
         return self.name
 
 
+class CustomerAddress(models.Model):
+    customer = models.ForeignKey(Customer, on_delete=models.CASCADE, related_name='addresses')
+    recipient_name = models.CharField('收件人', max_length=200)
+    phone = models.CharField('收件电话', max_length=50)
+    address = models.CharField('详细地址', max_length=1000)
+    is_default = models.BooleanField('默认地址', default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-is_default', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['customer'], condition=models.Q(is_default=True, deleted_at__isnull=True),
+                name='unique_active_customer_default_address',
+            ),
+        ]
+
+
 class Brand(models.Model):
     """品牌 — 带 LOGO、分类、产地"""
     class Category(models.TextChoices):
@@ -1143,6 +1163,9 @@ class SalesOrder(models.Model):
         verbose_name='客户'
     )
     customer_name = models.CharField('散客名', max_length=200, blank=True)
+    shipping_recipient_name = models.CharField('收件人', max_length=200, null=True, editable=False)
+    shipping_phone = models.CharField('收件电话', max_length=50, null=True, editable=False)
+    shipping_address = models.CharField('详细地址', max_length=1000, null=True, editable=False)
     total_revenue = models.DecimalField('收入合计', max_digits=12, decimal_places=2, default=0)
     total_cost = models.DecimalField('成本合计', max_digits=12, decimal_places=2, default=0)
     total_profit = models.DecimalField('利润合计', max_digits=12, decimal_places=2, default=0)

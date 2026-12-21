@@ -1115,6 +1115,23 @@ class AgentCommandApiTest(TestCase):
         self.assertEqual(self.batch.remaining, 10)
         self.assertFalse(StockMovement.objects.exists())
 
+    def test_agent_shipping_default_is_snapshotted_and_can_be_cleared(self):
+        from cigars.models import Customer
+        customer = Customer.objects.create(name="张三")
+        shipping = dict(recipient_name="收件人", phone="+7 000", address="示例街 1 号")
+        customer.addresses.create(**shipping, is_default=True)
+        body = dict(self.body(), customer_id=customer.pk)
+        order = self.post_json('/api/agent/orders/create/', body).json()['sales_order']
+        self.assertEqual(order['shipping_address'], shipping)
+        customer.addresses.update(address="示例街 2 号")
+        body.update(sales_order_id=order['id'], idempotency_key="update")
+        updated = self.post_json('/api/agent/orders/update/', body).json()['sales_order']
+        self.assertEqual(updated['shipping_address'], shipping)
+        body.update(shipping_address=None, idempotency_key="stale", expected_revision=order['draft_revision'])
+        self.assertEqual(self.post_json('/api/agent/orders/update/', body).status_code, 400)
+        body.update(idempotency_key="clear", expected_revision=updated['draft_revision'])
+        self.assertIsNone(self.post_json('/api/agent/orders/update/', body).json()['sales_order']['shipping_address'])
+
     def test_idempotent_retry_creates_one_draft_without_reserving(self):
         body = self.body()
         first = self.post_json('/api/agent/orders/create/', body)

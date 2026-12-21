@@ -16,6 +16,7 @@ from cigars.models import (
     SalesReceipt, SalesRefund, SalesShipment, SalesTransportCost,
     Cigar,
     Customer,
+    CustomerAddress,
     IdempotencyRecord,
     PurchaseBatch,
     PurchaseOrder,
@@ -162,6 +163,115 @@ class SalesOrderApiTest(TestCase):
         order = self.request("post", base+"confirm/", {}, "confirm").json()['sales_order']
         return base, {"business_date": "2026-11-01", "expected_revision": order["price_revision"],
                       "items": [{"id": order["items"][0]["id"], "quantity": 1}]}
+
+    shipping = {"recipient_name": "收件甲", "phone": "+7 000 000 0000", "address": "示例路 1 号"}
+
+    def test_shipping_address_book_defaults_and_order_snapshot(self):
+        self.login()
+        customer = Customer.objects.create(name="甲")
+        path = f"/api/sales/customers/{customer.id}/addresses/"
+        first = self.request("post", path, self.shipping, "first").json()["address"]
+        self.assertTrue(first["is_default"])
+        other = dict(self.shipping, address="示例路 2 号")
+        second = self.request("post", path, other, "second").json()["address"]
+        self.assertFalse(second["is_default"])
+        detail = f"{path}{second['id']}/"
+        self.assertEqual(self.request("patch", detail, {"is_default": True}, "default").status_code, 200)
+        self.assertEqual([a["is_default"] for a in self.client.get(path).json()["results"]], [True, False])
+        body = dict(self.body(), customer_id=customer.pk)
+        order = self.create_order(body=body).json()["sales_order"]
+        self.assertEqual(order["shipping_address"], other)
+        self.assertTrue(order["can_edit_shipping_address"])
+        chosen = self.create_order("pick", dict(body, shipping_address={"address_id": first["id"]}))
+        self.assertEqual(chosen.json()["sales_order"]["shipping_address"], self.shipping)
+        empty = self.create_order("empty", dict(body, shipping_address=None))
+        self.assertIsNone(empty.json()["sales_order"]["shipping_address"])
+        self.assertEqual(self.request("patch", detail, self.shipping, "edit").status_code, 200)
+        stale = {"address_id": second["id"], "updated_at": second["updated_at"]}
+        self.assertEqual(self.create_order("old", dict(body, shipping_address=stale)).status_code, 409)
+        self.assertEqual(self.request("delete", detail, {}, "delete").status_code, 200)
+        self.assertFalse(customer.addresses.filter(is_default=True).exists())
+        self.assertEqual(self.create_order("gone", dict(body, shipping_address={"address_id": second["id"]})).status_code, 409)
+        url = f"/api/sales/orders/{order['id']}/"
+        self.assertEqual(self.client.get(url).json()["sales_order"]["shipping_address"], other)
+        edited = self.request("patch", url, dict(body, items_only=True, expected_revision=order["draft_revision"]), "items")
+        self.assertEqual(edited.json()["sales_order"]["shipping_address"], other)
+        self.assertIsNone(self.create_order("no-default", body).json()["sales_order"]["shipping_address"])
+
+    def test_shipping_permissions_ownership_and_atomic_save(self):
+        customer = Customer.objects.create(name="甲")
+        path = f"/api/sales/customers/{customer.id}/addresses/"
+        self.login(self.non_staff)
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.request("post", path, self.shipping, "bad").status_code, 403)
+        other = Customer.objects.create(name="乙")
+        foreign = CustomerAddress.objects.create(customer=other, is_default=True, **self.shipping)
+        body = dict(self.body(), customer_id=customer.pk)
+        self.assertEqual(self.create_order("foreign", dict(body, shipping_address={"address_id": foreign.pk})).status_code, 409)
+        self.assertEqual(self.request("delete", f"{path}{foreign.pk}/", {}, "foreign-delete").status_code, 409)
+        for i, data in enumerate([{}, dict(self.shipping, phone=" "), dict(self.shipping, is_default=True),
+                                  dict(self.shipping, save_to_book="true")]):
+            self.assertEqual(self.create_order(f"invalid-{i}", dict(body, shipping_address=data)).status_code, 400)
+        body["shipping_address"] = dict(self.shipping, save_to_book=True, is_default=True)
+        from cigars.services import OrderServiceError
+        with unittest.mock.patch("cigars.preorders.validate_sources", side_effect=OrderServiceError("预售额度不足")):
+            self.assertEqual(self.create_order("failed", body).status_code, 400)
+        self.assertFalse(customer.addresses.exists())
+        self.assertFalse(SalesOrder.objects.exists())
+        saved = self.create_order("save", body)
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(self.create_order("save", body).json(), saved.json())
+        self.assertTrue(customer.addresses.get().is_default)
+        self.assertNotIn("shipping_address", IdempotencyRecord.objects.get(key="save").request_body)
+        self.assertNotIn(self.shipping["address"], self.client.get("/api/sales/customers/").content.decode())
+
+    def test_shipping_draft_and_guest_can_clear_without_touching_items(self):
+        from privnote.services import build_payment_data
+        draft = self.create_order(body=dict(self.body(), shipping_address=self.shipping)).json()["sales_order"]
+        self.assertEqual(draft["shipping_address"], self.shipping)
+        public = json.dumps(build_payment_data(SalesOrder.objects.get(pk=draft["id"])), ensure_ascii=False)
+        for value in self.shipping.values():
+            self.assertNotIn(value, public)
+        url = f"/api/sales/orders/{draft['id']}/shipping-address/"
+        data = dict(expected_revision=draft["draft_revision"], shipping_address=None, business_date="2026-11-01")
+        clear = self.request("post", url, data, "clear").json()["sales_order"]
+        self.assertIsNone(clear["shipping_address"])
+        self.assertEqual(clear["items"], draft["items"])
+        self.assertEqual(self.request("post", url, data, "stale").status_code, 409)
+        stale = dict(self.body(), shipping_address=self.shipping, expected_revision=draft["draft_revision"])
+        self.assertEqual(self.request("patch", f"/api/sales/orders/{draft['id']}/", stale, "old").status_code, 400)
+        self.login(self.non_staff)
+        self.assertEqual(self.request("post", url, data, "forbidden").status_code, 403)
+
+    def test_shipping_changes_lock_at_first_dispatch(self):
+        base, ship = self.prepare_dispatch()
+        path = base + "shipping-address/"
+        before = StockMovement.objects.count()
+        data = dict(shipping_address=self.shipping, expected_revision=ship["expected_revision"],
+                    business_date=ship["business_date"])
+        saved = self.request("post", path, data, "change")
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(self.request("post", path, data, "change").json(), saved.json())
+        self.assertEqual(StockMovement.objects.count(), before)
+        self.assertFalse(LedgerPosting.objects.exists())
+        self.assertEqual(self.request("post", base + "dispatch/", ship, "old").status_code, 409)
+        ship["expected_revision"] = saved.json()["sales_order"]["price_revision"]
+        partial = self.request("post", base + "dispatch/", ship, "first").json()["sales_order"]
+        self.assertEqual(partial["fulfillment_status"], "confirmed")
+        self.assertFalse(partial["can_edit_shipping_address"])
+        data.update(shipping_address=None, expected_revision=partial["price_revision"])
+        self.assertEqual(self.request("post", path, data, "locked").status_code, 409)
+        self.assertEqual(self.client.get(base).json()["sales_order"]["shipping_address"], self.shipping)
+
+    def test_shipping_cannot_be_added_after_full_dispatch_without_address(self):
+        base, ship = self.prepare_dispatch(units=1)
+        shipped = self.request("post", base + "dispatch/", ship, "full").json()["sales_order"]
+        self.assertEqual(shipped["fulfillment_status"], "shipped")
+        self.assertFalse(shipped["can_edit_shipping_address"])
+        self.assertIsNone(shipped["shipping_address"])
+        data = dict(shipping_address=self.shipping, expected_revision=shipped["price_revision"],
+                    business_date=ship["business_date"])
+        self.assertEqual(self.request("post", base + "shipping-address/", data, "locked").status_code, 409)
 
     def test_customer_charge_edit_before_dispatch_preserves_order_and_costs(self):
         from cigars.sales_reports import pending_collection_at

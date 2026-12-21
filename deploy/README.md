@@ -68,6 +68,12 @@ disabled 且 inactive 的 worker 不会被自动启用。失败报告具体阶�
 仅在核对实际证书覆盖两个域名、备份现有配置并通过 `nginx -t` 后安装。
 
 
+### 收货地址版本切换
+
+首次从 0049 升级时，部署先从已验证的提交单独提取 0050，在旧代码下新增可空字段和地址表。迁移失败会在停止商城 worker 和替换代码前中止。重试时已有的迁移文件必须与该提交一致。历史订单不会回填。
+
+更新时先保留原有 SPA 入口和样式，商城使用新构建进行预渲染。完成静态文件收集、商城检查和服务重启后，经 Gunicorn 本地就绪检查再原子切换到 CI 原始 manifest。若停在 `activate-spa`，先核对服务状态、静态资源和 `.vite/manifest.next.json`，通过同一已验证版本的 Deploy 重试。
+
 ## 二、GitHub Secrets
 
 在仓库 Settings → Secrets and variables → Actions 添加：

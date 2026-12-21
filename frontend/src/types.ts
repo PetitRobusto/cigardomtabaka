@@ -679,7 +679,24 @@ export interface SalesDispatch {
   expense: { amount: string; account_id: number; business_date: string } | null;
 }
 
+export interface ShippingAddress {
+  recipient_name: string;
+  phone: string;
+  address: string;
+}
+
+export interface CustomerAddress extends ShippingAddress {
+  id: number;
+  is_default: boolean;
+  updated_at: string;
+}
+
+export type ShippingSelection = null | { address_id: number; updated_at: string }
+  | (ShippingAddress & { save_to_book?: boolean; is_default?: boolean });
+
 export interface SalesOrder {
+  shipping_address?: ShippingAddress | null;
+  can_edit_shipping_address?: boolean;
   can_dispatch?: boolean;
   dispatches?: SalesDispatch[];
   dispatch_adjustments?: { id: number; business_date: string; operator_name: string; summary: string }[];
@@ -769,6 +786,7 @@ export interface SalesOrderListResponse {
 }
 
 export interface SalesOrderPayload {
+  shipping_address?: ShippingSelection;
   items_only?: boolean;
   expected_revision?: number;
   items: { cigar_id: number; sale_unit: string; quantity: number; unit_price: string; sale_quantity?: number; box_size?: number; fulfillment_type?: 'in_stock' | 'preorder'; source_purchase_order_id?: number }[];

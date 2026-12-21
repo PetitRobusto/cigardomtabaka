@@ -71,6 +71,30 @@ class FrontendArtifactTests(SimpleTestCase):
             install(self.artifact, self.sha, self.destination)
         self.assert_old_build()
 
+    def test_deferred_spa_keeps_old_entry_and_css_until_web_is_ready(self):
+        live = self.destination / '.vite/manifest.json'
+        live.parent.mkdir()
+        old = {'file': 'assets/app-abcd1234.js', 'css': ['assets/app-abcd1234.css'], 'isEntry': True}
+        live.write_text(json.dumps({'index.html': old}))
+        (self.destination / 'assets').mkdir()
+        for name in [old['file'], *old['css']]:
+            (self.destination / name).write_text('old content')
+        install(self.artifact, self.sha, self.destination, defer_spa=True)
+        self.assertEqual(json.loads(live.read_text())['index.html'], old)
+        for name in [old['file'], *old['css']]:
+            self.assertEqual((self.destination / name).read_text(), 'old content')
+        self.assertEqual(live.with_name('manifest.next.json').read_bytes(),
+                         (self.source / '.vite/manifest.json').read_bytes())
+
+    def test_missing_previous_spa_asset_stops_before_replacement(self):
+        live = self.destination / '.vite/manifest.json'
+        live.parent.mkdir()
+        live.write_text(json.dumps({'index.html': {'file': 'assets/missing-12345678.js'}}))
+        with self.assertRaisesRegex(ValueError, 'missing-12345678'):
+            install(self.artifact, self.sha, self.destination, defer_spa=True)
+        self.assertTrue((self.destination / 'old.js').is_file())
+        self.assertFalse(live.with_name('manifest.next.json').exists())
+
     def test_retains_old_hashed_assets_for_cached_storefront_pages(self):
         assets = self.destination / 'assets'
         assets.mkdir()

@@ -204,7 +204,7 @@ def _idempotent_command(request, command_name, handler, *, canonical_action=Fals
                         defaults={
                             'command_name': command_name,
                             'request_hash': body_hash,
-                            'request_body': body,
+                            'request_body': {k: v for k, v in body.items() if k != 'shipping_address'},
                             'response_body': {},
                             'status_code': 202,
                             'operator': operator,
@@ -584,6 +584,7 @@ def create_sales_order_command(request):
 
     def handler(body, operator, context):
         order = create_sales_order_draft(
+            shipping_address=body.get('shipping_address', ...),
             items=body.get('items'), operator=operator,
             customer_id=body.get('customer_id'),
             customer_name=str(body.get('customer_name') or '').strip(),
@@ -608,6 +609,8 @@ def update_sales_order_command(request):
 
     def handler(body, operator, context):
         order = update_sales_order_draft(
+            expected_revision=body.get('expected_revision'),
+            shipping_address=body.get('shipping_address', ...),
             sales_order_id=body.get('sales_order_id'), items=body.get('items'),
             operator=operator, customer_id=body.get('customer_id'),
             customer_name=str(body.get('customer_name') or '').strip(),

@@ -204,9 +204,19 @@ jobs:
 
             # Only publish the new SPA after its API and collected assets are live.
             DEPLOY_STAGE=activate-spa
-            curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --max-time 5 \
-              --unix-socket /run/gunicorn/gunicorn.sock -H 'Host: cigardomtabaka.com' \
-              http://localhost/api/auth/me/ -o /dev/null
+            # systemd can return before Gunicorn creates its Unix socket.
+            # curl --retry-connrefused does not retry a missing socket (ENOENT).
+            for attempt in $(seq 1 15); do
+              if status=$(curl -sS --max-time 5 --unix-socket /run/gunicorn/gunicorn.sock \
+                -H 'Host: cigardomtabaka.com' http://localhost/api/auth/me/ -o /dev/null -w '%{http_code}') && [ "$status" = 200 ]; then
+                break
+              fi
+              if [ "$attempt" -eq 15 ]; then
+                echo "Gunicorn not ready. Previous SPA entry retained."
+                exit 1
+              fi
+              sleep 1
+            done
             if [ -f static/frontend/.vite/manifest.next.json ]; then
               touch static/frontend/.vite/manifest.next.json
               mv -f static/frontend/.vite/manifest.next.json static/frontend/.vite/manifest.json

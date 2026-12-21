@@ -24,10 +24,20 @@ class StorefrontWorkerDeployTests(unittest.TestCase):
             pending = manifest.with_name('manifest.next.json')
             manifest.write_text('old')
             pending.write_text('new')
-            for status, expected in [(7, 'old'), (0, 'new')]:
-                result = subprocess.run(['bash', '-e', '-c', f'curl() {{ return {status}; }}\n' + activation],
-                                        cwd=directory, capture_output=True, text=True)
+            # A missing Unix socket exits with 7, then a warming worker may
+            # return a non-200 response before the API is ready.
+            for probe, status, attempts, expected in [
+                ('return 7', 1, 15, 'old'),
+                ('echo 503', 1, 15, 'old'),
+                ('case "$n" in 1) return 7 ;; 2) echo 503 ;; *) echo 200 ;; esac', 0, 3, 'new'),
+            ]:
+                calls = Path(directory) / 'calls'
+                calls.write_text('')
+                mock = 'sleep() { :; }\ncurl() { echo probe >> calls; n=$(wc -l < calls); ' + probe + '; }\n'
+                result = subprocess.run(['bash', '-e', '-c', mock + activation],
+                                        cwd=directory, capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(len(calls.read_text().splitlines()), attempts)
                 self.assertEqual(manifest.read_text(), expected)
                 self.assertEqual(pending.exists(), status != 0)
 

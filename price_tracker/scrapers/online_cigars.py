@@ -17,7 +17,7 @@ class OnlineCigarsScraper(PublicCatalog):
         if not currency or currency.get_text(strip=True) != 'USD':
             raise ValueError('Online-Cigars currency not confirmed as USD')
         current = doc.select_one('.pages .current')
-        rows = doc.select('tr:has(td.product-name a)')
+        rows = [row for row in doc.find_all('tr') if row.select_one('td.product-name a')]
         if not rows or not current or current.get_text(' ', strip=True).split()[-1:] != [str(page)]:
             raise ValueError('Unexpected Online-Cigars page')
         self.rows_seen += len(rows)

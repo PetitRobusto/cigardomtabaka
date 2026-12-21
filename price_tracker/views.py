@@ -1,7 +1,7 @@
 """价格跟踪系统 — DRF Views"""
 from django.db.models import Max, Window, F
 from django.db.models.functions import RowNumber
-from .offers import offer_urls
+from .offers import mismatched_offer, offer_urls
 from django.utils import timezone
 from datetime import timedelta
 from rest_framework import viewsets, status
@@ -259,7 +259,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             if len(snaps) < 2:
                 continue
             latest, prev = snaps[0], snaps[1]
-            if event_time(latest) < cutoff:
+            if event_time(latest) < cutoff or mismatched_offer(latest) or mismatched_offer(prev):
                 continue
 
             # Safety: both prices must be positive, and old price must be meaningful

@@ -11,6 +11,9 @@ import os
 import sys
 import json
 import argparse
+import hashlib
+import tempfile
+from time import monotonic
 import requests
 
 BASE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
@@ -43,7 +46,19 @@ def load_status():
     return status
 
 
-def push_source(source_slug, run=None):
+def checkpoint(status, slug, digest, count):
+    """Both CLI entry points hold the scrape lock for this entire operation."""
+    current = load_status()
+    if current != status:
+        raise ValueError('Scrape manifest changed during push')
+    current[slug].setdefault('acknowledged', {})[digest] = count
+    with tempfile.NamedTemporaryFile('w', dir=os.path.dirname(STATUS_FILE), delete=False) as file:
+        json.dump(current, file)
+    os.replace(file.name, STATUS_FILE)
+    status[slug] = current[slug]
+
+
+def push_source(source_slug, run=None, *, status=None, post=None):
     if run is None:
         run = load_status().get(source_slug)
     if not run or run.get('success') is not True or not run.get('snapshot_ids'):
@@ -82,18 +97,36 @@ def push_source(source_slug, run=None):
         if not PriceSource.objects.filter(pk=source.pk, active=True, last_scraped=observed).exists():
             return {'error': 'Superseded scrape'}
         batch = items[start:start + 500]
-        response = requests.post(
-            API_URL, json={'source_slug': source_slug, 'items': batch, 'observed_at': observed.isoformat()},
+        payload = {'source_slug': source_slug, 'items': batch, 'observed_at': observed.isoformat()}
+        digest = hashlib.sha256(json.dumps([API_URL, payload], sort_keys=True).encode()).hexdigest()
+        label = f'[{source_slug}] {start // 500 + 1}/{(len(items) + 499) // 500}'
+        if status is not None and run.get('acknowledged', {}).get(digest) == len(batch):
+            for key in ('received', 'matched', 'skipped'):
+                totals[key] += len(batch)
+            print(f'{label} confirmed earlier ({len(batch)})', flush=True)
+            continue
+        started = monotonic()
+        print(f'{label} sending {len(batch)}', flush=True)
+        response = (post or requests.post)(
+            API_URL, json=payload,
             headers={'X-API-Key': API_KEY}, timeout=120, allow_redirects=False,
         )
         if response.status_code == 404:
             return {'error': 'Price push v2 route not found. Check receiver deployment.', 'status': 404}
         response.raise_for_status()
         result = response.json()
+        if response.status_code != 200 or not isinstance(result, dict):
+            return {'error': 'Invalid push response'}
         if result.get('ok') is False:
             return {'error': 'Batch rejected', 'error_summary': result.get('error_summary', {})}
-        if result.get('ok') is not True or result.get('received') != len(batch):
+        if (result.get('ok') is not True or result.get('source') != source_slug
+                or any(type(result.get(k)) is not int or result[k] < 0 for k in totals)
+                or result['errors'] or result['received'] != len(batch)
+                or result['matched'] != len(batch) or result['created'] + result['skipped'] != len(batch)):
             return {'error': 'Invalid push acknowledgement'}
+        if status is not None:
+            checkpoint(status, source_slug, digest, len(batch))
+        print(f'{label} confirmed {len(batch)} in {monotonic() - started:.2f}s', flush=True)
         for key in totals:
             totals[key] += result[key]
     if totals['errors'] or totals['matched'] != totals['received']:
@@ -106,13 +139,13 @@ def push_source(source_slug, run=None):
     return totals
 
 
-def push_all(source_slug=None):
+def push_all(source_slug=None, *, post=None):
     status = load_status()
     slugs = [source_slug] if source_slug else list(status)
     results = {}
     for slug in slugs:
         try:
-            results[slug] = push_source(slug, status.get(slug, {}))
+            results[slug] = push_source(slug, status.get(slug, {}), status=status, post=post)
         except Exception as exc:
             results[slug] = {'error': str(exc)}
         print(f'[{slug}] {results[slug]}')
@@ -132,7 +165,8 @@ if __name__ == '__main__':
     with open(STATUS_FILE + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            results = push_all(args.source)
+            with requests.Session() as session:
+                results = push_all(args.source, post=session.post)
         except (ValueError, OSError) as exc:
             sys.exit(f'Cannot read scrape status: {exc}')
         sys.exit(1 if any('error' in r for r in results.values()) else 0)

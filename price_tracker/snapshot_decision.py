@@ -18,6 +18,18 @@ class SnapshotDecision:
     raw_data: dict = field(default_factory=dict)
 
 
+def latest_for_urls(source, urls):
+    """Preload the newest row per identity for a bounded push batch."""
+    from django.db.models import F, Window
+    from django.db.models.functions import RowNumber
+
+    rows = PriceSnapshot.objects.filter(source=source, url__in=urls).order_by().annotate(
+        position=Window(expression=RowNumber(), partition_by=['cigar_id', 'box_size', 'url'],
+                        order_by=[F('scraped_at').desc(), F('id').desc()]),
+    ).filter(position=1)
+    return {(s.cigar_id, s.box_size, s.url): s for s in rows}
+
+
 def decide_snapshot(
     *,
     source: PriceSource,
@@ -25,9 +37,18 @@ def decide_snapshot(
     box_size: int | None,
     item: ScrapedItem,
     price_cny: float | None,
+    preloaded=None,
 ) -> SnapshotDecision:
     """Return whether this item represents a new price or stock state."""
-    latest = latest_snapshot(source, cigar, box_size, item)
+    if preloaded is None:
+        latest = latest_snapshot(source, cigar, box_size, item)
+    else:
+        latest = preloaded.get((cigar.id, box_size, item.url))
+        info = extract_box_info(item)
+        if latest and info:
+            existing_info = extract_box_info_from_snapshot(latest)
+            if not existing_info or normalize_box_info(info) != normalize_box_info(existing_info):
+                latest = latest_snapshot(source, cigar, box_size, item)
     raw_data = dict(item.raw_data) if isinstance(item.raw_data, dict) else {}
 
     if latest is None:

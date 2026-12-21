@@ -2,7 +2,6 @@
 
 import logging
 from collections import defaultdict
-from django.db.models import Q
 
 logger = logging.getLogger(__name__)
 
@@ -12,30 +11,44 @@ def detect_and_mark_group(cigar_id: int, box_size: int) -> int:
     对指定 (cigar_id, box_size) 组内所有 snapshot 做 IQR 异常检测。
     返回标记为异常的条数。
     """
+    return detect_and_mark_groups({(cigar_id, box_size)})
+
+
+def detect_and_mark_groups(groups):
+    """Read only numeric fields, then apply the same IQR to each touched group."""
     from price_tracker.models import PriceSnapshot
 
-    snaps = list(
-        PriceSnapshot.objects.filter(
-            cigar_id=cigar_id,
-            box_size=box_size,
-            price_cny__isnull=False,
-        ).order_by('price_cny')
-    )
+    by_group = defaultdict(list)
+    rows = PriceSnapshot.objects.filter(
+        cigar_id__in={cid for cid, _ in groups},
+    ).order_by('price_cny').values_list('cigar_id', 'box_size', 'id', 'price_cny', 'is_anomalous')
+    for cid, size, pk, price, marked in rows.iterator():
+        if (cid, size) in groups:
+            by_group[cid, size].append((pk, price, marked))
 
-    n = len(snaps)
-    if n < 4:
-        # 样本太少，不够统计意义——全部清异常标记
-        updated = PriceSnapshot.objects.filter(
-            cigar_id=cigar_id, box_size=box_size, is_anomalous=True
-        ).update(is_anomalous=False)
-        if updated:
-            logger.info(f'[anomaly] cigar={cigar_id} box={box_size}: '
-                        f'n={n} < 4, 清除 {updated} 条异常标记')
-        return 0
+    changed = {False: [], True: []}
+    for key, observations in by_group.items():
+        prices = [price for _, price, _ in observations if price is not None]
+        bounds = _bounds(prices) if len(prices) >= 4 else None
+        for pk, price, marked in observations:
+            if bounds is None:
+                anomalous = False
+            elif price is None:
+                continue
+            else:
+                anomalous = price < bounds[0] or price > bounds[1]
+            if anomalous != marked:
+                changed[anomalous].append(pk)
+                if anomalous:
+                    logger.info('[anomaly] cigar=%s box=%s snap=%s price_cny=%.0f', *key, pk, price)
 
-    # 计算 Q1, Q3, IQR
-    prices = [s.price_cny for s in snaps]
+    for flag, ids in changed.items():
+        for pos in range(0, len(ids), 500):
+            PriceSnapshot.objects.filter(pk__in=ids[pos:pos + 500]).update(is_anomalous=flag)
+    return len(changed[True])
 
+
+def _bounds(prices):
     def percentile(data, p):
         """线性插值分位数"""
         k = (len(data) - 1) * p
@@ -48,25 +61,7 @@ def detect_and_mark_group(cigar_id: int, box_size: int) -> int:
     q1 = percentile(prices, 0.25)
     q3 = percentile(prices, 0.75)
     iqr = q3 - q1
-    lower = q1 - 3 * iqr
-    upper = q3 + 3 * iqr
-
-    anomalous = 0
-    for snap in snaps:
-        is_anom = snap.price_cny < lower or snap.price_cny > upper
-        if snap.is_anomalous != is_anom:
-            snap.is_anomalous = is_anom
-            snap.save(update_fields=['is_anomalous'])
-            if is_anom:
-                anomalous += 1
-                logger.info(f'[anomaly] cigar={cigar_id} box={box_size} '
-                            f'snap={snap.id} price_cny={snap.price_cny:.0f} '
-                            f'范围=[{lower:.0f}, {upper:.0f}] → 异常')
-
-    logger.info(f'[anomaly] cigar={cigar_id} box={box_size}: '
-                f'n={n} Q1={q1:.0f} Q3={q3:.0f} IQR={iqr:.0f} '
-                f'异常={anomalous}/{n}')
-    return anomalous
+    return q1 - 3 * iqr, q3 + 3 * iqr
 
 
 def recalc_all():

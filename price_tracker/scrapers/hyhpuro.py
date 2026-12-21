@@ -94,7 +94,9 @@ def _clean_name(title: str) -> str:
     name = re.sub(r'[\s\u3000]+', ' ', name).strip()
     # 清理特殊字符
     name = name.replace('–', '-').replace('—', '-')
-    # 去掉 Tubo/Tubos 后缀（盒装数已由 _extract_box_size 提取）
+    # TUBOS 是 Bolívar Tubos No.2 等编号型号的一部分。
+    if re.match(r'^Bol[ií]var Tubos? No\.?\s*\d+\b', name, re.I):
+        return name
     name = re.sub(r'\s+Tubos?\b', '', name, flags=re.IGNORECASE).strip()
     return name
 

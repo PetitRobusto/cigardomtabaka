@@ -2,20 +2,22 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from math import isfinite
 from typing import Iterable
 
+from django.db import connection
 from django.db.models import Count
 from django.utils import timezone
 
 from .match_cache import MatchCache
-from .offers import match_offer, prepare_offer
+from .offers import canonical_url, match_offer, prepare_offer
 from .models import PriceSnapshot, PriceSource
 from .pricing import convert_to_cny
 from .scraper import BaseScraper, ScrapedItem
-from .snapshot_decision import decide_snapshot
+from .snapshot_decision import decide_snapshot, latest_for_urls
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +61,30 @@ def ingest_items(
         raise ValueError('stale observation')
     missing_identity = False
     matcher = BaseScraper(source)
-    match_cache = MatchCache.for_source(source)
+    # The API and the local scraper lock the source before ingestion.
+    # Keep imports, large catalogs and URL-less box inference sequential.
+    urls = None
+    latest = None
+    counts = Counter()
+    bounded = ((mode == 'push' and len(item_list) <= 500)
+               or (mode == 'scrape' and len(item_list) <= 2000 and all(i.url for i in item_list)))
+    if bounded and connection.in_atomic_block:
+        try:
+            counts = Counter((canonical_url(source.slug, i.url, i.raw_data, i.name), i.box_size)
+                             for i in item_list)
+        except (ValueError, TypeError, AttributeError):
+            # Malformed fields still go through normal per-item validation.
+            pass
+        else:
+            urls = {url for url, _ in counts}
+            latest = {}
+            ordered_urls = list(urls)
+            for start in range(0, len(ordered_urls), 500):
+                latest.update(latest_for_urls(source, ordered_urls[start:start + 500]))
+    match_cache = MatchCache.for_source(source, urls=urls)
+    rates = {}
+    refresh_ids = set()
+    inserts = {}
     anomaly_groups: set[tuple[int, int | None]] = set()
 
     for item in item_list:
@@ -69,6 +94,8 @@ def ingest_items(
                 _record_error(result, 'missing_name')
                 continue
 
+            if isinstance(item.raw_data, dict) and not isinstance(item.raw_data.get('box_info') or '', str):
+                raise ValueError('invalid box info')
             if not prepare_offer(source, item):
                 result.skipped += 1
                 continue
@@ -101,33 +128,42 @@ def ingest_items(
                 continue
 
             key = (cigar.id, box_size, item.url)
-            price_cny = _get_price_cny(item, source)
+            price_cny = _get_price_cny(item, source, rates)
+            # Repeated URLs with the same size can mix named and unnamed
+            # packages. Keep every read and write for these in input order.
+            use_preload = counts[item.url, box_size] == 1
             decision = decide_snapshot(
                 source=source,
                 cigar=cigar,
                 box_size=box_size,
                 item=item,
                 price_cny=price_cny,
+                preloaded=latest if use_preload else None,
             )
 
             if decision.latest and decision.latest.scraped_at > observed_at:
                 raise ValueError('older than latest observation')
-            if (mode == 'push' and decision.latest and decision.latest.scraped_at == observed_at
+            if (mode == 'push' and decision.latest
+                    and decision.latest.scraped_at == observed_at
                     and decision.should_create):
                 raise ValueError('conflicting observation at same time')
             if not decision.should_create:
                 result.skipped += 1
-                latest = decision.latest
-                raw = dict(latest.raw_data or {})
-                raw.setdefault('_event_at', latest.scraped_at.isoformat())
+                existing = decision.latest
+                raw = dict(existing.raw_data or {})
+                raw.setdefault('_event_at', existing.scraped_at.isoformat())
                 raw['_match_name'] = item.name
-                PriceSnapshot.objects.filter(pk=latest.pk).update(scraped_at=observed_at, raw_data=raw)
-                result.snapshot_ids[key] = latest.pk
+                if use_preload and raw == existing.raw_data:
+                    if existing.scraped_at != observed_at:
+                        refresh_ids.add(existing.pk)
+                else:
+                    PriceSnapshot.objects.filter(pk=existing.pk).update(scraped_at=observed_at, raw_data=raw)
+                result.snapshot_ids[key] = existing.pk
                 continue
 
-            decision.raw_data.pop('_event_at', None)
+            decision.raw_data['_event_at'] = observed_at.isoformat()
             decision.raw_data['_match_name'] = item.name
-            snap = PriceSnapshot.objects.create(
+            snap = PriceSnapshot(
                 source=source,
                 cigar=cigar,
                 price=item.price,
@@ -142,8 +178,12 @@ def ingest_items(
                 scraped_at=timezone.now(),
                 raw_data=decision.raw_data,
             )
-            PriceSnapshot.objects.filter(pk=snap.pk).update(scraped_at=observed_at)
-            result.snapshot_ids[key] = snap.pk
+            if use_preload and connection.features.can_return_rows_from_bulk_insert:
+                inserts[key] = snap
+            else:
+                snap.save(force_insert=True)
+                PriceSnapshot.objects.filter(pk=snap.pk).update(scraped_at=observed_at)
+                result.snapshot_ids[key] = snap.pk
             result.created += 1
             anomaly_groups.add((cigar.id, box_size))
         except Exception as exc:
@@ -151,6 +191,14 @@ def ingest_items(
             result.errors += 1
             _increment_error(result, type(exc).__name__)
 
+    if inserts:
+        PriceSnapshot.objects.bulk_create(list(inserts.values()))
+        for key, snap in inserts.items():
+            result.snapshot_ids[key] = snap.pk
+            refresh_ids.add(snap.pk)  # override auto_now_add with the observation time
+    refresh = list(refresh_ids)
+    for start in range(0, len(refresh), 500):
+        PriceSnapshot.objects.filter(pk__in=refresh[start:start + 500]).update(scraped_at=observed_at)
     result.complete = run_delisting and not result.errors and not missing_identity
     if mode == 'scrape' and result.snapshot_ids and result.complete:
         from .delisting import detect_delistings
@@ -161,7 +209,13 @@ def ingest_items(
         result.delisted = delisting_result['newly_delisted']
         result.repeated_delistings = delisting_result['retried']
 
-    if anomaly_groups:
+    if urls is not None and len(anomaly_groups) > 1:
+        from .anomaly import detect_and_mark_groups
+
+        groups = list(anomaly_groups)
+        for start in range(0, len(groups), 250):
+            detect_and_mark_groups(set(groups[start:start + 250]))
+    elif anomaly_groups:
         from .anomaly import detect_and_mark_group
 
         for cigar_id, box_size in anomaly_groups:
@@ -229,7 +283,7 @@ def _resolve_box_size(cigar, item: ScrapedItem, mode: str, result: IngestionResu
     return _SKIP_ITEM
 
 
-def _get_price_cny(item: ScrapedItem, source: PriceSource) -> float | None:
+def _get_price_cny(item: ScrapedItem, source: PriceSource, rates=None) -> float | None:
     price_cny = getattr(item, 'price_cny', None)
     if price_cny is None and isinstance(item.raw_data, dict):
         price_cny = item.raw_data.get('price_cny')
@@ -238,7 +292,7 @@ def _get_price_cny(item: ScrapedItem, source: PriceSource) -> float | None:
     if item.price is None:
         return None
     currency = getattr(item, 'currency', None) or source.currency or 'USD'
-    return convert_to_cny(item.price, currency)
+    return convert_to_cny(item.price, currency, rates=rates)
 
 
 def _record_error(result: IngestionResult, error_type: str) -> None:

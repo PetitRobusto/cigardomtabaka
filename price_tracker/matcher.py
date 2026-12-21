@@ -19,6 +19,7 @@
 
 import re
 import unicodedata
+from functools import lru_cache
 import logging
 from typing import Optional
 try:
@@ -64,6 +65,7 @@ def _ensure_brand_map():
 
 # ── 工具函数（基础，先定义） ──────────────────────────────
 
+@lru_cache(maxsize=4096)
 def _basic_normalize(s: str) -> str:
     """基础归一化：小写 + 去空格 + 去标点 + 去重音（用于品牌比较）"""
     if not s:
@@ -150,6 +152,7 @@ def _transliterate_greek(s: str) -> str:
     return ''.join(GREEK_TO_LATIN.get(c, c) for c in s)
 
 
+@lru_cache(maxsize=4096)
 def normalize(s: str) -> str:
     """
     完整归一化管线：去重音、去希腊字母、去前缀、修正拼写、统一编号格式。
@@ -221,6 +224,7 @@ def normalize(s: str) -> str:
     return result
 
 
+@lru_cache(maxsize=4096)
 def normalize_plural(s: str) -> str:
     """归一化 + 单复数统一（检查所有词，不只最后一个）"""
     n = normalize(s)
@@ -235,6 +239,7 @@ def normalize_plural(s: str) -> str:
     return n
 
 
+@lru_cache(maxsize=4096)
 def strip_brand(name: str) -> str:
     """
     从爬虫品名中剥离品牌前缀（支持循环剥离，处理品牌名重复的情况）。
@@ -691,7 +696,7 @@ def _token_fuzzy_match(stripped: str, qs, brand_filter) -> Optional:
 
     best = None
     best_score = 0
-    for cigar in qs.only('id', 'english_name', 'brand', 'status', 'name'):
+    for cigar in qs:
         if not cigar.english_name or not brand_filter(cigar):
             continue
         db_norm = normalize(cigar.english_name)
@@ -716,6 +721,7 @@ def match_cigar(
     brand_hint: Optional[str] = None,
     source_name: str = '',
     prefer_current: bool = True,
+    catalog=None,
 ) -> Optional:
     """
     主入口：将爬虫抓到的品名匹配到 Cigar 模型。
@@ -802,22 +808,24 @@ def match_cigar(
             logger.debug(f'[exact{tag}] {name} → {best.english_name} ({best.status})')
         return best
 
-    qs = Cigar.objects.all()
+    qs = catalog if catalog is not None else Cigar.objects.only(
+        'id', 'english_name', 'brand', 'status', 'name', 'release_type')
 
     if prefer_current:
-        current_qs = qs.filter(status='Current')
-        match = _exact_scan(current_qs.only('id','english_name','brand','status','name'))
+        current_qs = (qs.filter(status='Current') if catalog is None
+                      else (c for c in qs if c.status == 'Current'))
+        match = _exact_scan(current_qs)
         if match:
             return match
 
-    match = _exact_scan(qs.only('id','english_name','brand','status','name'), tag='-all')
+    match = _exact_scan(qs, tag='-all')
     if match:
         return match
 
     # ── 策略 2: RapidFuzz 主力模糊匹配 ──
     if HAS_RAPIDFUZZ and clean_norm and not fragile:
         candidates = []
-        for cigar in qs.only('id','english_name','brand','status','name','release_type'):
+        for cigar in qs:
             if not cigar.english_name or not _brand_match(cigar):
                 continue
             db_norm = normalize(cigar.english_name)

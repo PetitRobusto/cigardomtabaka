@@ -2,6 +2,7 @@
 from django.utils import timezone
 
 from .models import PriceSnapshot
+from .offers import mismatched_offer
 
 
 def detect_delistings(source, scraped_combos, *, observed_at=None, snapshot_ids=None):
@@ -25,13 +26,13 @@ def detect_delistings(source, scraped_combos, *, observed_at=None, snapshot_ids=
         previous = history.filter(scraped_date=day)
 
     seen = set()
-    for prev in previous.order_by('-scraped_at', '-id'):
+    for prev in previous.select_related('source', 'cigar').order_by('-scraped_at', '-id'):
         key = (prev.cigar_id, prev.box_size, prev.url)
         if key in seen or key in scraped_combos or key[:2] in scraped_combos:
             continue
         seen.add(key)
         pending = (prev.raw_data or {}).get('_pending_delisting') is True
-        if not prev.in_stock and not pending:
+        if (not prev.in_stock and not pending) or mismatched_offer(prev):
             continue
         latest = history.filter(cigar_id=prev.cigar_id, box_size=prev.box_size,
                                 url=prev.url).order_by('-scraped_at', '-id').first()

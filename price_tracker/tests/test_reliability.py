@@ -189,8 +189,9 @@ def test_manifest_excludes_unseen_sources_superseded_and_expired_runs(source, mo
         monkeypatch.setattr(module, 'STATUS_FILE', str(tmp_path / 'status.json'))
     monkeypatch.setattr(push_prices, 'API_KEY', 'unit-test')
     http = Mock()
+    http.return_value.status_code = 200
     monkeypatch.setattr(push_prices.requests, 'post', http)
-    http.return_value.json.return_value = dict(ok=True, received=1, matched=1, created=1, skipped=0, errors=0)
+    http.return_value.json.return_value = dict(ok=True, source=source.slug, received=1, matched=1, created=1, skipped=0, errors=0)
 
     def save(result):
         scrape._write_scrape_status({source.slug: dict(
@@ -226,9 +227,10 @@ def test_partial_catalog_keeps_baseline_and_delisting_retries_until_ack(source, 
     assert retry.repeated_delistings == 1 and retry.snapshot_ids == first.snapshot_ids
     assert event_time(source.snapshots.get(in_stock=False)) == first.observed_at
     http = Mock()
+    http.return_value.status_code = 200
     monkeypatch.setattr(push_prices, 'API_KEY', 'unit-test')
     monkeypatch.setattr(push_prices.requests, 'post', http)
-    http.return_value.json.return_value = dict(ok=True, received=2, matched=2, created=1, skipped=1, errors=0)
+    http.return_value.json.return_value = dict(ok=True, source=source.slug, received=2, matched=2, created=1, skipped=1, errors=0)
     response = push_prices.push_source(source.slug, dict(
         success=True, observed_at=retry.observed_at.isoformat(), snapshot_ids=list(retry.snapshot_ids.values())))
     assert response['matched'] == 2
@@ -276,10 +278,11 @@ def test_large_push_batches_send_disjoint_ids_with_same_observation(source, monk
     source.snapshots.update(scraped_at=at)
     ids = list(source.snapshots.values_list('pk', flat=True))
     http = Mock()
+    http.return_value.status_code = 200
     monkeypatch.setattr(push_prices, 'API_KEY', 'unit-test')
     monkeypatch.setattr(push_prices.requests, 'post', http)
     http.return_value.json.side_effect = [
-        dict(ok=True, received=n, matched=n, created=n, skipped=0, errors=0) for n in [500, 1]
+        dict(ok=True, source=source.slug, received=n, matched=n, created=n, skipped=0, errors=0) for n in [500, 1]
     ]
     result = push_prices.push_source(source.slug, dict(
         success=True, observed_at=at.isoformat(), snapshot_ids=ids))
@@ -374,4 +377,4 @@ def test_missing_receiver_stops_pushes(monkeypatch):
     push = Mock(return_value={'status': 404, 'error': 'missing endpoint'})
     monkeypatch.setattr(push_prices, 'push_source', push)
     assert push_prices.push_all()['one']['status'] == 404
-    push.assert_called_once_with('one', {})
+    push.assert_called_once_with('one', {}, status={'one': {}, 'two': {}}, post=None)

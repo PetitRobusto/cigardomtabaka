@@ -18,22 +18,26 @@ class MatchCache:
 
     def __init__(self, cache: dict[tuple[str, str], int]):
         self._cache = cache
+        self._cigars = None
         self._hits = 0
         self._misses = 0
 
     @classmethod
-    def for_source(cls, source: PriceSource) -> "MatchCache":
+    def for_source(cls, source: PriceSource, *, urls=None) -> "MatchCache":
         """Build a cache from historical snapshots for one source."""
         cache: dict[tuple[str, str], int] = {}
         products = defaultdict(set)
         ids_by_url: dict[str, set[int]] = defaultdict(set)
 
-        snapshots = PriceSnapshot.objects.filter(source=source, url__gt='').values(
-            'url',
-            'raw_data',
-            'cigar_id',
-        )
-        for snap in snapshots:
+        snapshots = PriceSnapshot.objects.filter(source=source, url__gt='').order_by().values(
+            'url', 'raw_data', 'cigar_id')
+        if urls is None:
+            rows = snapshots.iterator()
+        else:
+            urls = list(urls)
+            rows = (row for start in range(0, len(urls), 500)
+                    for row in snapshots.filter(url__in=urls[start:start + 500]).iterator())
+        for snap in rows:
             url = snap['url']
             cigar_id = snap['cigar_id']
             ids_by_url[url].add(cigar_id)
@@ -58,7 +62,10 @@ class MatchCache:
             len(cache),
             source.slug,
         )
-        return cls(cache)
+        result = cls(cache)
+        if urls is not None:
+            result._cigars = Cigar.objects.only('id').in_bulk(set(cache.values()))
+        return result
 
     def get(self, item: "ScrapedItem") -> Cigar | None:
         """Return cached cigar for an item, or None on miss/stale entries."""
@@ -74,8 +81,9 @@ class MatchCache:
             return None
 
         try:
-            cigar = Cigar.objects.get(id=cigar_id)
-        except Cigar.DoesNotExist:
+            cigar = (self._cigars[cigar_id] if self._cigars is not None
+                     else Cigar.objects.get(id=cigar_id))
+        except (KeyError, Cigar.DoesNotExist):
             self._cache.pop(key, None)
             self._misses += 1
             logger.debug('[match-cache] stale cigar_id=%s for key=%s', cigar_id, key)

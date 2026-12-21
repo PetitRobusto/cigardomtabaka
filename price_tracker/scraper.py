@@ -31,6 +31,9 @@ class BaseScraper:
 
     def __init__(self, source: PriceSource):
         self.source = source
+        # Lazy, isolated to one ingestion run. Cache hits need no catalog scan.
+        self._catalog = Cigar.objects.only(
+            'id', 'english_name', 'brand', 'status', 'name', 'release_type', 'packagings')
         self.catalog_complete = True
 
     async def scrape_catalog(self) -> list[ScrapedItem]:
@@ -47,6 +50,7 @@ class BaseScraper:
             item.name,
             source_name=self.source.name,
             brand_hint=brand_hint,
+            catalog=self._catalog,
         )
         
         if not cigar:
@@ -88,6 +92,7 @@ def match_cigar_by_name(
     scraped_name: str,
     source_name: str = '',
     brand_hint: Optional[str] = None,
+    *, catalog=None,
 ) -> Optional[Cigar]:
     """
     薄封装：转发给 price_tracker.matcher.match_cigar()
@@ -112,6 +117,7 @@ def match_cigar_by_name(
         brand_hint=brand_hint,
         source_name=source_name,
         prefer_current=True,
+        catalog=catalog,
     )
 
 

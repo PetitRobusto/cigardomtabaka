@@ -76,14 +76,19 @@ def avg_per_stick(sources: list[dict]) -> float | None:
 
 # ── CNY 换算 ────────────────────────────────────────────────────────
 
-def convert_to_cny(price: float, currency: str) -> float | None:
+def convert_to_cny(price: float, currency: str, *, rates=None) -> float | None:
     """已知币种允许参考汇率兜底，未知币种不猜算。"""
     if price is None or not currency:
         return None
     code = currency.upper()
     if code == 'CNY':
         return round(price, 2)
-    rate = ExchangeRate.get_rate(code, timezone.localdate())
+    if rates is not None and code in rates:
+        rate = rates[code]
+    else:
+        rate = ExchangeRate.get_rate(code, timezone.localdate())
+        if rates is not None:
+            rates[code] = rate
     if not rate or not isfinite(rate) or rate <= 0:
         rate = FALLBACK_RATES.get(code)
     return round(price * rate, 2) if rate else None
@@ -108,6 +113,9 @@ def current_cny(snap, rates):
 
 
 def is_stale(snap, now):
+    from .offers import mismatched_offer
+    if mismatched_offer(snap):
+        return True
     hours = max(48, 2 * snap.source.scrape_interval_hours)
     if snap.source.slug == 'lcdh_brussels' and '?variant=' not in snap.url:
         return True

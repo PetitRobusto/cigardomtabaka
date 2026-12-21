@@ -7,9 +7,20 @@ from cigars.models import Cigar
 from .matcher import _basic_normalize
 
 
+def _restore_numbered_tubos(slug, name, raw):
+    """Older HYH snapshots dropped Tubos from this numbered model."""
+    title = raw.get('title')
+    if (slug == 'hyhpuro' and isinstance(title, str) and isinstance(name, str)
+            and re.fullmatch(r'bol[ií]var no\.?2(?: \d+s)?', name, re.I)
+            and re.match(r'^bol[ií]var tubos no\.?2\b', title, re.I)):
+        return re.sub(r' no', ' Tubos No', name, count=1, flags=re.I)
+    return name
+
+
 def prepare_offer(source, item):
     raw = item.raw_data
     title = raw.get('title') or raw.get('title_original') or raw.get('coh_name') or item.name
+    item.name = _restore_numbered_tubos(source.slug, item.name, raw)
     if source.slug == 'hyhpuro' and ('品鉴装' in title or '组合包' in title or '&' in item.name):
         return False
     if '品鉴包' in title or re.search(r'\b(?:sampler|assortment)\b', title, re.I):
@@ -61,6 +72,57 @@ def offer_urls(snapshots):
             urls[pk] = next(iter(choices))
     return urls
 
+
+# Only exact observed titles. Qualifiers for limited releases, jars and
+# special editions must survive and go through the regular matcher.
+_EXACT = {
+    **{f'partagaslineamaestra{model.lower()}': ('Partagás', model)
+       for model in ('Maestro', 'Origen', 'Rito')},
+    **{key: ('Ramón Allones', 'Allones Specially Selected') for key in (
+        'ramonallonesspeciallyselected', 'ramonallonesramonallonesspeciallyselected',
+        'ramonallonesramonallonesspeciallyselectedslb')},
+}
+_HYH_EXACT = {
+    'bolivartubosno2': ('Bolívar', 'Bolívar Tubos No.2'),
+    'punchpetitcoronations': ('Punch', 'Petit Coronations'),
+    'romeoyjulietacedrosdeluxeno2': ('Romeo y Julieta', 'Cedros de Luxe No.2'),
+    'romeoyjulietacedrosdeluxeno3': ('Romeo y Julieta', 'Cedros de Luxe No.3'),
+    'joselpiedrapetitcazadores': ('José L. Piedra', 'Petit Cazadores'),
+    'montecristoswideedmundo': ('Montecristo', 'Wide Edmundo'),
+    **{f'montecristo{size.lower()}edmundo': ('Montecristo', f'{size} Edmundo')
+       for size in ('Double', 'Petit', 'Wide')},
+    **{f'romeoyjulieta{size.lower()}{spelling}': ('Romeo y Julieta', f'{size} Churchills')
+       for size in ('Short', 'Petit', 'Wide') for spelling in ('churchills', 'churchils')},
+}
+
+
+def exact_target(slug, title):
+    if not isinstance(title, str) or not title:
+        return None
+    if slug not in {'coh_china', 'cigarone', 'hyhpuro', 'lcdh_dl', 'vipcigars'}:
+        return None
+    if slug == 'hyhpuro':
+        title = re.sub(r'\s+\d+s$', '', title, flags=re.I)
+    key = _basic_normalize(title)
+    if slug == 'hyhpuro' and key in _HYH_EXACT:
+        return _HYH_EXACT[key]
+    if slug == 'vipcigars' and key == 'romeoyjulietashortchurchillstubos':
+        return 'Romeo y Julieta', 'Short Churchills'
+    return _EXACT.get(key)
+
+
+def mismatched_offer(snap):
+    raw = snap.raw_data if isinstance(snap.raw_data, dict) else {}
+    name = _restore_numbered_tubos(snap.source.slug, raw.get('_match_name'), raw)
+    target = exact_target(snap.source.slug, name)
+    if not target:
+        return False
+    brand, name = target
+    return (_basic_normalize(snap.cigar.brand) != _basic_normalize(brand)
+            or _basic_normalize(snap.cigar.english_name) != _basic_normalize(name)
+            or (brand not in {'Ramón Allones', 'Punch'} and snap.cigar.status != 'Current'))
+
+
 def _current_cigar(brand, name):
     matches = list(Cigar.objects.filter(brand__iexact=brand, english_name__iexact=name,
                                         status='Current')[:2])
@@ -69,6 +131,21 @@ def _current_cigar(brand, name):
 
 def match_offer(source, item, cache, matcher):
     raw = item.raw_data
+    target = exact_target(source.slug, item.name)
+    if target:
+        brand, model = target
+        allowed = {_basic_normalize(brand)}
+        if source.slug == 'hyhpuro':
+            allowed.add(_basic_normalize(brand.split()[0]))
+            if brand == 'Montecristo':
+                allowed.add('montecristos')
+        if raw.get('brand') and _basic_normalize(raw['brand']) not in allowed:
+            return None
+        if brand in {'Ramón Allones', 'Punch'}:
+            # Allow unique discontinued models. Catalogs differ on lifecycle status.
+            options = list(Cigar.objects.filter(brand=brand, english_name__iexact=model)[:2])
+            return options[0] if len(options) == 1 else None
+        return _current_cigar(brand, model)
     if source.slug == 'hyhpuro':
         name = re.sub(r'\s+\d+s$', '', item.name, flags=re.I)
         key = _basic_normalize(name)

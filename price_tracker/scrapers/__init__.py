@@ -17,14 +17,13 @@ def register_scraper(slug: str):
 def get_scraper(slug: str) -> type[BaseScraper] | None:
     """按 slug 获取爬虫类"""
     # 懒加载：首次访问时导入所有爬虫模块
-    if not _registry:
+    if slug not in _registry:
         _load_scrapers()
     return _registry.get(slug)
 
 
 def list_scrapers() -> list[str]:
-    if not _registry:
-        _load_scrapers()
+    _load_scrapers()
     return list(_registry.keys())
 
 

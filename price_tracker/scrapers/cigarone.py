@@ -22,14 +22,14 @@ URL 模式：
 - 路径：/dist/img/catalog/products/card/{brand}-{product}_{n}.png
 
 特殊规则：
-- 只抓 /habanos-and-more-brands/ 下的产品（跳过 offers/combo/exclusive）
+- 只抓 /cuba/ 和 /habanos-and-more-brands/ 下的产品（跳过 offers/combo/exclusive）
 - 跳过 box_size=None 且 price=None 的空行
 - 价格格式：瑞士千分位（4'310.00 → 4310.00）
 """
 import re
 import logging
 from typing import Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from . import register_scraper
 from ..scraper import BaseScraper, ScrapedItem
@@ -75,7 +75,7 @@ def _parse_ch_price(text: str) -> Optional[float]:
     if not text:
         return None
     # 去除非数字字符（保留小数点）
-    cleaned = text.replace("'", '').replace(',', '').replace('CHF', '').strip()
+    cleaned = text.replace("'", '').replace('’', '').replace(',', '').replace('CHF', '').strip()
     try:
         return float(cleaned)
     except (ValueError, TypeError):
@@ -84,7 +84,7 @@ def _parse_ch_price(text: str) -> Optional[float]:
 
 def _extract_box_size(text: str) -> Optional[int]:
     """从 'Box of 20' / 'Cabinet of 25' 等文本提取支数"""
-    m = re.search(r'(?:Box|Cabinet|Pack|Tin|Bundle)\s+of\s+(\d+)', text, re.IGNORECASE)
+    m = re.search(r'(?:Box|Cabinet|Pack|Tin|Bundle|Cube|Jar)\s+of\s+(\d+)', text, re.IGNORECASE)
     if m:
         return int(m.group(1))
     return None
@@ -117,8 +117,10 @@ class CigarOneScraper(BaseScraper):
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for brand_name, result in zip(BRAND_SLUGS.keys(), results):
                 if isinstance(result, Exception):
-                    logger.error(f'{brand_name}: {result}')
+                    raise RuntimeError(f'{brand_name}: catalog incomplete') from result
                 else:
+                    if not result:
+                        self.catalog_complete = False
                     all_items.extend(result)
                     logger.info(f'{brand_name}: {len(result)} products')
 
@@ -151,8 +153,7 @@ class CigarOneScraper(BaseScraper):
             resp.raise_for_status()
             return self._parse_html(resp.text, brand_name, url)
         except Exception as e:
-            logger.error(f'{brand_name}: {e}')
-            return []
+            raise RuntimeError(f'{brand_name}: fetch failed') from e
 
     def _parse_html(self, html: str, brand_name: str, base_url: str) -> list[ScrapedItem]:
         from bs4 import BeautifulSoup
@@ -181,8 +182,10 @@ class CigarOneScraper(BaseScraper):
         if not url.startswith('http'):
             url = urljoin(BASE_URL, url)
 
-        # 只抓 /habanos-and-more-brands/ 的产品
-        if '/habanos-and-more-brands/' not in url:
+        link = urlsplit(url)
+        paths = ('/cuba/', '/habanos-and-more-brands/', '/special-habanos/aged/',
+                 '/cigarone-exclusive/premium-sticks/', '/cigarone-exclusive/habanos-packs/')
+        if link.hostname not in {'cigarone.com', 'www.cigarone.com'} or not link.path.startswith(paths):
             logger.debug(f'Skip non-brand: {title} ({url})')
             return None
 
@@ -198,6 +201,9 @@ class CigarOneScraper(BaseScraper):
                 box_size = bs
                 break
 
+        if any(txt.strip().lower() in {'stick', 'single', 'single cigar'} for txt in col_texts):
+            box_size = 1
+
         # 价格提取
         price = None
         original_price = None
@@ -205,7 +211,7 @@ class CigarOneScraper(BaseScraper):
         if strike_el:
             original_price = _parse_ch_price(strike_el.get_text(strip=True))
 
-        discount_el = row.find(class_='price-discounted')
+        discount_el = row.select_one('strong .price-discounted') or row.find(class_='price-discounted')
         if discount_el:
             price = _parse_ch_price(discount_el.get_text(strip=True))
 
@@ -224,9 +230,12 @@ class CigarOneScraper(BaseScraper):
         # 库存：有 .add-to-cart 按钮 = 有货
         has_cart = row.find(class_='add-to-cart') is not None
 
-        # 无盒装数且无价格 → 跳过（空行/header行）
-        if box_size is None and price is None:
-            logger.debug(f'Skip empty row: {title}')
+        sold_out = 'out of stock' in row.get_text(' ', strip=True).lower()
+        if has_cart == sold_out or (has_cart and price is None):
+            self.catalog_complete = False
+            return None
+        if box_size is None:
+            self.catalog_complete = False
             return None
 
         # 构建完整品名

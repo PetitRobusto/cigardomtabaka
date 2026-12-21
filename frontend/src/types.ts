@@ -74,6 +74,7 @@ export interface Variant {
   max_price?: number | null;
   record_count?: number;
   in_stock?: boolean;
+  stale?: boolean;
   delisted?: boolean;
   scraped_at?: string;
 }
@@ -125,6 +126,7 @@ export interface CigarListItem {
     currency: string;
     box_size: number | null;
     in_stock: boolean;
+    stale?: boolean;
     delisted?: boolean;
     anomaly?: PriceAnomaly | null;
     url: string;

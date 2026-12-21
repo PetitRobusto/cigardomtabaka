@@ -41,7 +41,7 @@ def test_parse_product_keeps_chf_price(scraper):
     assert item.raw_data['display_price'] == 2850.0
 
 
-def test_parse_product_normalizes_eur_display_to_chf(scraper):
+def test_parse_product_preserves_eur_display_price(scraper):
     item = scraper._parse_product(
         {
             'title': 'San Cristóbal De La Habana 20 Aniversario LCDH Vintage (20)',
@@ -53,8 +53,8 @@ def test_parse_product_normalizes_eur_display_to_chf(scraper):
     )
 
     assert item is not None
-    assert item.price == 2850.0
-    assert item.currency == 'CHF'
+    assert item.price == 3163.5
+    assert item.currency == 'EUR'
     assert item.raw_data['display_currency'] == 'EUR'
     assert item.raw_data['display_price'] == 3163.5
 

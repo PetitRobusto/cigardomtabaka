@@ -2,9 +2,9 @@
 """将本地价格数据推送到生产服务器 API
 
 用法:
-  python3 tools/push_prices.py                 # 全量推送所有活跃 source
+  python3 tools/push_prices.py                 # 推送本轮已确认的来源
   python3 tools/push_prices.py -s coh_china    # 推送指定 source
-  python3 tools/push_prices.py -a              # 同上（全量）
+  python3 tools/push_prices.py -a              # 同上
   python3 tools/push_prices.py -a --after-scrape  # 只推爬取成功的源
 """
 import os
@@ -20,133 +20,119 @@ sys.path.insert(0, BASE_DIR)
 from dotenv import load_dotenv
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 
+os.environ['DJANGO_DEBUG'] = 'True'
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'cigardomtabaka_backend.settings')
 import django
 django.setup()
 
 from price_tracker.models import PriceSource, PriceSnapshot
-from django.db.models import Max
+from datetime import datetime, timedelta
+from django.utils import timezone
+from price_tracker.presentation import product_name
 
-API_URL = "https://cigardomtabaka.com/api/prices/push-bulk/"
+API_URL = "https://cigardomtabaka.com/api/prices/push-bulk-v2/"
 API_KEY = os.environ.get('PRICE_PUSH_API_KEY', '')
 STATUS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.scrape_status.json')
 
 
-def push_source(source_slug: str) -> dict:
-    """把指定 source 的最新快照序列化并推送到生产"""
-    source = PriceSource.objects.filter(slug=source_slug).first()
-    if not source:
-        return {'error': f'Source {source_slug} not found'}
+def load_status():
+    with open(STATUS_FILE) as file:
+        status = json.load(file)
+    if not isinstance(status, dict) or not status:
+        raise ValueError('No completed scrape')
+    return status
 
-    # 每个 (cigar, box_size) 的最新在售记录（不下架标记）
-    latest_ids = (
-        PriceSnapshot.objects
-        .filter(source=source, in_stock=True)
-        .values('cigar_id', 'box_size')
-        .annotate(max_id=Max('id'))
-        .values_list('max_id', flat=True)
-    )
-    snapshots = PriceSnapshot.objects.filter(id__in=latest_ids).select_related('cigar')
 
+def push_source(source_slug, run=None):
+    if run is None:
+        run = load_status().get(source_slug)
+    if not run or run.get('success') is not True or not run.get('snapshot_ids'):
+        return {'error': 'No successful scrape for this source'}
+    source = PriceSource.objects.filter(slug=source_slug, active=True).first()
+    observed = datetime.fromisoformat(run['observed_at'])
+    if not source or source.last_scraped != observed:
+        return {'error': 'Scrape superseded or source inactive'}
+    ids = run['snapshot_ids']
+    snapshots = PriceSnapshot.objects.filter(
+        source=source, id__in=ids, scraped_at=observed,
+    ).select_related('cigar').order_by('id')
     items = []
-    for snap in snapshots.iterator():
-        name_for_push = (
-            snap.raw_data.get('title_original')
-            or snap.raw_data.get('product_name')
-            or snap.raw_data.get('title')
-            or snap.cigar.english_name
-            or snap.cigar.name
-            or ''
-        )
+    pending = []
+    for snap in snapshots:
+        raw = dict(snap.raw_data or {})
+        if raw.pop('_pending_delisting', False):
+            pending.append(snap)
+        raw.pop('_event_at', None)
+        raw.pop('price_cny', None)
         items.append({
-            'name': name_for_push,
-            'price': snap.price,
-            'original_price': snap.original_price,
-            'price_cny': snap.price_cny,
-            'currency': snap.currency,
-            'box_size': snap.box_size if snap.box_size != 0 else None,
-            'url': snap.url or '',
-            'in_stock': snap.in_stock,
-            'raw_data': snap.raw_data or {},
+            'name': raw.pop('_match_name', '') or product_name(snap) or snap.cigar.english_name or snap.cigar.name,
+            'price': snap.price, 'original_price': snap.original_price,
+            'currency': snap.currency, 'box_size': snap.box_size, 'box_price': snap.box_price,
+            'url': snap.url, 'in_stock': snap.in_stock, 'raw_data': raw,
         })
+    if len(items) != len(ids):
+        return {'error': 'Incomplete or superseded snapshot set'}
+    if not API_KEY:
+        return {'error': 'PRICE_PUSH_API_KEY missing'}
 
-    if not items:
-        return {'error': f'No snapshots for {source_slug}'}
+    totals = dict(received=0, matched=0, created=0, skipped=0, errors=0)
+    for start in range(0, len(items), 500):
+        if not timedelta(0) <= timezone.now() - observed <= timedelta(minutes=45):
+            return {'error': 'Scrape outside freshness window'}
+        if not PriceSource.objects.filter(pk=source.pk, active=True, last_scraped=observed).exists():
+            return {'error': 'Superseded scrape'}
+        batch = items[start:start + 500]
+        response = requests.post(
+            API_URL, json={'source_slug': source_slug, 'items': batch, 'observed_at': observed.isoformat()},
+            headers={'X-API-Key': API_KEY}, timeout=120, allow_redirects=False,
+        )
+        if response.status_code == 404:
+            return {'error': 'Price push v2 route not found. Check receiver deployment.', 'status': 404}
+        response.raise_for_status()
+        result = response.json()
+        if result.get('ok') is False:
+            return {'error': 'Batch rejected', 'error_summary': result.get('error_summary', {})}
+        if result.get('ok') is not True or result.get('received') != len(batch):
+            return {'error': 'Invalid push acknowledgement'}
+        for key in totals:
+            totals[key] += result[key]
+    if totals['errors'] or totals['matched'] != totals['received']:
+        totals['error'] = 'Some observations were not accepted'
+    else:
+        for snap in pending:
+            raw = dict(snap.raw_data)
+            raw.pop('_pending_delisting', None)
+            PriceSnapshot.objects.filter(pk=snap.pk, scraped_at=observed).update(raw_data=raw)
+    return totals
 
-    print(f'[{source_slug}] Pushing {len(items)} items...')
 
-    resp = requests.post(
-        API_URL,
-        json={'source_slug': source_slug, 'items': items},
-        headers={'X-API-Key': API_KEY, 'Content-Type': 'application/json'},
-        timeout=120,
-        proxies={'http': None, 'https': None},
-    )
-    resp.raise_for_status()
-    result = resp.json()
-    err_summary = result.get('error_summary', {})
-    err_str = ', '.join(f'{k}:{v}' for k, v in err_summary.items()) if err_summary else 'none'
-    print(f'[{source_slug}] OK: received={result.get("received")} '
-          f'matched={result.get("matched")} created={result.get("created")} '
-          f'skipped={result.get("skipped")} delisted={result.get("delisted")} '
-          f'errors={result.get("errors", 0)} [{err_str}]')
-    return result
-
-
-def push_all(skip_slugs: set = None) -> dict:
-    """推送所有活跃 source，跳过 skip_slugs 中的源"""
+def push_all(source_slug=None):
+    status = load_status()
+    slugs = [source_slug] if source_slug else list(status)
     results = {}
-    base_skip = {'egm', 'ihavanas'}
-    if skip_slugs:
-        base_skip |= skip_slugs
-
-    for source in PriceSource.objects.filter(active=True).exclude(slug__in=base_skip):
+    for slug in slugs:
         try:
-            results[source.slug] = push_source(source.slug)
-        except Exception as e:
-            print(f'[{source.slug}] FAILED: {e}')
-            results[source.slug] = {'error': str(e)}
+            results[slug] = push_source(slug, status.get(slug, {}))
+        except Exception as exc:
+            results[slug] = {'error': str(exc)}
+        print(f'[{slug}] {results[slug]}')
+        if results[slug].get('status') == 404:
+            break
     return results
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Push price data to production')
-    parser.add_argument('--source', '-s', help='Source slug (omit for all)')
-    parser.add_argument('--all', '-a', action='store_true', help='Push all active sources')
-    parser.add_argument('--after-scrape', action='store_true',
-                        help='Only push sources that just scraped successfully (reads .scrape_status.json)')
+    parser = argparse.ArgumentParser(description='Push confirmed price observations')
+    parser.add_argument('--source', '-s')
+    parser.add_argument('--all', '-a', action='store_true')
+    parser.add_argument('--after-scrape', action='store_true', help='Always enforced')
     args = parser.parse_args()
+    import fcntl
 
-    if not API_KEY:
-        print('ERROR: PRICE_PUSH_API_KEY environment variable not set')
-        sys.exit(1)
-
-    # 读取 scrape 状态，过滤失败源
-    skip_slugs = set()
-    if args.after_scrape:
+    with open(STATUS_FILE + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            with open(STATUS_FILE) as f:
-                status = json.load(f)
-            skip_slugs = {slug for slug, s in status.items() if not s.get('success')}
-            if skip_slugs:
-                print(f'Skip failed sources: {", ".join(sorted(skip_slugs))}')
-            ok_slugs = {slug for slug, s in status.items() if s.get('success')}
-            print(f'OK sources: {len(ok_slugs)}')
-        except FileNotFoundError:
-            print('WARNING: .scrape_status.json not found, pushing all')
-        except Exception as e:
-            print(f'WARNING: failed to read status file: {e}, pushing all')
-
-    if args.source:
-        if args.source in skip_slugs:
-            print(f'ERROR: {args.source} scrape failed, skipping push')
-            sys.exit(1)
-        result = push_source(args.source)
-        if 'error' in result:
-            print(f'ERROR: {result["error"]}')
-            sys.exit(1)
-    elif args.all or (not args.source and not args.all):
-        results = push_all(skip_slugs=skip_slugs)
-        errors = sum(1 for r in results.values() if 'error' in r)
-        total_created = sum(r.get('created', 0) for r in results.values())
-        print(f'\n=== DONE: {len(results)} sources, {total_created} new, {errors} errors ===')
+            results = push_all(args.source)
+        except (ValueError, OSError) as exc:
+            sys.exit(f'Cannot read scrape status: {exc}')
+        sys.exit(1 if any('error' in r for r in results.values()) else 0)

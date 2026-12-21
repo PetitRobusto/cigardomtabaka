@@ -21,7 +21,7 @@ URL 模式：
 分页策略：
 - ?page=N 参数，超出范围会循环回绕到 page 1
 - 用 URL 去重检测回绕
-- 到空页或连续重复页停止
+- 校验当前页和总页数，空页或重复页按失败处理
 """
 import re
 import logging
@@ -31,10 +31,10 @@ from typing import Optional
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
-from curl_cffi import requests as cffi_requests
 
 from . import register_scraper
 from ..scraper import BaseScraper, ScrapedItem
+from ..matcher import extract_brand_hint
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,7 @@ def _extract_stock(text: str) -> Optional[int]:
 
 def _clean_name(title: str) -> str:
     """从双语标题中提取英文名（中文之前的部分），合并多余空格，去 Tubo 后缀"""
+    title = re.sub(r'^葡萄牙\s+(?=Ramon Allones )', '', title, flags=re.I)
     cn_match = re.search(r'[\u4e00-\u9fff]', title)
     if cn_match:
         name = title[:cn_match.start()]
@@ -100,7 +101,7 @@ def _clean_name(title: str) -> str:
 
 def _is_sampler(title: str) -> bool:
     """检测是否为保证集/多品牌包（非单款雪茄）"""
-    return bool(_SAMPLER_RE.search(title))
+    return any(word in title for word in ('品鉴包', '品鉴装', '组合包')) or bool(_SAMPLER_RE.search(title))
 
 
 @register_scraper('hyhpuro')
@@ -110,11 +111,11 @@ class HYHPUROScraper(BaseScraper):
     source_slug = 'hyhpuro'
 
     async def scrape_catalog(self) -> list[ScrapedItem]:
-        import asyncio
+        from curl_cffi import requests as cffi_requests
 
         all_items = []
         seen_urls = set()
-        consecutive_empty = 0
+        total_pages = None
 
         async with cffi_requests.AsyncSession(
             impersonate='chrome131',
@@ -136,36 +137,27 @@ class HYHPUROScraper(BaseScraper):
                         await asyncio.sleep(wait)
                         resp = await session.get(url)
                     if resp.status_code != 200:
-                        logger.error(f'Page {page}: {resp.status_code}')
-                        consecutive_empty += 1
-                        if consecutive_empty >= 2:
-                            break
-                        continue
-                    consecutive_empty = 0
+                        raise RuntimeError(f'HTTP {resp.status_code}')
 
-                    items, new_urls = self._parse_list_html(resp.text)
-
-                    if not items:
-                        consecutive_empty += 1
-                        if consecutive_empty >= 2:
-                            break
-                        continue
-                    consecutive_empty = 0
-
-                    # 回绕检测：新 URL 全部已见过 → 停止
-                    if new_urls and seen_urls.issuperset(new_urls):
-                        logger.info(f'Page {page}: all URLs already seen, stopping (wrap detected)')
-                        break
+                    soup = BeautifulSoup(resp.text, 'html.parser')
+                    current, total = self._pagination(soup)
+                    if current != page or (total_pages is not None and total_pages != total):
+                        raise RuntimeError('pagination changed or wrapped')
+                    total_pages = total
+                    items, new_urls = self._parse_list_html(soup)
+                    if not items or not new_urls or seen_urls.issuperset(new_urls):
+                        raise RuntimeError('empty or duplicate page')
 
                     seen_urls.update(new_urls)
                     all_items.extend(items)
                     logger.info(f'Page {page}: {len(items)} products (cumulative: {len(seen_urls)} URLs)')
+                    if page == total_pages:
+                        break
 
                 except Exception as e:
-                    logger.error(f'Page {page}: {e}')
-                    consecutive_empty += 1
-                    if consecutive_empty >= 2:
-                        break
+                    raise RuntimeError(f'HYHPURO page {page} failed: {e}') from e
+            else:
+                raise RuntimeError('HYHPURO pagination limit reached')
 
         # 去重：同 URL + 同 box_size 只保留有价格的那条
         seen = {}
@@ -180,9 +172,21 @@ class HYHPUROScraper(BaseScraper):
         logger.info(f'HYHPURO total: {len(unique)} unique products (from {len(all_items)} raw)')
         return unique
 
-    def _parse_list_html(self, html: str) -> tuple[list[ScrapedItem], set[str]]:
+    @staticmethod
+    def _pagination(soup):
+        current = soup.select_one('#turn_page .page_item_current')
+        total = soup.select_one('#turn_page .total_pages')
+        match = re.search(r'\d+', total.get_text()) if total else None
+        if not current or not match:
+            raise ValueError('missing pagination')
+        page, last = int(current.get_text(strip=True)), int(match.group())
+        if not 1 <= page <= last <= MAX_PAGES:
+            raise ValueError('invalid pagination')
+        return page, last
+
+    def _parse_list_html(self, html: str | BeautifulSoup) -> tuple[list[ScrapedItem], set[str]]:
         """解析列表页 HTML，返回 (items, new_urls)"""
-        soup = BeautifulSoup(html, 'html.parser')
+        soup = BeautifulSoup(html, 'html.parser') if isinstance(html, str) else html
         items = []
         new_urls = set()
 
@@ -245,6 +249,7 @@ class HYHPUROScraper(BaseScraper):
 
         # 跳过无价格产品
         if sale_price is None and original_price is None:
+            self.catalog_complete = False
             logger.debug(f'Skip no-price: {title[:50]}')
             return None, url
 
@@ -271,10 +276,7 @@ class HYHPUROScraper(BaseScraper):
         # 提取英文名
         name_clean = _clean_name(title)
 
-        # 品牌提取（从品名第一个词）
-        brand = None
-        if name_clean:
-            brand = name_clean.split()[0]
+        brand = extract_brand_hint(name_clean) or (name_clean.split()[0] if name_clean else None)
 
         return ScrapedItem(
             name=name_clean,

@@ -143,3 +143,45 @@ class PriceDetailContractTests(TestCase):
             self.assertEqual(data['product_name'], expected)
             self.assertEqual(data['scraped_name'], expected)
             self.assertIsNone(data['anomaly'])
+
+    def test_fresh_rates_do_not_rewrite_history_and_expired_quotes_do_not_compete(self):
+        from price_tracker.models import ExchangeRate
+        self.snapshot(days=4, url='https://example.com/expired')
+        self.snapshot(url='https://example.com/fresh', price=90)
+        ExchangeRate.objects.create(currency='USD', rate=7.5)
+        data = self.request('list_aggregated').data[0]
+        self.assertEqual(data['avg_per_stick_cny'], 67.5)
+        stale, fresh = self.request().data['variants']
+        self.assertTrue(stale['stale'])
+        self.assertFalse(fresh['stale'])
+        self.assertEqual(fresh['current_price_cny'], 675)
+        self.assertEqual(fresh['points'][0]['price_cny'], 700)
+        self.assertEqual(len(self.request('latest').data), 2)
+        self.source.active = False
+        self.source.save()
+        data = self.request('list_aggregated').data[0]
+        self.assertIsNone(data['avg_per_stick_cny'])
+        self.assertFalse(data['in_stock'])
+
+    def test_legacy_dl_localized_page_cannot_resurrect_a_sold_out_offer(self):
+        self.source.slug = 'lcdh_dl'
+        self.source.save()
+        self.snapshot(url='https://example.com/en_US/shop/100-test?page=3')
+        self.snapshot(url='https://example.com/shop/100-test', in_stock=False)
+        variant, = self.request().data['variants']
+        self.assertEqual(len(variant['points']), 2)
+        self.assertFalse(variant['in_stock'])
+        data = self.request('list_aggregated').data[0]
+        self.assertEqual(len(data['sources']), 1)
+        self.assertFalse(data['in_stock'])
+        self.assertIsNone(data['avg_per_stick_cny'])
+
+    def test_brussels_variant_replaces_legacy_availability_without_deleting_history(self):
+        self.source.slug = 'lcdh_brussels'
+        self.source.save()
+        self.snapshot(url='https://example.com/products/ambar')
+        self.snapshot(url='https://example.com/products/ambar?variant=33', in_stock=False)
+        variant, = self.request().data['variants']
+        self.assertEqual(len(variant['points']), 2)
+        self.assertFalse(variant['in_stock'])
+        self.assertFalse(self.request('list_aggregated').data[0]['in_stock'])

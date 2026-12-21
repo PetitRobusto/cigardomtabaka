@@ -17,4 +17,4 @@ urlpatterns = [
 # push-bulk 仅在 DEBUG=False (生产模式) 时注册
 if not settings.DEBUG:
     from .push_api import push_bulk
-    urlpatterns.append(path('push-bulk/', push_bulk, name='push_bulk'))
+    urlpatterns.append(path('push-bulk-v2/', push_bulk, name='push_bulk'))

@@ -25,6 +25,12 @@ describe('rebuilt detail presentation', () => {
     expect(html).toContain('aria-label="查看来源名称来源，核验报价"');
   });
 
+  it('retains stale quotes for review without advertising them as available', () => {
+    const html = renderToStaticMarkup(<OfferComparison variants={[{ ...quote, stale: true }]} />);
+    expect(html).toContain('报价已过期');
+    expect(html).not.toContain('最低在售价');
+  });
+
   it('keeps delisted and anomalous offers visible without minimum-price highlighting', () => {
     const html = renderToStaticMarkup(<OfferComparison variants={[
       { ...quote, delisted: true },
@@ -47,7 +53,7 @@ describe('rebuilt detail presentation', () => {
   it('Dashboard card computes only valid active unit prices and preserves card markup', () => {
     const source = { source_id: 1, source_slug: 'a', source_name: 'A', price: 100, original_price: null,
       currency: 'USD', price_cny: 700, box_size: 10, in_stock: true, url: '' };
-    const sources = [source, { ...source, price_cny: 900, source_slug: 'b' },
+    const sources = [source, { ...source, stale: true }, { ...source, price_cny: 900, source_slug: 'b' },
       { ...source, in_stock: false }, { ...source, delisted: true },
       { ...source, price_cny: -100 }, { ...source, box_size: 0 }, { ...source, price_cny: null }];
     const html = renderToStaticMarkup(<PriceCard index={0} onClick={() => {}} cigar={{

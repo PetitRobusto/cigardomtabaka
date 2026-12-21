@@ -14,6 +14,7 @@ export function unitPrice(price: unknown, boxSize: unknown): number | null {
 
 type Quote = {
   in_stock?: boolean;
+  stale?: boolean;
   delisted?: boolean;
   anomaly?: PriceAnomaly | null;
   price_cny?: number | null;
@@ -21,7 +22,7 @@ type Quote = {
 };
 
 export function eligibleQuote(quote: Quote): boolean {
-  return quote.in_stock === true && quote.delisted !== true
+  return quote.in_stock === true && !quote.stale && quote.delisted !== true
     && !quote.anomaly?.exclude_from_aggregate
     && unitPrice(quote.price_cny, quote.box_size) !== null;
 }

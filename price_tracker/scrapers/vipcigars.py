@@ -89,8 +89,10 @@ class VipCigarsScraper(BaseScraper):
             results = await asyncio.gather(*tasks, return_exceptions=True)
             for brand_name, result in zip(BRAND_SLUGS.keys(), results):
                 if isinstance(result, Exception):
-                    logger.error(f'{brand_name}: {result}')
+                    raise RuntimeError(f'{brand_name}: catalog incomplete') from result
                 else:
+                    if not result:
+                        self.catalog_complete = False
                     all_items.extend(result)
                     logger.info(f'{brand_name}: {len(result)} products')
 
@@ -98,8 +100,8 @@ class VipCigarsScraper(BaseScraper):
         seen = set()
         unique = []
         for item in all_items:
-            if item.url not in seen:
-                seen.add(item.url)
+            if (item.url, item.box_size) not in seen:
+                seen.add((item.url, item.box_size))
                 unique.append(item)
 
         logger.info(f'VIP Cigars total: {len(unique)} unique products')
@@ -113,8 +115,7 @@ class VipCigarsScraper(BaseScraper):
             resp.raise_for_status()
             return self._parse_html(resp.text, brand_name, url)
         except Exception as e:
-            logger.error(f'{brand_name}: {e}')
-            return []
+            raise RuntimeError(f'{brand_name}: fetch failed') from e
 
     def _parse_html(self, html: str, brand_name: str, base_url: str) -> list[ScrapedItem]:
         """解析 HTML 提取产品信息"""
@@ -148,7 +149,10 @@ class VipCigarsScraper(BaseScraper):
         # 库存状态：通过 button 文字判断
         button = article.find('button')
         btn_text = button.get_text(strip=True).lower() if button else ''
-        in_stock = 'add to cart' in btn_text
+        if btn_text not in {'add to cart', 'out of stock'} or not url:
+            self.catalog_complete = False
+            return None
+        in_stock = btn_text == 'add to cart'
 
         # 提取盒装规格：Box of 20, Box of 10, Cabinet of 25, Pack of 5, Tin of 20 等
         box_size = None
@@ -201,9 +205,9 @@ class VipCigarsScraper(BaseScraper):
                 except ValueError:
                     pass
 
-        # 无价格 → 强制标记售罄
-        if price_eur is None:
-            in_stock = False
+        if price_eur is None and in_stock:
+            self.catalog_complete = False
+            return None
 
         # 去掉品牌前缀得到产品名
         name = title

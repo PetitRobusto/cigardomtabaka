@@ -1,7 +1,7 @@
 """
 LCDH Nyon 爬虫 (la-casa-del-habano-nyon.com)
 瑞士雪茄店，WooCommerce + Flatsome主题
-Cloudflare防护 → 独立 headless Chromium + stealth 绕过
+访问受限时中止本次采集
 """
 import re, json, logging
 from typing import Optional
@@ -12,32 +12,28 @@ from ..scraper import BaseScraper, ScrapedItem
 logger = logging.getLogger(__name__)
 
 BASE_URL = 'https://la-casa-del-habano-nyon.com'
-NYON_EUR_TO_CHF_RATE = 0.9009009009
-
-
 def _detect_display_currency(price_text: str) -> str:
     text = (price_text or '').lower()
     if '€' in text or 'eur' in text:
         return 'EUR'
     if 'chf' in text or 'swiss' in text or 'franc' in text:
         return 'CHF'
+    if text.strip():
+        raise ValueError('Unknown Nyon currency')
     return 'CHF'
 
 
 def _parse_money(price_text: str) -> Optional[float]:
-    match = re.search(r'[\d,]+\.?\d*', (price_text or '').replace("'", ''))
+    text = re.sub(r"['’\s]", '', price_text or '')
+    match = re.search(r'\d+(?:[.,]\d+)*', text)
     if not match:
         return None
-    return float(match.group().replace(',', ''))
-
-
-def _canonicalize_nyon_price(amount: Optional[float], display_currency: str) -> Optional[float]:
-    if amount is None:
-        return None
-    if display_currency == 'EUR':
-        return round(amount * NYON_EUR_TO_CHF_RATE, 2)
-    return amount
-
+    value = match.group()
+    if re.search(r',\d{1,2}$', value):
+        value = value.replace('.', '').replace(',', '.')
+    elif re.fullmatch(r'\d{1,3}(?:\.\d{3})+', value):
+        value = value.replace('.', '')
+    return float(value.replace(',', ''))
 
 
 def _product_cards_js(root_expr: str) -> str:
@@ -50,11 +46,8 @@ def _product_cards_js(root_expr: str) -> str:
                     const cardClass = (card.className || '').toLowerCase();
                     const oosLabel = card.querySelector('.out-of-stock-label');
                     const oosBadgeText = (oosLabel?.textContent || '').trim().toLowerCase();
-                    const addToCartEl = card.querySelector('.add_to_cart_button, .add-to-cart-button');
-                    const cartText = (addToCartEl?.textContent || '').trim().toLowerCase();
                     const isOOS = cardClass.includes('out-of-stock') || cardClass.includes('outofstock')
-                        || oosBadgeText.includes('rupture') || oosBadgeText.includes('out of stock')
-                        || (cartText && !cartText.includes('add to cart') && !cartText.includes('select option'));
+                        || oosBadgeText.includes('rupture') || oosBadgeText.includes('out of stock');
                     if (!titleEl) return;
                     const delAmount = priceEl?.querySelector('del .woocommerce-Price-amount, del .amount');
                     const insAmount = priceEl?.querySelector('ins .woocommerce-Price-amount, ins .amount');
@@ -114,11 +107,11 @@ def _is_blocked_response(payload: dict) -> bool:
     status = payload.get('status')
     title = str(payload.get('title') or '').lower()
     body_head = str(payload.get('bodyHead') or '').lower()
-    if status == 429:
+    if isinstance(status, int) and status >= 400:
         return True
     blocked_text = f'{title} {body_head}'
     return (
-        '429' in blocked_text
+        bool(re.search(r'\b429\b', title))
         or 'too many requests' in blocked_text
         or 'just a moment' in blocked_text
         or 'security verification' in blocked_text
@@ -159,7 +152,7 @@ BRAND_CATEGORIES = {
 
 @register_scraper('lcdh_nyon')
 class LCDHNyonScraper(BaseScraper):
-    """LCDH Nyon 爬虫 — 优先 CDP（9222），超时则自起 Chromium + stealth"""
+    """LCDH Nyon 爬虫 — 优先 CDP（9222），超时则自起 Chromium"""
 
     source_slug = 'lcdh_nyon'
 
@@ -179,16 +172,15 @@ class LCDHNyonScraper(BaseScraper):
             )
             try:
                 page = await context.new_page()
-                await page.goto(f'{BASE_URL}/en/',
+                response = await page.goto(f'{BASE_URL}/en/',
                                wait_until='domcontentloaded', timeout=30000)
                 await page.wait_for_timeout(3000)
 
                 body = await page.locator('body').inner_text()
-                if '429' in body or 'too many requests' in body.lower():
-                    raise RuntimeError('Nyon rate limited on initial page (429)')
-                if '安全验证' in body or 'challenge' in body.lower() or 'security verification' in body.lower():
-                    logger.warning('Nyon CF 封锁')
-                    return []
+                if not response or '安全验证' in body or _is_blocked_response({
+                    'status': response.status, 'title': await page.title(), 'bodyHead': body[:800],
+                }):
+                    raise RuntimeError('Nyon catalog unavailable or blocked')
 
                 await page.evaluate('''() => {
                     document.cookie = "woocs=CHF;path=/;max-age=86400";
@@ -200,6 +192,8 @@ class LCDHNyonScraper(BaseScraper):
                 for index, (cat_slug, brand_name) in enumerate(brand_list):
                     try:
                         items = await self._scrape_brand(page, brand_name, cat_slug)
+                        if not items:
+                            self.catalog_complete = False
                         all_items.extend(items)
                         logger.info(f'  {brand_name}: {len(items)} products')
                         if index < len(brand_list) - 1:
@@ -208,7 +202,7 @@ class LCDHNyonScraper(BaseScraper):
                         err_msg = str(e)
                         if 'rate limited' in err_msg.lower() or '429' in err_msg or 'cloudflare' in err_msg.lower():
                             raise RuntimeError(err_msg) from e
-                        logger.warning(f'  {brand_name}: {err_msg[:80]}')
+                        raise RuntimeError(f'Nyon {brand_name} incomplete') from e
             finally:
                 try:
                     await context.close()
@@ -226,13 +220,17 @@ class LCDHNyonScraper(BaseScraper):
         seen = set()
         unique = []
         for item in all_items:
-            if item.url not in seen:
-                seen.add(item.url)
+            if not item.url:
+                self.catalog_complete = False
+                continue
+            key = (item.url, item.box_size)
+            if key not in seen:
+                seen.add(key)
                 unique.append(item)
         return unique
 
     async def _get_browser(self, p):
-        """获取浏览器 & 是否自管：先试 CDP（1s 超时），失败则自起 Chromium + stealth"""
+        """获取浏览器 & 是否自管：先试 CDP（1s 超时），失败则自起 Chromium"""
         import asyncio as aio
 
         # 先试 CDP
@@ -246,41 +244,7 @@ class LCDHNyonScraper(BaseScraper):
         except Exception as e:
             logger.info(f'Nyon: CDP unavailable ({e}), launching standalone Chromium')
 
-        # 回退：自起 Chromium + stealth
-        from playwright_stealth import Stealth
-        stealth = Stealth(
-            navigator_webdriver=True,
-            navigator_plugins=True,
-            navigator_languages=True,
-            navigator_platform=True,
-            navigator_vendor=True,
-            webgl_vendor=True,
-            hairline=True,
-            sec_ch_ua=True,
-            chrome_app=True,
-            chrome_csi=True,
-            chrome_load_times=True,
-            iframe_content_window=True,
-            media_codecs=True,
-            navigator_hardware_concurrency=True,
-            navigator_permissions=True,
-            navigator_user_agent_data=True,
-            error_prototype=True,
-            navigator_languages_override=('en-US', 'en'),
-            navigator_platform_override='Win32',
-            navigator_vendor_override='Google Inc.',
-            webgl_vendor_override='Intel Inc.',
-            webgl_renderer_override='Intel Iris OpenGL Engine',
-        )
-        await stealth.apply_async(p)
-        browser = await p.chromium.launch(
-            headless=True,
-            args=['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage',
-                  '--disable-blink-features=AutomationControlled',
-                  '--disable-features=AutomationControlled,EnableAutomation'],
-        )
-        logger.info('Nyon: launched standalone Chromium + stealth')
-        return browser, True
+        return await p.chromium.launch(headless=True), True
 
     async def _scrape_brand(self, page, brand_name: str, cat_slug: str) -> list[ScrapedItem]:
         """Fetch brand page via JS fetch() from already-CF-authenticated page context."""
@@ -304,12 +268,14 @@ class LCDHNyonScraper(BaseScraper):
         title = raw.get('title', '')
         price_str = raw.get('price', '')
         url = raw.get('url', '')
-        in_stock = raw.get('inStock', True)
+        in_stock = raw.get('inStock')
+        if type(in_stock) is not bool:
+            raise ValueError('Missing Nyon stock state')
         
         if not title:
             return None
-        if not price_str:
-            in_stock = False
+        if in_stock and not price_str:
+            raise ValueError('Nyon in-stock item has no price')
         
         # 去掉品牌前缀
         name = title
@@ -332,13 +298,15 @@ class LCDHNyonScraper(BaseScraper):
         
         display_currency = _detect_display_currency(price_str)
         display_price = _parse_money(price_str)
-        item_price = _canonicalize_nyon_price(display_price, display_currency)
-        item_currency = 'CHF'
+        if in_stock and not display_price:
+            raise ValueError('Invalid Nyon price')
+        item_price = display_price
+        item_currency = display_currency
 
         orig_price_str = raw.get('originalPrice', '')
         original_display_currency = _detect_display_currency(orig_price_str) if orig_price_str else display_currency
         original_display_price = _parse_money(orig_price_str) if orig_price_str else None
-        item_original_price = _canonicalize_nyon_price(original_display_price, original_display_currency)
+        item_original_price = original_display_price if original_display_currency == display_currency else None
         
         full_name = f'{brand} {name}'
         
@@ -357,6 +325,6 @@ class LCDHNyonScraper(BaseScraper):
                 'price_original': price_str,
                 'display_currency': display_currency,
                 'display_price': display_price,
-                'canonical_currency': 'CHF',
+                'original_price_text': orig_price_str,
             }
         )

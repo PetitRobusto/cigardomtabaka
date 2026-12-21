@@ -2,7 +2,13 @@
 import re
 from typing import Iterable
 
+from .models import PriceSource
 from .scraper import ScrapedItem
+
+
+def coh_source():
+    sources = PriceSource.objects.filter(active=True)
+    return sources.filter(slug='coh').first() or sources.filter(slug='coh_china').first()
 
 
 COH_SLUG_BRAND_MAP = {
@@ -105,7 +111,7 @@ def iter_coh_items(data: dict) -> tuple[list[ScrapedItem], dict[str, int]]:
                 currency=prod.get('currency') or 'USD',
                 box_size=parse_coh_box_size(box_info),
                 box_price=price,
-                in_stock=True,
+                in_stock=prod.get('in_stock', True),
                 raw_data={
                     'brand': brand_hint,
                     'coh_name': raw_name,

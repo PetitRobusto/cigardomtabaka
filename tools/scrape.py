@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""爬取所有活跃源的价格数据 → 存入本地 cigars.db。不推送！
+"""爬取所有活跃源的价格数据 → 存入本地开发库。不推送！
 
 用法:
   python3 tools/scrape.py              # 并行爬全部活跃源
@@ -18,6 +18,9 @@ import sys
 import time
 import json
 import argparse
+import tempfile
+import fcntl
+from pathlib import Path
 import urllib.error
 import urllib.request
 import concurrent.futures
@@ -25,17 +28,32 @@ import concurrent.futures
 BASE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path.insert(0, BASE_DIR)
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 
+
+def _load_scraper_credentials():
+    path = Path(__file__).with_name('.price_tracker.env')
+    if not path.exists():
+        return
+    if path.is_symlink() or path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid():
+        raise PermissionError('Private scraper config must be owner-only (chmod 600)')
+    values = dotenv_values(path, interpolate=False)
+    for key in ('COH_USERNAME', 'COH_PASSWORD', 'LCDH_DL_EMAIL', 'LCDH_DL_PW'):
+        if values.get(key):
+            os.environ.setdefault(key, values[key])
+
+
+os.environ['DJANGO_DEBUG'] = 'True'
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'cigardomtabaka_backend.settings')
 import django
 django.setup()
 
 from price_tracker.scraper import run_scrape_sync
+from price_tracker.scrapers import list_scrapers
 from price_tracker.models import PriceSource
 
-SKIP_SLUGS = {'egm', 'ihavanas'}
+SKIP_SLUGS = {'egm', 'ihavanas', 'online_cigars', 'coh'}
 SKIP_SCRAPERS = {'test'}  # 去掉测试源，防止拖慢全量爬取
 RETRY_COUNT = 1
 STATUS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.scrape_status.json')
@@ -92,21 +110,31 @@ def _write_scrape_status(results: dict) -> None:
     for slug, r in results.items():
         if isinstance(r, dict):
             status[slug] = {
-                'success': 'error' not in r,
+                'success': 'error' not in r and bool(r.get('snapshot_ids') and r.get('observed_at')),
+                'catalog_complete': r.get('catalog_complete', False),
+                'error': r.get('error'),
+                'observed_at': r.get('observed_at'),
+                'snapshot_ids': r.get('snapshot_ids', []),
+                'errors': r.get('errors', 0),
+                'error_summary': r.get('error_summary', {}),
                 'time': time.strftime('%Y-%m-%dT%H:%M:%S'),
                 'new': r.get('created', 0),
                 'matched': r.get('matched', 0),
                 'skipped': r.get('skipped', 0),
             }
-    with open(STATUS_FILE, 'w') as f:
-        json.dump(status, f, indent=2)
+    with tempfile.NamedTemporaryFile('w', dir=Path(STATUS_FILE).parent, delete=False) as f:
+        json.dump(status, f)
+    os.replace(f.name, STATUS_FILE)
+
+
+def _begin_run():
+    # Caller holds the lock. Even a local configuration error invalidates the last run.
+    _write_scrape_status({})
+    _load_scraper_credentials()
 
 
 def scrape_source(slug: str) -> dict:
     """爬取单个源，带重试。Nyon 用独立 asyncio 避免死锁。"""
-    if slug == 'lcdh_nyon':
-        return _scrape_nyon()
-
     for attempt in range(RETRY_COUNT + 1):
         try:
             result = run_scrape_sync(slug)
@@ -114,6 +142,8 @@ def scrape_source(slug: str) -> dict:
             result = {'error': str(e)}
 
         if 'error' not in result:
+            if not result.get('catalog_complete'):
+                print(f'[{slug}] 目录不完整，仅同步确认记录，未推断下架。错误 {result.get("error_summary")}')
             return result
 
         if attempt < RETRY_COUNT:
@@ -124,87 +154,6 @@ def scrape_source(slug: str) -> dict:
             return result
 
     return {'error': 'unknown'}
-
-
-def _scrape_nyon() -> dict:
-    """Nyon 爬虫：用直接 asyncio.run 避免 run_scrape_sync 的 import 链死锁"""
-    import asyncio
-    from price_tracker.scrapers import get_scraper
-    from price_tracker.ingestion import ingest_items
-
-    source = PriceSource.objects.filter(slug='lcdh_nyon', active=True).first()
-    if not source:
-        return {'error': 'lcdh_nyon source not found'}
-
-    scraper_cls = get_scraper('lcdh_nyon')
-    scraper = scraper_cls(source)
-
-    try:
-        items = asyncio.run(scraper.scrape_catalog())
-    except Exception as e:
-        return {'error': str(e), 'source': 'lcdh_nyon'}
-
-    # 先入库本地
-    result = ingest_items(source, items, mode='scrape')
-
-    # 再推送到生产（仅本轮数据，不用缓存）
-    push_result = _push_nyon_direct(source, items)
-
-    return {
-        'source': 'lcdh_nyon',
-        'total_items': len(items),
-        'matched': result.matched,
-        'created': result.created,
-        'skipped': result.skipped,
-        'marked_oos': result.delisted,
-        'pushed': push_result.get('created', 0),
-    }
-
-
-def _push_nyon_direct(source, items: list) -> dict:
-    """直接推送本轮爬取的 items 到生产 API，不查 DB 缓存"""
-    import requests
-
-    api_url = 'https://cigardomtabaka.com/api/prices/push-bulk/'
-    api_key = os.environ.get('PRICE_PUSH_API_KEY', '')
-    if not api_key:
-        print('[push] ERROR: PRICE_PUSH_API_KEY not set')
-        return {'error': 'no api key'}
-
-    payload = []
-    for item in items:
-        payload.append({
-            'name': item.name,
-            'price': item.price,
-            'original_price': item.original_price,
-            'currency': item.currency,
-            'box_size': item.box_size if item.box_size != 0 else None,
-            'url': item.url or '',
-            'in_stock': item.in_stock,
-            'raw_data': item.raw_data or {},
-        })
-
-    if not payload:
-        print('[push] No items to push')
-        return {'created': 0}
-
-    print(f'[push] Pushing {len(payload)} items (direct from scrape)...')
-    try:
-        resp = requests.post(
-            api_url,
-            json={'source_slug': source.slug, 'items': payload},
-            headers={'X-API-Key': api_key, 'Content-Type': 'application/json'},
-            timeout=120,
-        )
-        resp.raise_for_status()
-        result = resp.json()
-        print(f'[push] OK: received={result.get("received")} '
-              f'matched={result.get("matched")} created={result.get("created")} '
-              f'skipped={result.get("skipped")}')
-        return result
-    except Exception as e:
-        print(f'[push] FAILED: {e}')
-        return {'error': str(e)}
 
 
 MIN_FREE_GB = 2
@@ -231,19 +180,7 @@ def scrape_all(exclude_sources: set[str] | None = None) -> dict:
             .exclude(slug__in=SKIP_SLUGS)
             .exclude(scraper_class__in=SKIP_SCRAPERS)
         )
-        status = {}
-        for s in sources:
-            status[s.slug] = {
-                'success': False,
-                'time': time.strftime('%Y-%m-%dT%H:%M:%S'),
-                'new': 0, 'matched': 0, 'skipped': 0,
-                'error': f'disk low ({free_gb:.1f}G < {MIN_FREE_GB}G)',
-            }
-        try:
-            with open(STATUS_FILE, 'w') as f:
-                json.dump(status, f, indent=2)
-        except Exception:
-            pass
+        _write_scrape_status({s.slug: {'error': 'disk low'} for s in sources})
         return {}, len(sources)  # 返回全部失败
 
     sources = [
@@ -254,8 +191,11 @@ def scrape_all(exclude_sources: set[str] | None = None) -> dict:
     sources = [slug for slug in sources if slug not in exclude_sources]
     if not sources:
         print('无活跃爬虫源')
-        return {}, 0
+        return {}, 1
 
+    # Start slow paginated sources first within the hourly worker budget.
+    sources.sort(key=lambda slug: slug not in {'hyhpuro', 'coh_china'})
+    list_scrapers()  # load registry before starting parallel workers
     start = time.time()
     results = {}
 
@@ -311,6 +251,7 @@ def scrape_all(exclude_sources: set[str] | None = None) -> dict:
         _write_scrape_status(results)
     except Exception as e:
         print(f'⚠️  写状态文件失败: {e}')
+        errors += 1
 
     print(f'\n=== 爬取完成 ({elapsed:.0f}s) ===')
     print(f'  源: {len(results)}  新增: {total_created}  失败: {errors}')
@@ -326,15 +267,16 @@ if __name__ == '__main__':
     parser.add_argument('--exclude', action='append', default=[], help='排除指定源，可重复')
     args = parser.parse_args()
 
-    if args.source:
-        r = scrape_source(args.source)
-        ok = 'error' not in r
-        try:
+    with open(STATUS_FILE + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _begin_run()
+        if args.source:
+            free = _check_disk()
+            if free is not None and free < MIN_FREE_GB:
+                sys.exit('Insufficient disk space')
+            r = scrape_source(args.source)
             _write_scrape_status({args.source: r})
-        except Exception as e:
-            print(f'⚠️  写状态文件失败: {e}')
-        print(f'{"OK" if ok else "FAIL"}: {r}')
-        sys.exit(0 if ok else 1)
-    else:
+            print({k: v for k, v in r.items() if k != 'snapshot_ids'})
+            sys.exit(1 if 'error' in r else 0)
         _, errors = scrape_all(exclude_sources=set(args.exclude))
-        sys.exit(0 if errors == 0 else 1)
+        sys.exit(1 if errors else 0)

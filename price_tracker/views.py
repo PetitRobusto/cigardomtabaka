@@ -1,5 +1,7 @@
 """价格跟踪系统 — DRF Views"""
-from django.db.models import OuterRef, Subquery, Max, Q, Case, When, F
+from django.db.models import Max, Window, F
+from django.db.models.functions import RowNumber
+from .offers import offer_urls
 from django.utils import timezone
 from datetime import timedelta
 from rest_framework import viewsets, status
@@ -14,14 +16,31 @@ from .serializers import (
     LatestPriceSerializer,
     AggregatedCigarSerializer,
 )
-from .pricing import per_stick, avg_per_stick, convert_to_cny
+from .pricing import per_stick, avg_per_stick, current_cny, current_rates, event_time, is_stale
 from .helpers import resolve_brand_cn, get_cigar_image_url
 from .presentation import product_name, anomaly_info
 from math import isfinite
 from cigars.permissions import IsStaffUser
 
 
-# --- DRF ViewSets ---
+def _latest_ids():
+    return PriceSnapshot.objects.order_by().annotate(
+        position=Window(expression=RowNumber(), partition_by=['cigar_id', 'source_id', 'box_size', 'url'],
+                        order_by=[F('scraped_at').desc(), F('id').desc()]),
+    ).filter(position=1).values('id')
+
+
+def _current_offers(snapshots):
+    # Fold legacy pagination/locale URLs into the current identity without
+    # rewriting original links or prices on historical snapshots.
+    latest = {}
+    urls = offer_urls(snapshots)
+    for snap in snapshots:
+        key = (snap.cigar_id, snap.source_id, snap.box_size, urls[snap.id])
+        prev = latest.get(key)
+        if not prev or (snap.scraped_at, snap.id) > (prev.scraped_at, prev.id):
+            latest[key] = snap
+    return list(latest.values())
 
 
 class PriceSourceViewSet(viewsets.ReadOnlyModelViewSet):
@@ -58,14 +77,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=['get'])
     def latest(self, request):
         """所有最新价格快照 — 每款雪茄每个来源取最新一条"""
-        from django.db.models import Max
-        # 每个(cigar, source, box_size)的最新scraped_at
-        latest_ids = (
-            PriceSnapshot.objects
-            .values('cigar_id', 'source_id', 'box_size')
-            .annotate(max_id=Max('id'))
-            .values_list('max_id', flat=True)
-        )
+        latest_ids = _latest_ids()
         snapshots = (
             PriceSnapshot.objects
             .select_related('cigar', 'source')
@@ -83,33 +95,20 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
         if source_slug:
             snapshots = snapshots.filter(source__slug=source_slug)
 
-        # Pre-compute variant-level aggregates (min_price, max_price, record_count)
-        # for every (cigar_id, source_id, box_size) combination found in today's data
-        from django.db.models import Min as DMin, Max as DMax, Count as DCount
-        agg_map = {}
-        today_variants = snapshots.values('cigar_id', 'source_id', 'box_size').distinct()
-        for v in today_variants:
-            agg = PriceSnapshot.objects.filter(
-                cigar_id=v['cigar_id'],
-                source_id=v['source_id'],
-                box_size=v['box_size'],
-            ).aggregate(
-                min_p=DMin('price'),
-                max_p=DMax('price'),
-                cnt=DCount('id'),
-            )
-            agg_map[(v['cigar_id'], v['source_id'], v['box_size'])] = agg
-
-        serializer = PriceSnapshotSerializer(snapshots, many=True, context={'request': request})
-        data = serializer.data
-
-        # Attach variant-level aggregates to each snapshot
-        for item in data:
-            key = (item['cigar'], item['source'], item.get('box_size'))
-            agg = agg_map.get(key, {})
-            item['min_price'] = agg.get('min_p')
-            item['max_price'] = agg.get('max_p')
-            item['record_count'] = agg.get('cnt', 0)
+        from django.db.models import Min, Count
+        fields = ('cigar_id', 'source_id', 'box_size', 'url', 'currency')
+        agg_map = {
+            tuple(row[k] for k in fields): row for row in
+            PriceSnapshot.objects.order_by().values(*fields).annotate(
+                min_p=Min('price'), max_p=Max('price'), cnt=Count('id'))
+        }
+        now, rates = timezone.now(), current_rates()
+        snapshots = _current_offers(snapshots)
+        data = PriceSnapshotSerializer(snapshots, many=True, context={'request': request}).data
+        for snap, item in zip(snapshots, data):
+            agg = agg_map[tuple(getattr(snap, field) for field in fields)]
+            item.update(min_price=agg['min_p'], max_price=agg['max_p'], record_count=agg['cnt'],
+                        stale=is_stale(snap, now), price_cny=current_cny(snap, rates))
 
         return Response(data)
 
@@ -139,10 +138,12 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
         from cigars.models import Cigar
         cigar = snapshots[0].cigar if snapshots else Cigar.objects.filter(pk=cigar_id).first()
         brand_cn = resolve_brand_cn(cigar.brand) if cigar else None
+        now, rates = timezone.now(), current_rates()
         variants = {}
+        urls = offer_urls(snapshots)
         for snap in snapshots:
             bs = snap.box_size
-            key = (snap.source_id, bs, snap.url)
+            key = (snap.source_id, bs, urls[snap.id])
             if key not in variants:
                 variants[key] = {
                     'source_id': snap.source_id,
@@ -159,9 +160,11 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 }
             v = variants[key]
             raw = snap.raw_data if isinstance(snap.raw_data, dict) else {}
+            event = event_time(snap)
+            cny = current_cny(snap, rates)
             point = {
                 'snapshot_id': snap.id,
-                'date': snap.scraped_at.isoformat(),
+                'date': event.isoformat(),
                 'price': snap.price,
                 'original_price': snap.original_price,
                 'price_cny': snap.price_cny,
@@ -170,7 +173,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'delisted': raw.get('delisted') is True,
                 'anomaly': anomaly_info(snap),
             }
-            if cutoff is None or snap.scraped_at >= cutoff:
+            if cutoff is None or event >= cutoff:
                 v['points'].append(point)
             v['record_count'] += 1
             # Every current field comes from the same latest snapshot, including null prices.
@@ -181,12 +184,15 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'currency': snap.currency,
                 'url': snap.url or snap.source.base_url,
                 'current_price': snap.price,
-                'current_price_cny': snap.price_cny,
+                'current_price_cny': cny,
+                'stale': is_stale(snap, now),
+                'source_currency': snap.currency if snap.currency in rates else snap.source.currency,
+                'source_exchange_rate': rates.get(snap.currency, snap.source.exchange_rate),
                 'in_stock': snap.in_stock,
                 'delisted': point['delisted'],
                 'anomaly': point['anomaly'],
-                'scraped_at': point['date'],
-                'price_per_stick': per_stick(snap.price_cny, bs),
+                'scraped_at': snap.scraped_at.isoformat(),
+                'price_per_stick': per_stick(cny, bs),
             })
 
         for v in variants.values():
@@ -229,8 +235,9 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
         # Group into scrape cycles: snapshots within 5s of each other are same-cycle
         # (COH/EGM scrapers produce multiple entries per scrape — box vs stick pricing)
         groups = {}
+        urls = offer_urls(snapshots)
         for snap in snapshots:
-            key = (snap.cigar_id, snap.source_id, snap.box_size)
+            key = (snap.cigar_id, snap.source_id, snap.box_size, urls[snap.id], snap.currency)
             if key not in groups:
                 groups[key] = []
             # Skip if this snapshot belongs to a scrape cycle already represented
@@ -252,6 +259,8 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             if len(snaps) < 2:
                 continue
             latest, prev = snaps[0], snaps[1]
+            if event_time(latest) < cutoff:
+                continue
 
             # Safety: both prices must be positive, and old price must be meaningful
             price_ok = (latest.price is not None and prev.price is not None
@@ -285,7 +294,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                     'currency': latest.currency or latest.source.currency,
                     'change_pct': change_pct,
                     'change_direction': direction,
-                    'changed_at': latest.scraped_at.isoformat(),
+                    'changed_at': event_time(latest).isoformat(),
                 })
 
             if not prev.in_stock and latest.in_stock:
@@ -305,7 +314,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                     'price': latest.price,
                     'price_cny': latest.price_cny,
                     'currency': latest.currency or latest.source.currency,
-                    'restocked_at': latest.scraped_at.isoformat(),
+                    'restocked_at': event_time(latest).isoformat(),
                 })
 
         price_changes.sort(key=lambda x: x['changed_at'], reverse=True)
@@ -320,14 +329,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
     def list_aggregated(self, request):
         """Dashboard列表页聚合数据 — 每款雪茄一条，带均价/主图/来源"""
 
-        latest = (PriceSnapshot.objects
-                  .filter(cigar_id=OuterRef('cigar_id'), source_id=OuterRef('source_id'),
-                          url=OuterRef('url')).order_by('-scraped_at', '-id'))
-        # NULL is its own identity, distinct even from an explicitly invalid zero box.
-        latest_ids = (PriceSnapshot.objects.annotate(latest_id=Case(
-            When(box_size__isnull=True, then=Subquery(latest.filter(box_size__isnull=True).values('id')[:1])),
-            default=Subquery(latest.filter(box_size=OuterRef('box_size')).values('id')[:1]),
-        )).filter(id=F('latest_id')).values('id'))
+        latest_ids = _latest_ids()
         snapshots = (
             PriceSnapshot.objects
             .select_related('cigar', 'source')
@@ -342,8 +344,9 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             snapshots = snapshots.filter(cigar__brand=brand)
 
         # 2. 按雪茄聚合
+        now, rates = timezone.now(), current_rates()
         cigars_map = {}
-        for snap in snapshots:
+        for snap in _current_offers(snapshots):
             cid = snap.cigar_id
             if cid not in cigars_map:
                 brand_name = snap.cigar.brand
@@ -368,8 +371,8 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             entry = cigars_map[cid]
             currency = (snap.currency or snap.source.currency or 'USD').strip()
 
-            # Use stored snapshot conversion, matching history; never invent a fallback here.
-            price_cny = snap.price_cny
+            price_cny = current_cny(snap, rates)
+            stale = is_stale(snap, now)
 
             entry['sources'].append({
                 'source_id': snap.source_id,
@@ -379,6 +382,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'price': snap.price,
                 'original_price': snap.original_price,
                 'price_cny': price_cny,
+                'stale': stale,
                 'currency': currency,
                 'box_size': snap.box_size,
                 'in_stock': snap.in_stock,
@@ -387,7 +391,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'url': snap.url or snap.source.base_url,
             })
 
-            if snap.in_stock and not (snap.raw_data or {}).get('delisted'):
+            if not stale and snap.in_stock and not (snap.raw_data or {}).get('delisted'):
                 entry['in_stock'] = True
 
         # 3. 计算平均单支价（与详情页算法一致：
@@ -402,7 +406,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             # 均价只反映当前可售、未下架且有有效盒规的报价。
             entry['avg_per_stick_cny'] = avg_per_stick([
                 source for source in entry['sources']
-                if source['in_stock'] and not source['delisted'] and not source['anomaly']
+                if source['in_stock'] and not source['stale'] and not source['delisted'] and not source['anomaly']
                 and source['price_cny'] is not None and isfinite(source['price_cny'])
                 and source['price_cny'] > 0 and source['box_size'] and source['box_size'] > 0
             ])
@@ -434,7 +438,7 @@ class PriceAlertViewSet(viewsets.ModelViewSet):
 
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework.decorators import api_view, permission_classes
-from price_tracker.coh_import import iter_coh_items
+from price_tracker.coh_import import coh_source, iter_coh_items
 from price_tracker.ingestion import ingest_items
 
 
@@ -444,7 +448,9 @@ from price_tracker.ingestion import ingest_items
 def import_coh_bulk(request):
     """接收浏览器直接 POST 的 COH 全站数据"""
     data = request.data
-    source = PriceSource.objects.get(slug='coh')
+    source = coh_source()
+    if not source or not isinstance(data, dict):
+        return Response({'error': 'Missing COH source or invalid data'}, status=400)
 
     items, stats = iter_coh_items(data)
     result = ingest_items(source, items, mode='import', run_delisting=False)

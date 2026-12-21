@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
+from math import isfinite
 from typing import Iterable
 
 from django.db.models import Count
 from django.utils import timezone
 
 from .match_cache import MatchCache
+from .offers import match_offer, prepare_offer
 from .models import PriceSnapshot, PriceSource
 from .pricing import convert_to_cny
 from .scraper import BaseScraper, ScrapedItem
@@ -26,10 +28,14 @@ class IngestionResult:
     created: int = 0
     skipped: int = 0
     delisted: int = 0
+    repeated_delistings: int = 0
     errors: int = 0
+    complete: bool = False
     error_summary: dict[str, int] = field(default_factory=dict)
     cache_hits: int = 0
     cache_misses: int = 0
+    snapshot_ids: dict[tuple, int] = field(default_factory=dict)
+    observed_at: datetime | None = None
     unmatched: list[str] = field(default_factory=list)
 
 
@@ -40,16 +46,21 @@ def ingest_items(
     mode: str,
     run_delisting: bool = True,
     today: date | None = None,
+    observed_at: datetime | None = None,
 ) -> IngestionResult:
     """Ingest normalized scraped/pushed/imported price items."""
     item_list = list(items)
     result = IngestionResult(source=source.slug, total_items=len(item_list))
-    today = today or timezone.localdate()
+    if not item_list:
+        return result
+    observed_at = observed_at or timezone.now()
+    today = today or timezone.localdate(observed_at)
+    if source.last_scraped and observed_at < source.last_scraped:
+        raise ValueError('stale observation')
+    missing_identity = False
     matcher = BaseScraper(source)
     match_cache = MatchCache.for_source(source)
-    scraped_combos: set[tuple[int, int | None]] = set()
     anomaly_groups: set[tuple[int, int | None]] = set()
-    seen_this_run: set[tuple[int, int | None, float | None]] = set()
 
     for item in item_list:
         try:
@@ -58,9 +69,22 @@ def ingest_items(
                 _record_error(result, 'missing_name')
                 continue
 
-            cigar = match_cache.get(item)
-            if cigar is None:
-                cigar = matcher.match_cigar(item)
+            if not prepare_offer(source, item):
+                result.skipped += 1
+                continue
+            if not isinstance(item.in_stock, bool):
+                raise TypeError('invalid stock flag')
+            if item.price is None and item.in_stock:
+                result.skipped += 1
+                _record_error(result, 'missing_price')
+                continue
+            for amount in (item.price, item.original_price, item.box_price):
+                if amount is not None and (isinstance(amount, bool) or not isfinite(amount) or amount <= 0):
+                    raise ValueError('invalid price')
+            if item.box_size is not None and (type(item.box_size) is not int or item.box_size <= 0):
+                raise ValueError('invalid box size')
+            item.currency = (item.currency or source.currency).strip().upper()
+            cigar = match_offer(source, item, match_cache, matcher)
 
             if cigar is None:
                 result.skipped += 1
@@ -72,9 +96,11 @@ def ingest_items(
 
             box_size = _resolve_box_size(cigar, item, mode, result)
             if box_size is _SKIP_ITEM:
+                _increment_error(result, 'missing_box_size')
+                missing_identity = True
                 continue
 
-            scraped_combos.add((cigar.id, box_size))
+            key = (cigar.id, box_size, item.url)
             price_cny = _get_price_cny(item, source)
             decision = decide_snapshot(
                 source=source,
@@ -84,27 +110,24 @@ def ingest_items(
                 price_cny=price_cny,
             )
 
+            if decision.latest and decision.latest.scraped_at > observed_at:
+                raise ValueError('older than latest observation')
+            if (mode == 'push' and decision.latest and decision.latest.scraped_at == observed_at
+                    and decision.should_create):
+                raise ValueError('conflicting observation at same time')
             if not decision.should_create:
                 result.skipped += 1
-                # 刷新已有快照的 scraped_at，让前端显示「刚查过」而非旧日期
-                if decision.latest is not None:
-                    PriceSnapshot.objects.filter(pk=decision.latest.pk).update(
-                        scraped_at=timezone.now())
+                latest = decision.latest
+                raw = dict(latest.raw_data or {})
+                raw.setdefault('_event_at', latest.scraped_at.isoformat())
+                raw['_match_name'] = item.name
+                PriceSnapshot.objects.filter(pk=latest.pk).update(scraped_at=observed_at, raw_data=raw)
+                result.snapshot_ids[key] = latest.pk
                 continue
 
-            # 本轮去重：同 (cigar, box, price) 只入库一次
-            run_combo = (cigar.id, box_size, item.price)
-            if run_combo in seen_this_run:
-                result.skipped += 1
-                continue
-            seen_this_run.add(run_combo)
-
-            if item.price is None and item.in_stock:
-                result.skipped += 1
-                _record_error(result, 'missing_price')
-                continue
-
-            PriceSnapshot.objects.create(
+            decision.raw_data.pop('_event_at', None)
+            decision.raw_data['_match_name'] = item.name
+            snap = PriceSnapshot.objects.create(
                 source=source,
                 cigar=cigar,
                 price=item.price,
@@ -119,6 +142,8 @@ def ingest_items(
                 scraped_at=timezone.now(),
                 raw_data=decision.raw_data,
             )
+            PriceSnapshot.objects.filter(pk=snap.pk).update(scraped_at=observed_at)
+            result.snapshot_ids[key] = snap.pk
             result.created += 1
             anomaly_groups.add((cigar.id, box_size))
         except Exception as exc:
@@ -126,11 +151,15 @@ def ingest_items(
             result.errors += 1
             _increment_error(result, type(exc).__name__)
 
-    if run_delisting and scraped_combos:
+    result.complete = run_delisting and not result.errors and not missing_identity
+    if mode == 'scrape' and result.snapshot_ids and result.complete:
         from .delisting import detect_delistings
 
-        delisting_result = detect_delistings(source, scraped_combos)
+        delisting_result = detect_delistings(
+            source, set(result.snapshot_ids), observed_at=observed_at, snapshot_ids=result.snapshot_ids,
+        )
         result.delisted = delisting_result['newly_delisted']
+        result.repeated_delistings = delisting_result['retried']
 
     if anomaly_groups:
         from .anomaly import detect_and_mark_group
@@ -138,8 +167,22 @@ def ingest_items(
         for cigar_id, box_size in anomaly_groups:
             detect_and_mark_group(cigar_id, box_size)
 
-    source.last_scraped = timezone.now()
-    source.save(update_fields=['last_scraped'])
+    if result.snapshot_ids:
+        result.observed_at = observed_at
+        fields = ['last_scraped']
+        if mode == 'scrape':
+            # Carry a complete baseline through partial runs. The snapshot
+            # timestamps for unchanged offers move forward on every sighting.
+            config = dict(source.config or {})
+            if result.complete or not config.get('_catalog_since'):
+                config['_catalog_since'] = observed_at.isoformat()
+            count = len(result.snapshot_ids) - result.delisted - result.repeated_delistings
+            if result.complete or count > config.get('_catalog_size', 0):
+                config['_catalog_size'] = count
+            source.config = config
+            fields.append('config')
+        source.last_scraped = observed_at
+        source.save(update_fields=fields)
 
     result.cache_hits = match_cache.hits
     result.cache_misses = match_cache.misses
@@ -155,6 +198,11 @@ def _resolve_box_size(cigar, item: ScrapedItem, mode: str, result: IngestionResu
 
     if mode == 'push':
         return None
+    if item.url:
+        # Product URLs can contain both individual sticks and boxes. A size
+        # from another store cannot establish this offer's actual package.
+        result.skipped += 1
+        return _SKIP_ITEM
 
     known_sizes = (
         PriceSnapshot.objects

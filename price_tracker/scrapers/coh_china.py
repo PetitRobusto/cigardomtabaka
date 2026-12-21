@@ -69,34 +69,31 @@ KNOWN_BRANDS = set(BRAND_SLUGS.keys())
 # --- 凭据读取 ---
 
 def _get_credentials() -> tuple[str, str]:
-    """从环境变量或默认值读取 COH 登录凭据"""
-    # 默认凭据（环境变量可覆盖）
-    user = os.environ.get('COH_USERNAME', 'maxx789789')
-    password = os.environ.get('COH_PASSWORD', ';nykus8hvH@^h8X')
-    return user, password
+    return os.environ.get('COH_USERNAME', ''), os.environ.get('COH_PASSWORD', '')
 
 
 # --- HTML 解析（从现有 coh.py 提取，增强版） ---
 
-def _parse_coh_page(html: str, brand_name: str) -> list[ScrapedItem]:
+def _parse_coh_page(html: str, brand_name: str, missing=None) -> list[ScrapedItem]:
     """解析 COH 品牌页 HTML，提取产品列表"""
     from bs4 import BeautifulSoup
-    import unicodedata
 
     soup = BeautifulSoup(html, 'html.parser')
 
     # 优先用结构化解析：找 product_header / product_header_W 类 span
-    items = _parse_structured(soup, brand_name)
+    items = _parse_structured(soup, brand_name, missing)
     if items:
         return items
 
-    # 兜底：纯文本解析（兼容性）
+    # Text-only output lacks reliable evidence of catalog completeness.
+    if missing is not None:
+        missing.append(brand_name)
     text = soup.get_text('\n')
     lines = [l.strip() for l in text.split('\n') if l.strip()]
     return _parse_text_lines(lines, brand_name)
 
 
-def _parse_structured(soup, brand_name: str) -> list[ScrapedItem]:
+def _parse_structured(soup, brand_name: str, missing=None) -> list[ScrapedItem]:
     """结构化解析：通过 product_header span → TBODY → 第二行提取价格
 
     COH 页面结构（每个产品）：
@@ -137,52 +134,42 @@ def _parse_structured(soup, brand_name: str) -> list[ScrapedItem]:
         tr = span.find_parent('tr')
         if not tr:
             continue
-        tbody = tr.find_parent('tbody')
-        if not tbody:
-            tbody = tr.find_parent('table')  # 兜底
+        # A table may contain multiple headers. Never borrow the
+        # second row of a shared table or cross the next product header.
+        count_before = len(items)
+        for detail_tr in tr.find_next_siblings('tr'):
+            if detail_tr.select_one('span[class*="product_header"]'):
+                break
+            detail_text = detail_tr.get_text('\n')
+            if not _has_price_line(detail_text):
+                if missing is not None and re.search(r'\b(?:box|pack|bundle|single)\b', detail_text, re.I):
+                    missing.append(full_name)
+                continue
+            length_val, ring_val, box_info, price_str, box_size, price, orig_price = \
+                _extract_product_details(detail_text)
 
-        if not tbody:
-            continue
-
-        # 找到详情行（第二个 tr，或者包含价格信息的 tr）
-        all_rows = tbody.find_all('tr', recursive=False)
-        detail_tr = None
-        if len(all_rows) >= 2:
-            detail_tr = all_rows[1]  # 第二个 tr 是详情行
-        elif tbody.name == 'table':
-            # 可能价格在后续的 tr 里
-            for r in all_rows:
-                if _has_price_line(r.get_text()):
-                    detail_tr = r
-                    break
-
-        if not detail_tr:
-            continue
-
-        detail_text = detail_tr.get_text('\n')
-        length_val, ring_val, box_info, price_str, box_size, price, orig_price = \
-            _extract_product_details(detail_text)
-
-        if full_name and price is not None:
-            items.append(ScrapedItem(
-                name=full_name,
-                price=price,
-                original_price=orig_price if orig_price and orig_price != price else None,
-                box_size=box_size,
-                box_price=price,
-                url=f'{BASE_URL}/cigars-{BRAND_SLUGS.get(brand_name, brand_name.lower().replace(" ", "-"))}',
-                in_stock=True,
-                currency='USD',
-                raw_data={
-                    'brand': brand_from_page,
-                    'product': product_name,
-                    'length': length_val,
-                    'ring_gauge': ring_val,
-                    'box_info': box_info,
-                    'price_original': price_str,
-                    'source': 'coh_china',
-                },
-            ))
+            if full_name and price is not None:
+                items.append(ScrapedItem(
+                    name=full_name,
+                    price=price,
+                    original_price=orig_price if orig_price and orig_price != price else None,
+                    box_size=box_size,
+                    box_price=price,
+                    url=f'{BASE_URL}/cigars-{BRAND_SLUGS.get(brand_name, brand_name.lower().replace(" ", "-"))}',
+                    in_stock=True,
+                    currency='USD',
+                    raw_data={
+                        'brand': brand_from_page,
+                        'product': product_name,
+                        'length': length_val,
+                        'ring_gauge': ring_val,
+                        'box_info': box_info,
+                        'price_original': price_str,
+                        'source': 'coh_china',
+                    },
+                ))
+        if len(items) == count_before and missing is not None and full_name not in missing:
+            missing.append(full_name)
 
     return items
 
@@ -232,6 +219,7 @@ def _parse_text_lines(lines: list[str], brand_name: str) -> list[ScrapedItem]:
             orig_price_str = ''
 
             i += 1
+            start = i
             while i < len(lines):
                 nl = lines[i]
                 if re.match(r'^([A-Za-zÀ-ÿ][\wÀ-ÿ\.\s\'&]+?)\s*-\s*.+$', nl):
@@ -244,13 +232,11 @@ def _parse_text_lines(lines: list[str], brand_name: str) -> list[ScrapedItem]:
                     ring_val = nl
                 elif re.search(r'(\d+)\s*(Box|Pack|Bundle|Single)', nl, re.I):
                     box_info = _clean_box_info(nl)
-                elif re.search(r'\$\s*[\d,]+', nl):
-                    continue  # 价格行，后面统一收集
                 i += 1
             
             # 收集所有价格行中的全部价格
             all_price_matches = []
-            for check_line in lines:
+            for check_line in lines[start:i]:
                 if re.search(r'\$\s*[\d,]+', check_line):
                     all_price_matches.extend(re.findall(r'\$\s*([\d,]+\.?\d*)', check_line))
             if len(all_price_matches) >= 2:
@@ -286,6 +272,7 @@ def _parse_text_lines(lines: list[str], brand_name: str) -> list[ScrapedItem]:
                         'source': 'coh_china',
                     },
                 ))
+            continue
         i += 1
 
     return items
@@ -499,7 +486,6 @@ class COHChinaScraper(BaseScraper):
     COH Cigars 中国站爬虫
 
     特性：
-    - Playwright 过 Cloudflare
     - 登录凭据从环境变量读取（COH_USERNAME / COH_PASSWORD）
     - 中国站 lang=zh-CN 参数
     - 独立模块，不影响现有 coh.py
@@ -512,7 +498,7 @@ class COHChinaScraper(BaseScraper):
         self._page = browser_page  # 可选：复用已有浏览器页
 
     async def scrape_catalog(self) -> list[ScrapedItem]:
-        """独立运行：启动 Playwright + stealth，登录，遍历品牌爬取"""
+        """独立运行：连接 CDP，登录，遍历品牌爬取"""
         from playwright.async_api import async_playwright
 
         async with async_playwright() as p:
@@ -522,23 +508,24 @@ class COHChinaScraper(BaseScraper):
                 viewport={'width': 1920, 'height': 1080},
                 locale='zh-CN',
             )
-            page = await context.new_page()
-
             try:
+                page = await context.new_page()
                 # Step 1: 登录
                 logged_in = await _login_coh(page)
                 if not logged_in:
-                    logger.warning('COH 登录失败，尝试未登录爬取（可能缺省部分产品）')
+                    raise RuntimeError('COH 登录失败，未采集会员价')
 
                 # Step 2: 遍历品牌
                 all_items = []
                 for brand_name, slug in BRAND_SLUGS.items():
                     try:
                         items = await self._scrape_brand(page, brand_name, slug)
+                        if not items:
+                            self.catalog_complete = False
                         all_items.extend(items)
                         logger.info(f'COH中国 {brand_name}: {len(items)} 款')
                     except Exception as e:
-                        logger.warning(f'COH中国 {brand_name} 失败: {e}')
+                        raise RuntimeError(f'COH {brand_name} incomplete') from e
 
             finally:
                 await context.close()
@@ -547,7 +534,7 @@ class COHChinaScraper(BaseScraper):
         seen = set()
         unique = []
         for item in all_items:
-            key = (item.name, item.box_size)
+            key = (item.name, item.box_size, item.raw_data.get("box_info"))
             if key not in seen:
                 seen.add(key)
                 unique.append(item)
@@ -560,20 +547,22 @@ class COHChinaScraper(BaseScraper):
 
         for attempt in range(3):
             try:
-                await page.goto(url, wait_until='domcontentloaded', timeout=30000)
-                # 不等固定时间，改等产品数据加载（AJAX 可能慢）
-                try:
-                    await page.wait_for_selector('span.product_header', timeout=10000)
-                except Exception:
-                    # 可能该品牌真的没产品，继续解析
-                    pass
-                await page.wait_for_timeout(500)  # 200ms 兜底渲染
+                response = await page.goto(url, wait_until='domcontentloaded', timeout=30000)
+                if not response or not response.ok or 'just a moment' in (await page.title()).lower():
+                    raise RuntimeError('COH catalog unavailable')
+                # Empty categories are partial observations. Don't repeat a
+                # successful navigation three times waiting for a missing row.
+                if not await page.locator('span.product_header').count():
+                    await page.wait_for_timeout(1500)
                 html = await page.content()
-                items = _parse_coh_page(html, brand_name)
+                missing = []
+                items = _parse_coh_page(html, brand_name, missing)
+                if missing:
+                    self.catalog_complete = False
                 if items:
                     return items
                 logger.debug(f'COH中国 {brand_name}: page loaded but no products parsed')
-                await page.wait_for_timeout(2000)
+                return []
             except Exception as e:
                 if attempt < 2:
                     logger.warning(f'COH中国 {brand_name} 第{attempt+1}次失败: {e}，重试...')

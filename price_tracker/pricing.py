@@ -20,6 +20,12 @@ Usage:
     cny = convert_to_cny(price=100, currency='USD')  # → 725.0 (假设汇率 7.25)
 """
 
+from datetime import timedelta
+from math import isfinite
+
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+
 from .models import ExchangeRate
 
 # ── Fallback 汇率（DB 无数据时的兜底） ──────────────────────────────
@@ -28,7 +34,7 @@ FALLBACK_RATES = {
     'CHF': 8.0,
     'EUR': 7.8,
 }
-DEFAULT_FALLBACK = 7.0
+
 
 
 # ── 单支价 ──────────────────────────────────────────────────────────
@@ -70,15 +76,60 @@ def avg_per_stick(sources: list[dict]) -> float | None:
 
 # ── CNY 换算 ────────────────────────────────────────────────────────
 
-def convert_to_cny(price: float, currency: str) -> float:
-    """原币种价格 → 人民币（含 fallback）
-
-    优先级：DB 汇率表 → FALLBACK_RATES → DEFAULT_FALLBACK
-    """
-    if price is None:
+def convert_to_cny(price: float, currency: str) -> float | None:
+    """已知币种允许参考汇率兜底，未知币种不猜算。"""
+    if price is None or not currency:
         return None
-    result = ExchangeRate.cny_convert(price, currency)
-    if result is not None:
-        return result
-    rate = FALLBACK_RATES.get(currency.upper(), DEFAULT_FALLBACK)
-    return round(price * rate, 2)
+    code = currency.upper()
+    if code == 'CNY':
+        return round(price, 2)
+    rate = ExchangeRate.get_rate(code, timezone.localdate())
+    if not rate or not isfinite(rate) or rate <= 0:
+        rate = FALLBACK_RATES.get(code)
+    return round(price * rate, 2) if rate else None
+
+
+def current_rates():
+    rates = {'CNY': 1.0}
+    rows = ExchangeRate.objects.filter(date__lte=timezone.localdate(), rate__gt=0)
+    for currency, rate in rows.order_by('-date').values_list('currency', 'rate'):
+        if isfinite(rate):
+            rates.setdefault(currency.upper(), rate)
+    return rates
+
+
+def current_cny(snap, rates):
+    if not snap.price or snap.price <= 0 or not isfinite(snap.price):
+        return None
+    code = snap.currency.upper()
+    if code in rates:
+        return round(snap.price * rates[code], 2)
+    return snap.price_cny if code in FALLBACK_RATES else None
+
+
+def is_stale(snap, now):
+    hours = max(48, 2 * snap.source.scrape_interval_hours)
+    if snap.source.slug == 'lcdh_brussels' and '?variant=' not in snap.url:
+        return True
+    # Legacy COH category matches include known product collisions.
+    if snap.source.slug in {'coh', 'coh_china'} and '/cigars-' in snap.url and '#' not in snap.url:
+        return True
+    return not snap.source.active or snap.scraped_at < now - timedelta(hours=hours)
+
+
+def event_time(snap):
+    """A repeated observation refreshes freshness but does not move a price event."""
+    raw = snap.raw_data
+    if isinstance(raw, dict):
+        value = raw.get('_event_at')
+        if raw.get('delisted') and not snap.in_stock:
+            value = raw.get('delisted_at') or value
+        if not value:
+            return snap.scraped_at
+        try:
+            event = parse_datetime(value)
+            if event and timezone.is_aware(event) and event <= snap.scraped_at:
+                return event
+        except (TypeError, ValueError):
+            pass
+    return snap.scraped_at

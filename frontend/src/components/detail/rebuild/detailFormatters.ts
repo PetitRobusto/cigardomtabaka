@@ -12,6 +12,7 @@ export function statusOf(v: Variant): OfferStatus {
 }
 
 export function invalidReason(v: Variant): string {
+  if (v.stale) return '报价已过期或来源已停用，未参与比价';
   if (!validBox(v.box_size)) return '盒规缺失或无效，无法计算单支价';
   if (!positive(v.current_price_cny)) return '缺少有效 CNY 价格，无法统一比较';
   return '';

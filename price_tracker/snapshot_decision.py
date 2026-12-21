@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from django.utils import timezone
 
@@ -41,6 +42,12 @@ def decide_snapshot(
             raw_data['relisted_at'] = timezone.now().isoformat()
         return SnapshotDecision(True, latest, raw_data)
 
+    if bool((latest.raw_data or {}).get('delisted')) != bool(raw_data.get('delisted')):
+        return SnapshotDecision(True, latest, raw_data)
+
+    if latest.currency != item.currency or not same_money(latest.original_price, item.original_price):
+        return SnapshotDecision(True, latest, raw_data)
+
     price_same = same_money(latest.price, item.price)
 
     # Only compare CNY when push/import explicitly supplied it.
@@ -61,22 +68,13 @@ def latest_snapshot(
     item: ScrapedItem,
 ) -> PriceSnapshot | None:
     """Find the historical snapshot that represents the same product variant."""
-    base_qs = PriceSnapshot.objects.filter(source=source, cigar=cigar, box_size=box_size)
-    if not base_qs.exists():
-        return None
+    base_qs = PriceSnapshot.objects.filter(source=source, cigar=cigar, box_size=box_size, url=item.url)
 
     box_info = extract_box_info(item)
     if box_info:
-        match = find_by_box_info(base_qs, box_info)
-        if match:
-            return match
+        return find_by_box_info(base_qs, box_info)
 
-    if item.url:
-        match = base_qs.filter(url=item.url).order_by('-scraped_at').first()
-        if match:
-            return match
-
-    return base_qs.order_by('-scraped_at').first()
+    return base_qs.order_by('-scraped_at', '-id').first()
 
 
 def extract_box_info(item: ScrapedItem) -> str | None:
@@ -102,7 +100,7 @@ def extract_box_info_from_snapshot(snap: PriceSnapshot) -> str | None:
 
 def find_by_box_info(base_qs, box_info: str) -> PriceSnapshot | None:
     target = normalize_box_info(box_info)
-    for snap in base_qs.order_by('-scraped_at')[:60]:
+    for snap in base_qs.order_by('-scraped_at', '-id')[:60]:
         snap_box_info = extract_box_info_from_snapshot(snap)
         if snap_box_info and normalize_box_info(snap_box_info) == target:
             return snap
@@ -112,4 +110,4 @@ def find_by_box_info(base_qs, box_info: str) -> PriceSnapshot | None:
 def same_money(left, right) -> bool:
     if left is None or right is None:
         return left is None and right is None
-    return abs(float(left) - float(right)) <= 0.01
+    return abs(Decimal(str(left)) - Decimal(str(right))) <= Decimal('0.01')

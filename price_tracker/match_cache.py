@@ -25,6 +25,7 @@ class MatchCache:
     def for_source(cls, source: PriceSource) -> "MatchCache":
         """Build a cache from historical snapshots for one source."""
         cache: dict[tuple[str, str], int] = {}
+        products = defaultdict(set)
         ids_by_url: dict[str, set[int]] = defaultdict(set)
 
         snapshots = PriceSnapshot.objects.filter(source=source, url__gt='').values(
@@ -40,7 +41,10 @@ class MatchCache:
             raw_data = snap['raw_data'] or {}
             product = raw_data.get('product', '') if isinstance(raw_data, dict) else ''
             if product:
-                cache[(url, product)] = cigar_id
+                products[(url, product)].add(cigar_id)
+        for key, ids in products.items():
+            if len(ids) == 1:
+                cache[key] = next(iter(ids))
 
         # Legacy rows may not have raw_data["product"].  Only expose a pure URL
         # key when the URL maps to exactly one cigar; otherwise it can cross-match

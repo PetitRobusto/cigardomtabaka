@@ -105,10 +105,13 @@ def test_write_scrape_status_records_single_source(tmp_path, monkeypatch):
     monkeypatch.setattr(scrape, 'STATUS_FILE', str(status_file))
 
     scrape._write_scrape_status({
-        'lcdh_nyon': {'created': 0, 'matched': 322, 'skipped': 336},
+        'lcdh_nyon': {'created': 0, 'matched': 322, 'skipped': 336,
+                      'observed_at': '2026-12-21T10:00:00Z', 'snapshot_ids': list(range(1, 323))},
+        'legacy': {'created': 1, 'matched': 1},
     })
 
     status = json.loads(status_file.read_text())
+    assert status['legacy']['success'] is False
     assert status['lcdh_nyon']['success'] is True
     assert status['lcdh_nyon']['matched'] == 322
     assert status['lcdh_nyon']['skipped'] == 336

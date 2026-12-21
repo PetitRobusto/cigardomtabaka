@@ -3,9 +3,8 @@ import json
 
 from django.core.management.base import BaseCommand
 
-from price_tracker.coh_import import iter_coh_items
+from price_tracker.coh_import import coh_source, iter_coh_items
 from price_tracker.ingestion import ingest_items
-from price_tracker.models import PriceSource
 
 
 class Command(BaseCommand):
@@ -16,7 +15,7 @@ class Command(BaseCommand):
         parser.add_argument('--dry-run', action='store_true', help='只解析和匹配，不写入')
 
     def handle(self, *args, **options):
-        source = PriceSource.objects.filter(slug='coh', active=True).first()
+        source = coh_source()
         if not source:
             self.stderr.write('COH 来源未找到，请先运行 seed_price_sources')
             return

@@ -2,6 +2,11 @@
 import json
 import logging
 import os
+from datetime import timedelta
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from functools import wraps
 
 from django.http import JsonResponse
@@ -35,15 +40,17 @@ def require_api_key(view_func):
 def push_bulk(request):
     """批量接收爬虫价格数据
 
-    POST /api/prices/push-bulk/
+    POST /api/prices/push-bulk-v2/
     Header: X-API-Key: <secret>
     Body: {"source_slug": "coh_china", "items": [...]}
     """
     try:
         body = json.loads(request.body)
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return JsonResponse({'error': 'Invalid JSON'}, status=400)
 
+    if not isinstance(body, dict) or not isinstance(body.get('source_slug'), str):
+        return JsonResponse({'error': 'Invalid source'}, status=400)
     source_slug = body.get('source_slug', '').strip()
     items_data = body.get('items', [])
 
@@ -54,15 +61,44 @@ def push_bulk(request):
     if len(items_data) > 500:
         return JsonResponse({'error': 'Too many items (max 500)'}, status=400)
 
-    source = PriceSource.objects.filter(slug=source_slug).first()
+    try:
+        observed = parse_datetime(body.get('observed_at', ''))
+    except (ValueError, TypeError):
+        observed = None
+    if not observed or timezone.is_naive(observed) or not (
+        -timedelta(minutes=1) <= timezone.now() - observed <= timedelta(minutes=45)
+    ):
+        return JsonResponse({'error': 'Invalid or expired observation'}, status=400)
+    if not items_data or any(not isinstance(row, dict) or type(row.get('in_stock')) is not bool
+                             for row in items_data):
+        return JsonResponse({'error': 'Explicit stock state required'}, status=400)
+
+    source = PriceSource.objects.filter(slug=source_slug, active=True).first()
     if not source:
         return JsonResponse({'error': f'Unknown source: {source_slug}'}, status=400)
 
+    for row in items_data:
+        raw = row.get('raw_data') or {}
+        if (not isinstance(raw, dict) or (row['in_stock'] and raw.get('delisted'))
+                or not isinstance(row.get('url', ''), str)
+                or not isinstance(row.get('name'), str)
+                or not isinstance(row.get('currency'), str)
+                or not row['currency'].strip()):
+            return JsonResponse({'error': 'Invalid observation'}, status=400)
     items = [_parse_push_item(item_data, source) for item_data in items_data]
-    result = ingest_items(source, items, mode='push')
+    with transaction.atomic():
+        # Acquire SQLite's write lock before testing the watermark.
+        PriceSource.objects.filter(pk=source.pk).update(last_scraped=F('last_scraped'))
+        source.refresh_from_db()
+        if observed and source.last_scraped and observed < source.last_scraped:
+            return JsonResponse({'error': 'Superseded observation'}, status=409)
+        result = ingest_items(source, items, mode='push', run_delisting=False, observed_at=observed)
+        if result.errors or result.matched != len(items):
+            transaction.set_rollback(True)
+            result.created = 0
 
     return JsonResponse({
-        'ok': True,
+        'ok': not result.errors and result.matched == len(items),
         'source': source_slug,
         'received': len(items_data),
         'matched': result.matched,
@@ -94,5 +130,6 @@ def _parse_push_item(item_data, source: PriceSource) -> ScrapedItem:
         currency=data.get('currency', source.currency or 'USD'),
         raw_data=raw_data,
     )
-    item.price_cny = data.get('price_cny')
+    raw_data.pop('price_cny', None)
+    raw_data.pop('_pending_delisting', None)
     return item

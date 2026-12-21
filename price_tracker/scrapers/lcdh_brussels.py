@@ -100,56 +100,82 @@ class LcdhBrusselsScraper(BaseScraper):
                     products = await page.evaluate(f'''
                         async () => {{
                             const resp = await fetch('/collections/{col_handle}/products.json?limit=250');
+                            if (!resp.ok) throw new Error('HTTP ' + resp.status);
                             const data = await resp.json();
-                            return data.products || [];
+                            if (!Array.isArray(data.products) || data.products.length >= 250)
+                                throw new Error('Incomplete collection');
+                            return data.products;
                         }}
                     ''')
                 except Exception as e:
-                    logger.error(f'{col_handle}: {e}')
-                    continue
+                    await page.close()
+                    raise RuntimeError(f'{col_handle}: incomplete collection') from e
                 
                 logger.info(f'{col_handle}: {len(products)} products')
                 
+                if not products:
+                    self.catalog_complete = False
                 for prod in products:
                     handle = prod.get('handle', '')
                     if handle in seen_handles:
                         continue
                     seen_handles.add(handle)
                     
-                    item = self._parse_product(prod)
-                    if item:
-                        all_items.append(item)
+                    all_items.extend(self._parse_variants(prod))
             
             await page.close()
         
         logger.info(f'LCDH Brussels total: {len(all_items)} unique products')
         return all_items
 
+    def _parse_variants(self, prod):
+        variants = prod.get('variants') or []
+        if not variants:
+            self.catalog_complete = False
+            return []
+        items = []
+        for variant in variants:
+            if not variant.get('id'):
+                self.catalog_complete = False
+                continue
+            item = self._parse_product({**prod, 'variants': [variant]})
+            if item:
+                item.url += f"?variant={variant['id']}"
+                item.raw_data['variant_id'] = variant['id']
+                items.append(item)
+        return items
+
     def _parse_product(self, prod: dict) -> Optional[ScrapedItem]:
         """解析单个 Shopify product → ScrapedItem"""
         title = (prod.get('title') or '').strip()
-        if not title:
+        if not title or not prod.get('handle'):
+            self.catalog_complete = False
             return None
 
         tags = [t.strip() for t in prod.get('tags', [])]
         variants = prod.get('variants', [])
         if not variants:
+            self.catalog_complete = False
             return None
 
-        # 使用第一个 variant
+        # 每次处理一个规格
         variant = variants[0]
         price_str = variant.get('price')
         compare_at = variant.get('compare_at_price')
-        available = variant.get('available', False)
-        in_stock = bool(available)  # 强制转 bool（Playwright evaluate 可能丢类型）
+        in_stock = variant.get('available')
+        if type(in_stock) is not bool:
+            self.catalog_complete = False
+            return None
         variant_title = variant.get('title', '')
 
         if price_str is None:
+            self.catalog_complete = False
             return None
 
         try:
             actual_price = float(price_str)  # 实际成交价
         except (ValueError, TypeError):
+            self.catalog_complete = False
             return None
 
         original_price = None
@@ -164,7 +190,9 @@ class LcdhBrusselsScraper(BaseScraper):
         brand = self._extract_brand(title, tags)
 
         # 提取盒装数
-        box_size = self._extract_box_size(title, variant_title, tags)
+        box_size = self._extract_box_size(variant_title, '', [])
+        if not box_size:
+            box_size = self._extract_box_size(title, variant_title, tags)
 
         # 没有包装规格 → 不在此跳过，由 save_items 全局推断逻辑处理
         # （查历史数据：唯一规格自动补，多规格跳过）
@@ -194,7 +222,7 @@ class LcdhBrusselsScraper(BaseScraper):
                 'brand': brand,
                 'tags': tags,
                 'variant_title': variant_title,
-                'has_discount': compare_at is not None and float(compare_at) > 0,
+                'has_discount': original_price is not None and original_price > 0,
             },
         )
 
@@ -231,7 +259,7 @@ class LcdhBrusselsScraper(BaseScraper):
             r'PACK\s*OF\s*(\d+)',      # PACK OF 3
         ]
         for pat in patterns:
-            m = re.search(pat, title, re.IGNORECASE)
+            m = re.search(pat, f'{title} {variant_title}', re.IGNORECASE)
             if m:
                 size = int(m.group(1))
                 if 1 <= size <= 100:

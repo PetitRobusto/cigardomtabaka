@@ -3,6 +3,7 @@ import json
 
 import pytest
 from django.test import RequestFactory, override_settings
+from django.utils import timezone
 
 from cigars.models import Cigar, Brand
 from price_tracker.models import PriceSource, PriceSnapshot
@@ -36,15 +37,16 @@ class TestPushBulk:
 
     def _post_push(self, items):
         return self.factory.post(
-            '/api/prices/push-bulk/',
-            data=json.dumps({'source_slug': self.source.slug, 'items': items}),
+            '/api/prices/push-bulk-v2/',
+            data=json.dumps({'source_slug': self.source.slug, 'observed_at': timezone.now().isoformat(),
+                             'items': [dict(in_stock=True, **row) for row in items]}),
             content_type='application/json',
             HTTP_X_API_KEY='secret',
         )
 
     @override_settings(DEBUG=False)
-    def test_uses_pushed_price_cny_without_reconverting(self, monkeypatch):
-        """push preserves caller-provided price_cny when creating a snapshot"""
+    def test_push_does_not_overwrite_local_conversion(self, monkeypatch):
+        """a client CNY conversion cannot change an unchanged original price"""
         monkeypatch.setenv('PRICE_PUSH_API_KEY', 'secret')
         item = {
             'name': 'Known Cigar',
@@ -60,11 +62,8 @@ class TestPushBulk:
         payload = json.loads(response.content)
 
         assert response.status_code == 200
-        assert payload['created'] == 1
-        latest = PriceSnapshot.objects.filter(
-            source=self.source, cigar=self.cigar, price_cny=777
-        ).order_by('-scraped_at').first()
-        assert latest is not None
+        assert payload['created'] == 0
+        assert PriceSnapshot.objects.get(source=self.source, cigar=self.cigar).price_cny == 700
 
     @override_settings(DEBUG=False)
     def test_success_response_shape_stays_compatible(self, monkeypatch):

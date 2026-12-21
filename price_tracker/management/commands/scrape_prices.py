@@ -2,7 +2,7 @@
 import asyncio
 import logging
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from price_tracker.models import PriceSource
 from price_tracker.scraper import run_scrape_sync
 
@@ -30,13 +30,11 @@ class Command(BaseCommand):
         if source_slug:
             sources = list(PriceSource.objects.filter(slug=source_slug, active=True))
             if not sources:
-                self.stderr.write(f'❌ 来源 "{source_slug}" 不存在或未启用')
-                return
+                raise CommandError(f'来源 "{source_slug}" 不存在或未启用')
         else:
-            sources = list(PriceSource.objects.filter(active=True))
+            sources = list(PriceSource.objects.filter(active=True).exclude(slug__in=['ihavanas', 'egm', 'online_cigars', 'coh']))
             if not sources:
-                self.stderr.write('❌ 没有活跃的价格来源，请先运行 seed_price_sources')
-                return
+                raise CommandError('没有活跃的价格来源，请先运行 seed_price_sources')
 
         if dry_run:
             self.stdout.write('🔍 将抓取以下来源：')
@@ -78,3 +76,5 @@ class Command(BaseCommand):
 
         for err in errors:
             self.stderr.write(f'  ⚠️  {err.get("source", "?")}: {err["error"]}')
+        if errors:
+            raise CommandError(f'{len(errors)} 个来源采集失败')

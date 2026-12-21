@@ -31,6 +31,7 @@ class BaseScraper:
 
     def __init__(self, source: PriceSource):
         self.source = source
+        self.catalog_complete = True
 
     async def scrape_catalog(self) -> list[ScrapedItem]:
         """子类实现：爬取所有雪茄价格，返回 ScrapedItem 列表"""
@@ -144,10 +145,48 @@ def run_scrape_sync(source_slug: str) -> dict:
 
     from .ingestion import ingest_items
 
-    result = ingest_items(source, items, mode='scrape')
+    if not items:
+        return {'source': source_slug, 'error': 'empty catalog', 'total_items': 0}
+    from django.db import transaction
+    from django.db.models import F
+    from django.utils import timezone
+    from .models import PriceSnapshot
+
+    observed_at = timezone.now()
+    floor = (source.config or {}).get('minimum_items', 10 if source_slug in {
+        'coh_china', 'cigarone', 'lcdh_dl', 'lcdh_nyon', 'hyhpuro', 'vipcigars',
+    } else 1)
+    with transaction.atomic():
+        # Keep network I/O outside SQLite's write lock. A rejected catalog
+        # must not refresh last_seen, move the watermark or create delistings.
+        PriceSource.objects.filter(pk=source.pk).update(last_scraped=F('last_scraped'))
+        source.refresh_from_db()
+        if not source.active or (source.last_scraped and source.last_scraped > observed_at):
+            return {'source': source_slug, 'error': 'inactive or superseded scrape'}
+        previous_count = (source.config or {}).get('_catalog_size', 0)
+        if not previous_count and source.last_scraped:
+            previous = PriceSnapshot.objects.filter(source=source, scraped_at=source.last_scraped)
+            previous_count = sum(not (raw or {}).get('delisted')
+                                 for raw in previous.values_list('raw_data', flat=True))
+        minimum = max(floor, previous_count * 0.8)
+        if len(items) < minimum:
+            return {'source': source_slug, 'error': f'catalog incomplete ({len(items)} rows, previous {previous_count})'}
+        result = ingest_items(source, items, mode='scrape', observed_at=observed_at,
+                              run_delisting=scraper.catalog_complete)
+        valid = len(result.snapshot_ids) - result.delisted - result.repeated_delistings
+        if valid < minimum:
+            transaction.set_rollback(True)
+            return {'source': source_slug, 'error': f'insufficient valid offers ({valid}, previous {previous_count})',
+                    'created': 0, 'skipped': result.skipped, 'total_items': len(items),
+                    'errors': result.errors, 'error_summary': result.error_summary}
 
     return {
         'source': source_slug,
+        'catalog_complete': result.complete,
+        'observed_at': result.observed_at.isoformat() if result.observed_at else None,
+        'snapshot_ids': list(result.snapshot_ids.values()),
+        'errors': result.errors,
+        'error_summary': result.error_summary,
         'total_items': len(items),
         'matched': result.matched,
         'created': result.created,

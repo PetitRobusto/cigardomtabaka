@@ -207,6 +207,7 @@ class TelegramMissingConfigurationTest(TestCase):
 
 @override_settings(
     TELEGRAM_NOTIFICATIONS_ENABLED=True,
+    DEBUG=False,
     TELEGRAM_ERROR_CHAT_ID="987",
     TELEGRAM_ERROR_COOLDOWN_SECONDS=300,
 )
@@ -227,6 +228,12 @@ class TelegramErrorHandlerTest(TestCase):
         )
         record.request = SimpleNamespace(method="POST", path="/api/orders/7/")
         return record
+
+    @override_settings(DEBUG=True)
+    def test_development_errors_never_page_production(self):
+        with patch("internal_notifications.logging_handler.dispatch") as dispatch_mock:
+            logging_handler.TelegramErrorHandler().emit(self._record())
+        dispatch_mock.assert_not_called()
 
     def test_error_summary_is_redacted_and_rate_limited(self):
         handler = logging_handler.TelegramErrorHandler()
@@ -269,13 +276,34 @@ class TelegramErrorHandlerTest(TestCase):
 
 @override_settings(TELEGRAM_NOTIFICATIONS_ENABLED=False)
 class TelegramDisabledTest(TestCase):
+    def test_python_module_pytest_disables_notifications_even_with_inherited_env(self):
+        import os
+        import runpy
+        import sys
+
+        with (
+            patch.object(sys, "argv", ["/path/to/__main__.py", "-q", "price_tracker/tests"]),
+            patch.dict(sys.modules, {"pytest": object()}),
+            patch.dict(os.environ, TELEGRAM_NOTIFICATIONS_ENABLED="true",
+                       TELEGRAM_COMMANDS_ENABLED="true", TELEGRAM_BOT_TOKEN="test-only"),
+        ):
+            from cigardomtabaka_backend import settings as base
+            isolated = runpy.run_path(base.__file__)
+        self.assertTrue(isolated["RUNNING_TESTS"])
+        self.assertFalse(isolated["TELEGRAM_NOTIFICATIONS_ENABLED"])
+        self.assertFalse(isolated["TELEGRAM_COMMANDS_ENABLED"])
+        self.assertFalse(isolated["TELEGRAM_BOT_TOKEN"])
+
     def test_direct_test_runner_clears_inherited_telegram_configuration(self):
         import runpy
         from cigardomtabaka_backend import settings as base
 
         with patch.multiple(base, TELEGRAM_NOTIFICATIONS_ENABLED=True,
                             TELEGRAM_COMMANDS_ENABLED=True, TELEGRAM_BOT_TOKEN="test-token"):
-            isolated = runpy.run_module("cigardomtabaka_backend.settings_test")
+            isolated = runpy.run_path(
+                str(base.BASE_DIR / "cigardomtabaka_backend" / "settings_test.py"),
+                run_name="cigardomtabaka_backend.isolated_test_settings",
+            )
         self.assertFalse(isolated["TELEGRAM_NOTIFICATIONS_ENABLED"])
         self.assertFalse(isolated["TELEGRAM_COMMANDS_ENABLED"])
         self.assertFalse(isolated["TELEGRAM_BOT_TOKEN"])

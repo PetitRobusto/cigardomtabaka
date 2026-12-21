@@ -17,17 +17,18 @@ def sales_url(pk):
     return f'{root}/sales?order={pk}' if root else ''
 
 
-def order_token(pk, chat):
+def order_token(pk, chat, action='order'):
     # Notification buttons survive worker restarts. Bind them to the original chat.
-    tag = salted_hmac('telegram-order', f'{chat}:{pk}', secret=settings.TELEGRAM_BOT_TOKEN).hexdigest()[:24]
-    return f'order:{pk}:{tag}'
+    tag = salted_hmac(f'telegram-{action}', f'{chat}:{pk}', secret=settings.TELEGRAM_BOT_TOKEN).hexdigest()[:24]
+    return f'{action}:{pk}:{tag}'
 
 
-def notification_order(data, chat):
+def notification_action(data, chat):
     parts = data.split(':')
-    if len(parts) == 3 and parts[0] == 'order' and parts[1].isascii() and parts[1].isdigit():
-        if 0 < len(parts[1]) <= 18 and constant_time_compare(data, order_token(int(parts[1]), chat)):
-            return int(parts[1])
+    if len(parts) == 3 and parts[0] in ('order', 'shipping') and parts[1].isascii() and parts[1].isdigit():
+        if 0 < len(parts[1]) <= 18 and constant_time_compare(data, order_token(int(parts[1]), chat, parts[0])):
+            pk = int(parts[1])
+            return ('order', pk, None, 'shipping') if parts[0] == 'shipping' else ('order', pk)
     return None
 
 
@@ -60,7 +61,7 @@ def launcher_card(chat):
     }
 
 
-def notification_buttons(pk, chat):
+def notification_buttons(pk, chat, *, waiting_shipment=False):
     row = []
     if settings.TELEGRAM_COMMANDS_ENABLED:
         row.append({'text': '📋 查看订单', 'callback_data': order_token(pk, chat)})
@@ -68,7 +69,15 @@ def notification_buttons(pk, chat):
         row.append({'text': '🌐 打开后台', 'url': url})
     if settings.TELEGRAM_COMMANDS_ENABLED:
         row.append(_entry_button('menu', chat, '工作菜单'))
-    return {'inline_keyboard': [row]} if row else None
+    rows = [row] if row else []
+    if waiting_shipment and settings.TELEGRAM_COMMANDS_ENABLED:
+        rows.append([{'text': '📍 查看收货地址', 'callback_data': order_token(pk, chat, 'shipping')}])
+    return {'inline_keyboard': rows} if rows else None
+
+
+@dataclass(frozen=True)
+class CopyText:
+    text: str
 
 
 @dataclass

@@ -9,7 +9,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 
 from cigars.models import User
 from . import catalog, orders
-from .ui import Screen, group_entry, notification_order
+from .ui import CopyText, Screen, group_entry, notification_action
 
 GROUP_IDLE_SECONDS = 120
 
@@ -117,6 +117,10 @@ def _markup(screen, actions, ephemeral_scope=None):
         for label, target in row:
             if target == ('close',) and ephemeral_scope:
                 buttons.append({'text': label, 'callback_data': _close_token(ephemeral_scope)})
+            elif isinstance(target, CopyText):
+                if not screen.private:
+                    raise ValueError('复制收货消息仅限个人卡片')
+                buttons.append({'text': label, 'copy_text': {'text': target.text}})
             elif isinstance(target, str):
                 buttons.append({'text': label, 'url': target})
             else:
@@ -220,16 +224,17 @@ class Bot:
         key = (*scope, is_ephemeral, mid)
         if cb:
             data = cb.get('data') or ''
-            pk = notification_order(data, chat) if group and not is_ephemeral else None
-            entry = group_entry(data, chat) if group and not is_ephemeral else None
-            action = ('order', pk) if pk else entry or self._lookup(key, data)
+            entry = None
+            if group and not is_ephemeral:
+                entry = notification_action(data, chat) or group_entry(data, chat)
+            action = entry or self._lookup(key, data)
             if is_ephemeral and constant_time_compare(data, _close_token(scope)):
                 action = ('close',)
             if not action:
                 self.api('answerCallbackQuery', callback_query_id=cb['id'], text='请使用自己的菜单，或重新发送 /menu。')
                 return
             self.api('answerCallbackQuery', callback_query_id=cb['id'])
-            if key in self.sessions and not (pk or entry):
+            if key in self.sessions and not entry:
                 self._save(key, self.sessions[key][1])
             request_id = data
         else:

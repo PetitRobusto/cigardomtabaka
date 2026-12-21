@@ -106,6 +106,87 @@ class TelegramAssistantTests(TestCase):
         self.assertEqual(self.api.call_args.args[0], 'deleteEphemeralMessage')
         self.assertEqual(self.api.call_args.kwargs['ephemeral_message_id'], 75)
 
+    def test_shipping_notice_has_no_address_and_opens_only_for_verified_staff(self):
+        from internal_notifications import business
+
+        self.prepare_dispatch()
+        SalesOrder.objects.update(shipping_recipient_name='收件甲', shipping_phone='+7 000 000 0000',
+                                  shipping_address='示例路 1 号')
+        order = SalesOrder.objects.get()
+        with patch.object(business, 'dispatch') as dispatch, patch.object(business, 'send_text') as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                business.schedule_order_notification('waiting_shipment', order, self.operator)
+            dispatch.call_args.args[0]()
+        notice = send.call_args.kwargs
+        for value in ('收件甲', '+7 000 000 0000', '示例路 1 号', 'copy_text'):
+            self.assertNotIn(value, str(send.call_args))
+        key = button(notice, '查看收货地址')
+        self.click(key, uid=999)
+        self.click(key.replace('shipping:', 'order:'))
+        self.click(key + 'x')
+        self.assertTrue(all(call.args[0] == 'answerCallbackQuery' for call in self.api.call_args_list))
+        self.click(key)
+        reply = self.api.call_args.kwargs
+        self.assertNotIn('chat_id', reply)
+        self.assertEqual(reply['ephemeral_message_parameters'], {'callback_query_id': 'cb'})
+        self.assertIn('收件甲\n+7 000 000 0000\n示例路 1 号', reply['text'])
+        self.assertIn('复制收货消息', str(reply['reply_markup']))
+        self.assertNotIn('待发商品', reply['text'])
+        self.assertNotIn('示例路', str(self.bot.sessions))
+        SalesOrder.objects.update(fulfillment_status='shipped')
+        self.click(key)
+        self.assertIn('示例路 1 号', self.api.call_args.kwargs['text'])
+        for status in ('cancelled', 'returned'):
+            SalesOrder.objects.update(fulfillment_status=status)
+            self.click(key)
+            self.assertNotIn('示例路', str(self.api.call_args.kwargs))
+            self.assertNotIn('copy_text', str(self.api.call_args.kwargs))
+
+    def test_pending_shipping_refresh_and_copy_after_partial_dispatch(self):
+        base, ship = self.prepare_dispatch()
+        order = SalesOrder.objects.get()
+        self.message('/pending')
+        self.click(button(self.api.call_args.kwargs, order.order_number), ephemeral_message_id=75)
+        empty = self.api.call_args.kwargs
+        self.assertIn('暂无收货地址', empty['text'])
+        self.assertNotIn('copy_text', str(empty))
+        self.assertIn('打开后台', str(empty))
+        data = dict(shipping_address=sales.SalesOrderApiTest.shipping,
+                    expected_revision=ship['expected_revision'], business_date=ship['business_date'])
+        saved = self.request('post', base + 'shipping-address/', data, 'address').json()['sales_order']
+        ship['expected_revision'] = saved['price_revision']
+        self.assertEqual(self.request('post', base + 'dispatch/', ship, 'partial').status_code, 200)
+        self.click(button(empty, '刷新'), ephemeral_message_id=75)
+        reply = self.api.call_args.kwargs
+        self.assertEqual(self.api.call_args.args[0], 'editEphemeralMessageText')
+        self.assertEqual(reply['receiver_user_id'], 42)
+        self.assertIn('部分发货', reply['text'])
+        copies = [b for row in reply['reply_markup']['inline_keyboard'] for b in row if 'copy_text' in b]
+        self.assertEqual(copies, [{'text': '复制收货消息', 'copy_text': {'text': '收件甲\n+7 000 000 0000\n示例路 1 号'}}])
+
+    def test_private_order_address_copy_limit_and_refresh(self):
+        self.prepare_dispatch()
+        pk = SalesOrder.objects.get().pk
+        SalesOrder.objects.update(shipping_recipient_name='甲', shipping_phone='123', shipping_address='路' * 250)
+        self.message(f'/order {pk}', chat=42)
+        self.assertNotIn('路' * 250, str(self.api.call_args.kwargs))
+
+        def tap(label):
+            self.bot.handle({'callback_query': {
+                'id': 'cb', 'from': {'id': 42}, 'data': button(self.api.call_args.kwargs, label),
+                'message': {'chat': {'type': 'private', 'id': 42}, 'message_id': 7},
+            }})
+            self.assertEqual(self.api.call_args.args[0], 'editMessageText')
+            return self.api.call_args.kwargs
+
+        short = tap('查看收货地址')
+        self.assertIn('copy_text', str(short))
+        SalesOrder.objects.update(shipping_address='路' * 251)
+        long = tap('刷新')
+        self.assertIn('路' * 251, long['text'])
+        self.assertIn('手动复制', long['text'])
+        self.assertNotIn('copy_text', str(long))
+
     def test_ephemeral_commands_and_legacy_fallback(self):
         self.prepare_dispatch()
         self.message('/pending', ephemeral_message_id=71)

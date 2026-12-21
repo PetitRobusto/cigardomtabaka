@@ -10,7 +10,7 @@ from cigars.display_names import branded_name
 from cigars.models import PurchaseOrder, SalesOrder, SalesOrderItem
 from cigars.receipt_totals import received_amount
 from cigars.services import sales_item_prefetches
-from .ui import Screen, blocks, money, paginate, sales_url
+from .ui import CopyText, Screen, blocks, money, paginate, sales_url
 
 ARRIVAL = '🟡 待到货'
 RESERVE = '🟠 待预留'
@@ -259,6 +259,24 @@ def _receipts(order):
         yield f'{order.sales_refund.business_date}  已退款 {money(order.sales_refund.amount_cny)}'
 
 
+def _add_shipping(screen, order, base):
+    # Never substitute today's address book default for the order snapshot.
+    fields = (order.shipping_recipient_name, order.shipping_phone, order.shipping_address)
+    if not all(fields):
+        screen.text += '\n\n⚠️ 暂无收货地址'
+        return
+    text = '\n'.join(fields)
+    # Keep the full address available on its own card if a large item list leaves no space.
+    if len(screen.text) + len(text) > 4000:
+        screen.row(('📍 查看收货地址', (*base, 'shipping')))
+        return
+    screen.text += f'\n\n📍 收货地址\n{text}'
+    if len(text) <= 256:
+        screen.row(('复制收货消息', CopyText(text)))
+    else:
+        screen.text += '\n地址较长，请手动复制以上收货信息。'
+
+
 @transaction.atomic
 def detail(pk, back=None, tab='summary', page=0):
     order = orders().filter(pk=pk).first()
@@ -283,7 +301,14 @@ def detail(pk, back=None, tab='summary', page=0):
         body = '\n\n'.join(text for text, _ in rows) or '该订单当前没有待发商品。'
         screen = Screen(f'{title}\n\n📦 待发商品 · 未发 {quantities(total)}\n\n{body}', private=True)
         screen.pages(page, count, (*base, tab))
+        if remaining:
+            _add_shipping(screen, order, base)
         screen.row(('📋 订单概览', base), ('🔄 刷新', (*base, tab, page)))
+    elif tab == 'shipping':
+        screen = Screen(title, private=True)
+        if order.fulfillment_status not in ('cancelled', 'returned'):
+            _add_shipping(screen, order, base)
+        screen.row(('◀ 返回概览', base))
     elif tab == 'summary':
         total = Counter()
         sent = Counter()
@@ -305,6 +330,8 @@ def detail(pk, back=None, tab='summary', page=0):
             ])
         else:
             screen.text += f'\n订购 {quantities(total)} · 已出库 {quantities(sent)}'
+        if order.fulfillment_status not in ('cancelled', 'returned'):
+            screen.row(('📍 查看收货地址', (*base, 'shipping')))
     else:
         if tab == 'goods':
             rows = []

@@ -110,9 +110,9 @@ def _after_commit(job, chat_id: str) -> None:
     transaction.on_commit(lambda: dispatch(job, chat_id=chat_id), robust=True)
 
 
-def _schedule_message(order, message):
+def _schedule_message(order, message, *, waiting_shipment=False):
     chat_id = str(getattr(settings, "TELEGRAM_BUSINESS_CHAT_ID", "") or "")
-    buttons = notification_buttons(order.pk, chat_id)
+    buttons = notification_buttons(order.pk, chat_id, waiting_shipment=waiting_shipment)
     _after_commit(lambda: send_text(chat_id, message, reply_markup=buttons), chat_id)
 
 
@@ -164,7 +164,7 @@ def schedule_order_notification(kind: str, order, operator, *, items=None, accou
             amount=amount, reason=reason, business_date=business_date,
         )
         message = _render_order(kind, snapshot)
-        _schedule_message(order, message)
+        _schedule_message(order, message, waiting_shipment=kind == "waiting_shipment")
     except Exception as exc:
         logger.error("Could not schedule %s notification (%s)", kind, type(exc).__name__)
 

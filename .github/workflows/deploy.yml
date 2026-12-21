@@ -108,7 +108,7 @@ jobs:
             # One-time, backwards-compatible expansion before a replacement
             # Gunicorn worker can import models that select the new columns.
             ADDRESS_MIGRATION=cigars/migrations/0050_customer_addresses_and_order_shipping.py
-            if ! git cat-file -e "HEAD:$ADDRESS_MIGRATION" 2>/dev/null; then
+            if git cat-file -e "$DEPLOY_SHA:$ADDRESS_MIGRATION" 2>/dev/null && ! git cat-file -e "HEAD:$ADDRESS_MIGRATION" 2>/dev/null; then
               DEPLOY_STAGE=expand-order-addresses
               if [ -e "$ADDRESS_MIGRATION" ]; then
                 test "$(git hash-object "$ADDRESS_MIGRATION")" = "$(git rev-parse "$DEPLOY_SHA:$ADDRESS_MIGRATION")"

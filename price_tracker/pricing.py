@@ -104,7 +104,7 @@ def current_cny(snap, rates):
 
 def is_stale(snap, now):
     from .offers import mismatched_offer
-    if mismatched_offer(snap):
+    if getattr(getattr(snap, 'cigar', None), 'deleted_at', None) or mismatched_offer(snap):
         return True
     source = snap.source
     if source.slug in HOURLY_SOURCES or source.slug == 'lcdh_nyon':

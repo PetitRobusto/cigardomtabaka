@@ -17,7 +17,15 @@ def _restore_numbered_tubos(slug, name, raw):
     return name
 
 
+def _unlisted_jar(slug, name):
+    # The aged 19-stick Sevilla jar is absent from both catalogs.
+    return (slug in {'vipcigars', 'cigarone'} and isinstance(name, str)
+            and _basic_normalize(name) == 'romeoyjulietashortchurchillssevillajar')
+
+
 def prepare_offer(source, item):
+    if _unlisted_jar(source.slug, item.name):
+        return False
     raw = item.raw_data
     title = raw.get('title') or raw.get('title_original') or raw.get('coh_name') or item.name
     item.name = _restore_numbered_tubos(source.slug, item.name, raw)
@@ -112,14 +120,26 @@ def exact_target(slug, title):
     key = _basic_normalize(title)
     if slug == 'hyhpuro' and key in _HYH_EXACT:
         return _HYH_EXACT[key]
-    if slug == 'vipcigars' and key == 'romeoyjulietashortchurchillstubos':
-        return 'Romeo y Julieta', 'Short Churchills'
+    if slug == 'vipcigars':
+        if key == 'romeoyjulietashortchurchillstubos':
+            return 'Romeo y Julieta', 'Short Churchills'
+        for number in (2, 3):
+            if key == f'romeoyjulietano{number}tubos':
+                return 'Romeo y Julieta', f'Romeo No.{number}'
+    if (slug, key) in {
+        ('cigarone', 'hupmanncoronasmajortubos'),
+        ('vipcigars', 'hupmannhupmanncoronasmajor'),
+        ('hyhpuro', 'hupmanncoronasmajors'),
+    }:
+        return 'H. Upmann', 'Coronas Major'
     return _EXACT.get(key)
 
 
 def mismatched_offer(snap):
     raw = snap.raw_data if isinstance(snap.raw_data, dict) else {}
     name = _restore_numbered_tubos(snap.source.slug, raw.get('_match_name'), raw)
+    if _unlisted_jar(snap.source.slug, name):
+        return True
     target = exact_target(snap.source.slug, name)
     if not target:
         return False
@@ -127,11 +147,11 @@ def mismatched_offer(snap):
     status = "Special Releases" if target in _SPECIAL.values() else "Current"
     return (_basic_normalize(snap.cigar.brand) != _basic_normalize(brand)
             or _basic_normalize(snap.cigar.english_name) != _basic_normalize(name)
-            or (brand not in {'Ramón Allones', 'Punch'} and snap.cigar.status != status))
+            or (brand not in {'Ramón Allones', 'Punch', 'H. Upmann'} and snap.cigar.status != status))
 
 
 def _unique_cigar(brand, name, status='Current'):
-    matches = list(Cigar.objects.filter(brand__iexact=brand, english_name__iexact=name,
+    matches = list(Cigar.objects.filter(deleted_at__isnull=True, brand__iexact=brand, english_name__iexact=name,
                                         status=status)[:2])
     return matches[0] if len(matches) == 1 else None
 
@@ -148,9 +168,9 @@ def match_offer(source, item, cache, matcher):
                 allowed.add('montecristos')
         if raw.get('brand') and _basic_normalize(raw['brand']) not in allowed:
             return None
-        if brand in {'Ramón Allones', 'Punch'}:
+        if brand in {'Ramón Allones', 'Punch', 'H. Upmann'}:
             # Allow unique discontinued models. Catalogs differ on lifecycle status.
-            options = list(Cigar.objects.filter(brand=brand, english_name__iexact=model)[:2])
+            options = list(Cigar.objects.filter(deleted_at__isnull=True, brand=brand, english_name__iexact=model)[:2])
             return options[0] if len(options) == 1 else None
         if target in _SPECIAL.values():
             return _unique_cigar(brand, model, status='Special Releases')
@@ -184,7 +204,7 @@ def match_offer(source, item, cache, matcher):
             return None
         if _basic_normalize(brand) == 'partagas':
             brand = 'Partagás'
-        candidates = Cigar.objects.filter(brand__iexact=brand, status='Current',
+        candidates = Cigar.objects.filter(deleted_at__isnull=True, brand__iexact=brand, status='Current',
                                            english_name__istartswith=product)
         exact = [c for c in candidates if re.split(r'\s+[\u4e00-\u9fff]', c.english_name)[0].casefold()
                  == product.casefold()]
@@ -200,5 +220,11 @@ def match_offer(source, item, cache, matcher):
             'no2': 'Montecristo No.2',
         }.get(product)
         if intended:
-            return Cigar.objects.filter(brand__iexact='Montecristo', english_name__iexact=intended).first()
-    return cache.get(item) or matcher.match_cigar(item)
+            return Cigar.objects.filter(deleted_at__isnull=True, brand__iexact='Montecristo', english_name__iexact=intended).first()
+    cached = cache.get(item)
+    if cached is not None:
+        return cached
+    candidate = matcher.match_cigar(item)
+    if candidate and cache.accepts_replacement(item, candidate, matcher._catalog):
+        return candidate
+    return None

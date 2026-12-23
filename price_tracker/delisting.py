@@ -9,7 +9,7 @@ def detect_delistings(source, scraped_combos, *, observed_at=None, snapshot_ids=
     observed_at = observed_at or timezone.now()
     today = timezone.localdate(observed_at)
     result = {'newly_delisted': 0, 'already_delisted': 0, 'retried': 0}
-    history = PriceSnapshot.objects.filter(source=source)
+    history = PriceSnapshot.objects.filter(source=source, cigar__deleted_at__isnull=True)
     anchor = (source.config or {}).get('_catalog_since')
     if anchor:
         previous = history.filter(scraped_at__gte=anchor, scraped_at__lt=observed_at)

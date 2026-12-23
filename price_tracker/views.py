@@ -24,7 +24,7 @@ from cigars.permissions import IsStaffUser
 
 
 def _latest_ids():
-    return PriceSnapshot.objects.order_by().annotate(
+    return PriceSnapshot.objects.filter(cigar__deleted_at__isnull=True).order_by().annotate(
         position=Window(expression=RowNumber(), partition_by=['cigar_id', 'source_id', 'box_size', 'url'],
                         order_by=[F('scraped_at').desc(), F('id').desc()]),
     ).filter(position=1).values('id')
@@ -194,6 +194,8 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             })
 
         for v in variants.values():
+            if cigar.deleted_at:
+                v.update(current_price=None, current_price_cny=None, price_per_stick=None, in_stock=None)
             prices = [p['price'] for p in v['points']
                       if p['currency'] == v['currency'] and p['price'] is not None
                       and isfinite(p['price']) and p['price'] > 0
@@ -227,7 +229,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             PriceSnapshot.objects
             .select_related('cigar', 'source')
             .prefetch_related('cigar__images')
-            .filter(scraped_at__gte=cutoff, is_anomalous=False)
+            .filter(scraped_at__gte=cutoff, is_anomalous=False, cigar__deleted_at__isnull=True)
             .order_by('cigar_id', 'source_id', 'box_size', '-scraped_at')
         )
 

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from cigars.models import Cigar
 
+from .matcher import _basic_normalize
 from .models import PriceSnapshot, PriceSource
 
 if TYPE_CHECKING:
@@ -18,6 +19,8 @@ class MatchCache:
 
     def __init__(self, cache: dict[tuple[str, str], int]):
         self._cache = cache
+        self._archived = defaultdict(set)
+        self._live_index = None
         self._cigars = None
         self._hits = 0
         self._misses = 0
@@ -29,8 +32,10 @@ class MatchCache:
         products = defaultdict(set)
         ids_by_url: dict[str, set[int]] = defaultdict(set)
 
+        archived = defaultdict(set)
         snapshots = PriceSnapshot.objects.filter(source=source, url__gt='').order_by().values(
-            'url', 'raw_data', 'cigar_id')
+            'url', 'raw_data', 'cigar_id', 'cigar__deleted_at', 'cigar__brand',
+            'cigar__english_name', 'cigar__status', 'cigar__release_type', 'cigar__release_name')
         if urls is None:
             rows = snapshots.iterator()
         else:
@@ -44,6 +49,13 @@ class MatchCache:
 
             raw_data = snap['raw_data'] or {}
             product = raw_data.get('product', '') if isinstance(raw_data, dict) else ''
+            if snap['cigar__deleted_at']:
+                identity = (_basic_normalize(snap['cigar__brand']),
+                            _basic_normalize(snap['cigar__english_name']), snap['cigar__status'],
+                            snap['cigar__release_type'], snap['cigar__release_name'])
+                archived[(url, '')].add(identity)
+                if product:
+                    archived[(url, product)].add(identity)
             if product:
                 products[(url, product)].add(cigar_id)
         for key, ids in products.items():
@@ -63,8 +75,11 @@ class MatchCache:
             source.slug,
         )
         result = cls(cache)
+        result._archived = archived
         if urls is not None:
-            result._cigars = Cigar.objects.only('id').in_bulk(set(cache.values()))
+            # Keep all IDs above for ambiguity checks, even after a deletion.
+            result._cigars = Cigar.objects.filter(deleted_at__isnull=True).only('id').in_bulk(
+                set(cache.values()))
         return result
 
     def get(self, item: "ScrapedItem") -> Cigar | None:
@@ -82,7 +97,7 @@ class MatchCache:
 
         try:
             cigar = (self._cigars[cigar_id] if self._cigars is not None
-                     else Cigar.objects.get(id=cigar_id))
+                     else Cigar.objects.get(id=cigar_id, deleted_at__isnull=True))
         except (KeyError, Cigar.DoesNotExist):
             self._cache.pop(key, None)
             self._misses += 1
@@ -91,6 +106,28 @@ class MatchCache:
 
         self._hits += 1
         return cigar
+
+    def accepts_replacement(self, item, candidate, catalog):
+        # Never move a retired URL to a fuzzy sibling. Explicit vendor aliases
+        # are resolved before cache lookup. Keep shared product keys separate.
+        product = item.raw_data.get('product') or ''
+        old = self._archived.get((item.url, product)) or self._archived.get((item.url, ''))
+        if not old:
+            return True
+
+        def identity(cigar):
+            return (_basic_normalize(cigar.brand), _basic_normalize(cigar.english_name),
+                    cigar.status, cigar.release_type, cigar.release_name)
+
+        key = identity(candidate)
+        if not key[0] or not key[1] or old != {key}:
+            return False
+        if self._live_index is None:
+            self._live_index = defaultdict(set)
+            for cigar in catalog:
+                if cigar.deleted_at is None:
+                    self._live_index[identity(cigar)].add(cigar.pk)
+        return self._live_index[key] == {candidate.pk}
 
     @property
     def hits(self) -> int:

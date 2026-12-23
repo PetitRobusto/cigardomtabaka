@@ -72,7 +72,7 @@ def push_source(source_slug, run=None, *, status=None, post=None):
         return {'error': 'Scrape superseded or source inactive'}
     ids = run['snapshot_ids']
     snapshots = PriceSnapshot.objects.filter(
-        source=source, id__in=ids, scraped_at=observed,
+        source=source, id__in=ids, scraped_at=observed, cigar__deleted_at__isnull=True,
     ).select_related('cigar').order_by('id')
     items = []
     pending = []

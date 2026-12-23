@@ -808,8 +808,11 @@ def match_cigar(
             logger.debug(f'[exact{tag}] {name} → {best.english_name} ({best.status})')
         return best
 
-    qs = catalog if catalog is not None else Cigar.objects.only(
-        'id', 'english_name', 'brand', 'status', 'name', 'release_type')
+    if catalog is None:
+        qs = Cigar.objects.filter(deleted_at__isnull=True).only(
+            'id', 'english_name', 'brand', 'status', 'name', 'release_type')
+    else:
+        qs = [c for c in catalog if c.deleted_at is None]
 
     if prefer_current:
         current_qs = (qs.filter(status='Current') if catalog is None
@@ -893,7 +896,7 @@ def match_cigar(
         return match
 
     # ── 策略 4: 中文名精确匹配 ──
-    qs_cn = Cigar.objects.filter(name=name)
+    qs_cn = Cigar.objects.filter(name=name, deleted_at__isnull=True)
     if brand_hint:
         qs_cn = qs_cn.filter(brand__icontains=hint_core)
     match = qs_cn.first()
@@ -937,7 +940,7 @@ def diagnostic(names: list[str], brand_hint: Optional[str] = None) -> list[dict]
     """
     from cigars.models import Cigar
 
-    qs = Cigar.objects.all()
+    qs = Cigar.objects.filter(deleted_at__isnull=True)
     if brand_hint:
         hint_words = brand_hint.strip().split(None, 1)
         hint_core = hint_words[0].rstrip(',.;')

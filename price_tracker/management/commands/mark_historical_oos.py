@@ -43,7 +43,7 @@ class Command(BaseCommand):
         # 获取每个 (cigar, box_size) 最新的 in_stock=True 快照
         subquery = (
             PriceSnapshot.objects
-            .filter(source=source, in_stock=True)
+            .filter(source=source, in_stock=True, cigar__deleted_at__isnull=True)
             .values('cigar_id', 'box_size')
             .annotate(latest_id=Max('id'))
             .values_list('latest_id', flat=True)

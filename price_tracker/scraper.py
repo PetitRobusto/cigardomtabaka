@@ -32,8 +32,8 @@ class BaseScraper:
     def __init__(self, source: PriceSource):
         self.source = source
         # Lazy, isolated to one ingestion run. Cache hits need no catalog scan.
-        self._catalog = Cigar.objects.only(
-            'id', 'english_name', 'brand', 'status', 'name', 'release_type', 'packagings')
+        self._catalog = Cigar.objects.filter(deleted_at__isnull=True).only(
+            'id', 'english_name', 'brand', 'status', 'name', 'release_type', 'release_name', 'packagings', 'deleted_at')
         self.catalog_complete = True
 
     async def scrape_catalog(self) -> list[ScrapedItem]:

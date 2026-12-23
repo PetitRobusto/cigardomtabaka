@@ -141,6 +141,22 @@ def ingest_items(
                 preloaded=latest if use_preload else None,
             )
 
+            if (mode == 'push' and item.raw_data.get('delisted')
+                    and PriceSnapshot.objects.filter(source=source, url=item.url, box_size=box_size,
+                                                     cigar__deleted_at__isnull=False).exists()):
+                # A shared URL alone cannot identify which model disappeared.
+                previous = decision.latest
+                last_seen = item.raw_data.get('last_seen')
+                prior = (previous.raw_data or {}) if previous else {}
+                retry = (prior.get('delisted') and prior.get('last_seen') == last_seen
+                         and prior.get('delisted_at') == item.raw_data.get('delisted_at'))
+                ambiguous = PriceSnapshot.objects.filter(
+                    source=source, url=item.url, box_size=box_size, cigar__deleted_at__isnull=False,
+                    scraped_at=last_seen,
+                ).exists()
+                if (not previous or not last_seen or ambiguous
+                        or (not retry and previous.scraped_at.isoformat() != last_seen)):
+                    raise ValueError('cannot transfer delisting from deleted model')
             if decision.latest and decision.latest.scraped_at > observed_at:
                 raise ValueError('older than latest observation')
             if (mode == 'push' and decision.latest

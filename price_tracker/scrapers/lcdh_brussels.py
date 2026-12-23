@@ -13,6 +13,7 @@ URL: https://lacasadelhabano.brussels
 
 import re
 import logging
+from contextlib import AsyncExitStack
 from typing import Optional
 
 from . import register_scraper
@@ -80,9 +81,10 @@ class LcdhBrusselsScraper(BaseScraper):
         seen_handles = set()
         all_items = []
         
-        async with async_playwright() as p:
+        async with async_playwright() as p, AsyncExitStack() as cleanup:
             browser = await p.chromium.connect_over_cdp('http://127.0.0.1:9222')
             page = await browser.new_page()
+            cleanup.push_async_callback(page.close)
             
             # 先过年龄验证
             await page.goto(f'{BASE_URL}/zh/collections/classic-lines', timeout=30000)
@@ -108,7 +110,6 @@ class LcdhBrusselsScraper(BaseScraper):
                         }}
                     ''')
                 except Exception as e:
-                    await page.close()
                     raise RuntimeError(f'{col_handle}: incomplete collection') from e
                 
                 logger.info(f'{col_handle}: {len(products)} products')
@@ -122,9 +123,7 @@ class LcdhBrusselsScraper(BaseScraper):
                     seen_handles.add(handle)
                     
                     all_items.extend(self._parse_variants(prod))
-            
-            await page.close()
-        
+
         logger.info(f'LCDH Brussels total: {len(all_items)} unique products')
         return all_items
 

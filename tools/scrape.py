@@ -19,7 +19,6 @@ import time
 import json
 import argparse
 import tempfile
-import fcntl
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -110,6 +109,7 @@ def _write_scrape_status(results: dict) -> None:
     for slug, r in results.items():
         if isinstance(r, dict):
             status[slug] = {
+                'run_id': os.environ.get('PRICE_PIPELINE_RUN_ID'),
                 'success': 'error' not in r and bool(r.get('snapshot_ids') and r.get('observed_at')),
                 'catalog_complete': r.get('catalog_complete', False),
                 'error': r.get('error'),
@@ -146,6 +146,9 @@ def scrape_source(slug: str) -> dict:
                 print(f'[{slug}] 目录不完整，仅同步确认记录，未推断下架。错误 {result.get("error_summary")}')
             return result
 
+        if slug == 'lcdh_nyon' and 'Nyon blocked' in result['error']:
+            print(f"[{slug}] {result['error']}，等待下次计划任务")
+            return result
         if attempt < RETRY_COUNT:
             print(f'[{slug}] 重试 {attempt+1}/{RETRY_COUNT}: {result["error"]}')
             time.sleep(5)
@@ -199,6 +202,13 @@ def scrape_all(exclude_sources: set[str] | None = None) -> dict:
     start = time.time()
     results = {}
 
+    def checkpoint(slug, result):
+        results[slug] = result
+        if os.environ.get('PRICE_PIPELINE_RUN_ID'):
+            # A killed worker must never erase its peers' completed observations.
+            pending = {key: {'error': 'incomplete'} for key in sources if key not in results}
+            _write_scrape_status({**results, **pending})
+
     # Nyon 依赖 Hermes CDP Chrome 的 Cloudflare 会话，先独占 9222 跑完，
     # 避免和其它 CDP 爬虫并发打开页面互相抢 context/tab。
     nyon_slug = 'lcdh_nyon'
@@ -207,7 +217,7 @@ def scrape_all(exclude_sources: set[str] | None = None) -> dict:
         print('=== 单独爬取 lcdh_nyon（CDP 复用） ===')
         _cleanup_stale_nyon_tabs()
         r = scrape_source(nyon_slug)
-        results[nyon_slug] = r
+        checkpoint(nyon_slug, r)
         elapsed = time.time() - start
         if 'error' in r:
             print(f'  [{nyon_slug}] ❌ {r["error"]} ({elapsed:.0f}s)')
@@ -226,7 +236,7 @@ def scrape_all(exclude_sources: set[str] | None = None) -> dict:
                 r = future.result()
             except Exception as e:
                 r = {'error': str(e)}
-            results[slug] = r
+            checkpoint(slug, r)
 
             elapsed = time.time() - start
             if 'error' in r:
@@ -267,8 +277,8 @@ if __name__ == '__main__':
     parser.add_argument('--exclude', action='append', default=[], help='排除指定源，可重复')
     args = parser.parse_args()
 
-    with open(STATUS_FILE + '.lock', 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    from tools.price_lock import run_lock
+    with run_lock(STATUS_FILE):
         _begin_run()
         if args.source:
             free = _check_disk()
@@ -278,5 +288,9 @@ if __name__ == '__main__':
             _write_scrape_status({args.source: r})
             print({k: v for k, v in r.items() if k != 'snapshot_ids'})
             sys.exit(1 if 'error' in r else 0)
-        _, errors = scrape_all(exclude_sources=set(args.exclude))
+        results, errors = scrape_all(exclude_sources=set(args.exclude))
+        if errors and results and os.environ.get('PRICE_PIPELINE_LOCK') == '9':
+            with open(STATUS_FILE) as manifest:
+                if any(row['success'] for row in json.load(manifest).values()):
+                    sys.exit(3)
         sys.exit(1 if errors else 0)

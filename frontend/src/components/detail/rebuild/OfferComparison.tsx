@@ -46,7 +46,7 @@ export function OfferComparison({ variants }: { variants: Variant[] }) {
           </article>
         );
       })}
-      <p className="rd-note rd-exchange-note">原币价格保留原始值，CNY 仅用于统一比较展示。当前报价按最新可用汇率折算，缺少汇率时沿用已知币种的快照金额。历史快照保留原有折算值，不能据此还原历史成本。</p>
+      <p className="rd-note rd-exchange-note">原币价格保留原始值，CNY 仅用于统一比较展示。当前报价按最新有效汇率折算，汇率缺失或过期时暂停折算。过期报价只显示上次记录。历史快照保留原有折算值，不能据此还原历史成本。</p>
     </section>
   );
 }

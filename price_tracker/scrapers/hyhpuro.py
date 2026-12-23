@@ -1,34 +1,10 @@
-"""
-HYHPURO 爬虫 (hyhpuro.com)
-西班牙古巴雪茄站，香港发货，Ueeshop 平台
-
-URL 模式：
-- 主列表：https://hyhpuro.com/collections/所有商品?page=N
-- 产品行：div.themes_prod.list_products_item
-- 产品详情：/products/{slug}
-
-产品信息（列表页）：
-- 品名：a.item_name.themes_products_title 文本（中英双语）
-- URL：a.item_name href
-- 售价：span.price_data[data="1398"] — data 属性是纯数字
-- 原价：del > span.price_data[data]
-- 产品 ID：span.price_data[keyid]
-- 折扣：div.themes_sales 文本
-- 币种：EUR
-- 库存：文本中 "(N)" 括号数字
-- 图片：img[data-srcset]（懒加载）
-
-分页策略：
-- ?page=N 参数，超出范围会循环回绕到 page 1
-- 用 URL 去重检测回绕
-- 校验当前页和总页数，空页或重复页按失败处理
-"""
+"""HYHPURO 的公开 Shoplazza 古巴雪茄目录。"""
 import re
 import logging
 import asyncio
-import time
+import math
 from typing import Optional
-from urllib.parse import urljoin
+
 
 from bs4 import BeautifulSoup
 
@@ -38,9 +14,10 @@ from ..matcher import extract_brand_hint
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = 'https://hyhpuro.com'
-COLLECTION_URL = f'{BASE_URL}/collections/所有商品'
+BASE_URL = 'https://www.hyhcigar.com'
+COLLECTION_URL = f'{BASE_URL}/collections/古巴雪茄'
 
+PAGE_SIZE = 100
 MAX_PAGES = 30
 PAGE_DELAY_SEC = 4   # 分页间隔，防 429
 
@@ -60,23 +37,23 @@ _SAMPLER_RE = re.compile('|'.join(_SAMPLER_PATTERNS), re.IGNORECASE)
 def _extract_box_size(text: str) -> Optional[int]:
     """从品名提取盒装支数：'20s', '25支/盒', '10支'"""
     # Pattern 1: "20s" (space + digits + s)
-    m = re.search(r'\b(\d+)s\b', text)
+    m = re.search(r'\b(\d+)s\b', text, re.I)
+    pack = re.search(r'(\d+)\s*支(?:[/／]盒)?\s*[×xX*]\s*(\d+)\s*盒', text)
+    sizes = {int(n) for n in re.findall(r'(\d+)\s*支[/／]盒', text)}
+    if pack:
+        sizes.add(int(pack[1]) * int(pack[2]))
     if m:
-        return int(m.group(1))
+        sizes.add(int(m[1]))
+    if len(sizes) > 1:
+        return None
+    if sizes:
+        return sizes.pop()
     # Pattern 2: "25支/盒", "10支"
     m = re.search(r'(\d+)\s*支', text)
     if m:
         return int(m.group(1))
     # Pattern 3: "Box of 20"
     m = re.search(r'(?:Box|Cabinet|Pack)\s+(?:of\s+)?(\d+)', text, re.IGNORECASE)
-    if m:
-        return int(m.group(1))
-    return None
-
-
-def _extract_stock(text: str) -> Optional[int]:
-    """从 '(29)' 格式括号提取库存数"""
-    m = re.search(r'\((\d+)\)', text)
     if m:
         return int(m.group(1))
     return None
@@ -106,193 +83,100 @@ def _is_sampler(title: str) -> bool:
     return any(word in title for word in ('品鉴包', '品鉴装', '组合包')) or bool(_SAMPLER_RE.search(title))
 
 
+def _collection(html):
+    soup = BeautifulSoup(html, 'html.parser')
+    listing = soup.select_one('spz-list#search-list')
+    if not listing or not re.search(r'\bcurrency_code:\s*"USD"', html) or not re.search(
+            r'"market_currency":\s*"USD"', html):
+        raise ValueError('missing HYHPURO collection or unconfirmed USD currency')
+    path = listing.get('src', '')
+    total = int(listing.get('initial-total', 0))
+    if not re.fullmatch(r'/api/collections/[a-f0-9-]+/cps', path) or not 0 < total <= PAGE_SIZE * MAX_PAGES:
+        raise ValueError('invalid HYHPURO collection')
+    return BASE_URL + path, total
+
+
+def _product(product):
+    title, path = product['title'].strip(), product['url']
+    if not title or not re.fullmatch(r'/products/[^/?#\s]+', path):
+        raise ValueError('invalid HYHPURO product')
+    if re.search(r'\bSHORT SNAKE ED 2025\b', title, re.I):
+        # No verified catalog identity for the Montecristo zodiac edition.
+        return None
+    if (_is_sampler(title) or '&' in title or any(word in title + path for word in
+            ('品鉴', '组合', '破损', '样盒', '预售', '瑕疵'))):
+        return None
+    # Never assign a minimum across packages/vintages to an individual box.
+    if product['variants_count'] != 1 or len(product['variants']) != 1 or product['price_varies'] is not False:
+        return None
+    variant = product['variants'][0]
+    if not variant['id'] or variant.get('title'):
+        raise ValueError('ambiguous HYHPURO variant')
+    available, quantity = product['available'], product['inventory_quantity']
+    if (product['published'] is not True or product['inventory_tracking'] is not True
+            or product['inventory_policy'] != 'deny' or type(quantity) is not int
+            or available is not (quantity > 0) or variant['available'] is not available
+            or variant['inventory_quantity'] != quantity):
+        raise ValueError('inconsistent HYHPURO stock')
+    price = float(product['price'])
+    if (isinstance(product['price'], bool) or not math.isfinite(price) or price <= 0
+            or float(variant['price']) != price):
+        raise ValueError('inconsistent HYHPURO price')
+    original = float(product.get('compare_at_price') or 0)
+    name, size = _clean_name(title), _extract_box_size(title)
+    if not name or not size:
+        return None
+    return ScrapedItem(
+        name=name, price=price, box_size=size, url=BASE_URL + path, currency='USD',
+        original_price=original if math.isfinite(original) and original > price else None,
+        in_stock=available, raw_data={
+            'title': title, 'product_id': product['id'], 'variant_id': variant['id'], 'stock': quantity,
+            'brand': extract_brand_hint(name) or name.split()[0],
+        },
+    )
+
+
+def _page(data, index, total):
+    rows = data['products']
+    remaining = total - index * PAGE_SIZE
+    # Server accepts a zero-based offset in pages but returns a one-based page.
+    if (data['page'] != index + 1 or data['limit'] != PAGE_SIZE or data['count'] != total
+            or data['has_more'] != int(remaining > PAGE_SIZE)
+            or len(rows) != min(remaining, PAGE_SIZE)):
+        raise ValueError('HYHPURO pagination changed or truncated')
+    return rows
+
+
 @register_scraper('hyhpuro')
 class HYHPUROScraper(BaseScraper):
-    """HYHPURO 爬虫 — httpx + BeautifulSoup"""
-
     source_slug = 'hyhpuro'
 
     async def scrape_catalog(self) -> list[ScrapedItem]:
-        from curl_cffi import requests as cffi_requests
+        from curl_cffi import requests
 
-        all_items = []
-        seen_urls = set()
-        total_pages = None
-
-        async with cffi_requests.AsyncSession(
-            impersonate='chrome131',
-            timeout=30,
-        ) as session:
-            for page in range(1, MAX_PAGES + 1):
-                url = f'{COLLECTION_URL}?page={page}'
-                try:
-                    if page > 1:
-                        await asyncio.sleep(PAGE_DELAY_SEC)
-
-                    resp = await session.get(url)
-                    # 429 指数退避重试
-                    for retry in range(3):
-                        if resp.status_code != 429:
-                            break
-                        wait = 15 * (2 ** retry)
-                        logger.warning(f'Page {page}: 429 rate limited, waiting {wait}s (retry {retry+1}/3)')
-                        await asyncio.sleep(wait)
-                        resp = await session.get(url)
-                    if resp.status_code != 200:
-                        raise RuntimeError(f'HTTP {resp.status_code}')
-
-                    soup = BeautifulSoup(resp.text, 'html.parser')
-                    current, total = self._pagination(soup)
-                    if current != page or (total_pages is not None and total_pages != total):
-                        raise RuntimeError('pagination changed or wrapped')
-                    total_pages = total
-                    items, new_urls = self._parse_list_html(soup)
-                    if not items or not new_urls or seen_urls.issuperset(new_urls):
-                        raise RuntimeError('empty or duplicate page')
-
-                    seen_urls.update(new_urls)
-                    all_items.extend(items)
-                    logger.info(f'Page {page}: {len(items)} products (cumulative: {len(seen_urls)} URLs)')
-                    if page == total_pages:
-                        break
-
-                except Exception as e:
-                    raise RuntimeError(f'HYHPURO page {page} failed: {e}') from e
-            else:
-                raise RuntimeError('HYHPURO pagination limit reached')
-
-        # 去重：同 URL + 同 box_size 只保留有价格的那条
-        seen = {}
-        for item in all_items:
-            key = (item.url, item.box_size)
-            if key not in seen:
-                seen[key] = item
-            elif item.price is not None and seen[key].price is None:
-                seen[key] = item
-
-        unique = list(seen.values())
-        logger.info(f'HYHPURO total: {len(unique)} unique products (from {len(all_items)} raw)')
-        return unique
-
-    @staticmethod
-    def _pagination(soup):
-        current = soup.select_one('#turn_page .page_item_current')
-        total = soup.select_one('#turn_page .total_pages')
-        match = re.search(r'\d+', total.get_text()) if total else None
-        if not current or not match:
-            raise ValueError('missing pagination')
-        page, last = int(current.get_text(strip=True)), int(match.group())
-        if not 1 <= page <= last <= MAX_PAGES:
-            raise ValueError('invalid pagination')
-        return page, last
-
-    def _parse_list_html(self, html: str | BeautifulSoup) -> tuple[list[ScrapedItem], set[str]]:
-        """解析列表页 HTML，返回 (items, new_urls)"""
-        soup = BeautifulSoup(html, 'html.parser') if isinstance(html, str) else html
-        items = []
-        new_urls = set()
-
-        for prod in soup.find_all('div', class_=lambda c: c and 'themes_prod' in c and 'list_products_item' in c):
-            item, url = self._parse_product(prod)
-            if item:
-                items.append(item)
-                if url:
-                    new_urls.add(url)
-
-        return items, new_urls
-
-    def _parse_product(self, prod) -> tuple[Optional[ScrapedItem], str]:
-        """解析单个产品 div，返回 (item, url)"""
-        # 品名 + URL
-        name_el = prod.find('a', class_='item_name')
-        if not name_el:
-            return None, ''
-        title = name_el.get_text(strip=True)
-        url = name_el.get('href', '')
-        if url and not url.startswith('http'):
-            url = urljoin(BASE_URL, url)
-
-        # 售价：span.price_data
-        # 在售商品: data="1398"（纯整数）; 售罄商品: data-mall-price="1160.00"（浮点）
-        price_span = prod.find('span', class_='price_data')
-        sale_price = None
-        is_sold_out = False
-        if price_span:
-            data_val = price_span.get('data', '')
-            try:
-                sale_price = float(data_val) if data_val else None
-            except (ValueError, TypeError):
-                sale_price = None
-            # 售罄商品：data 为空，价格在 data-mall-price 中
-            if sale_price is None:
-                mall_price = price_span.get('data-mall-price', '').strip()
-                if mall_price:
-                    try:
-                        sale_price = float(mall_price)
-                    except (ValueError, TypeError):
-                        pass
-            # 检测售罄状态
-            classes = price_span.get('class', [])
-            if isinstance(classes, str):
-                classes = classes.split()
-            is_sold_out = 'sold_out_price' in classes or price_span.get_text(strip=True) == '已售罄'
-
-        # 原价：del 下的 span.price_data
-        del_el = prod.find('del', class_='themes_products_origin_price')
-        original_price = None
-        if del_el:
-            orig_span = del_el.find('span', class_='price_data')
-            if orig_span:
-                data_val = orig_span.get('data', '')
-                try:
-                    original_price = float(data_val) if data_val else None
-                except (ValueError, TypeError):
-                    original_price = None
-
-        # 跳过无价格产品
-        if sale_price is None and original_price is None:
-            self.catalog_complete = False
-            logger.debug(f'Skip no-price: {title[:50]}')
-            return None, url
-
-        # 产品 ID
-        product_id = price_span.get('keyid', '') if price_span else ''
-
-        # 盒装数
-        box_size = _extract_box_size(title)
-
-        # 库存
-        prod_text = prod.get_text()
-        stock_qty = _extract_stock(prod_text)
-        in_stock = not is_sold_out and (stock_qty is None or stock_qty > 0)
-
-        # 折扣标签
-        discount_el = prod.find('div', class_='themes_sales')
-        discount = discount_el.get_text(strip=True) if discount_el else None
-
-        # 跳过保证集/多品牌包
-        if _is_sampler(title):
-            logger.debug(f'Skip sampler: {title[:60]}')
-            return None, url
-
-        # 提取英文名
-        name_clean = _clean_name(title)
-
-        brand = extract_brand_hint(name_clean) or (name_clean.split()[0] if name_clean else None)
-
-        return ScrapedItem(
-            name=name_clean,
-            price=sale_price,
-            original_price=original_price,
-            box_size=box_size,
-            url=url,
-            in_stock=in_stock,
-            currency='EUR',
-            raw_data={
-                'title': title,
-                'brand': brand,
-                'product_id': product_id,
-                'discount': discount,
-                'stock': stock_qty,
-            },
-        ), url
+        # The migrated collection excludes other categories and ambiguous offers.
+        self.catalog_complete = False
+        items, ids, paths, variants = [], set(), set(), set()
+        async with requests.AsyncSession(timeout=15, allow_redirects=False) as session:
+            response = await session.get(COLLECTION_URL + '?page=1')
+            response.raise_for_status()
+            endpoint, total = _collection(response.text)
+            for index in range(math.ceil(total / PAGE_SIZE)):
+                if index:
+                    await asyncio.sleep(PAGE_DELAY_SEC)
+                response = await session.get(endpoint, params={'page': index, 'limit': PAGE_SIZE})
+                response.raise_for_status()
+                for row in _page(response.json()['data'], index, total):
+                    if not row['id'] or row['id'] in ids or row['url'] in paths:
+                        raise ValueError('duplicate or missing HYHPURO product identity')
+                    ids.add(row['id'])
+                    paths.add(row['url'])
+                    item = _product(row)
+                    if item:
+                        variant = item.raw_data['variant_id']
+                        if variant in variants:
+                            raise ValueError('duplicate HYHPURO variant')
+                        variants.add(variant)
+                        items.append(item)
+        logger.info('HYHPURO: %s comparable packages from %s products', len(items), total)
+        return items

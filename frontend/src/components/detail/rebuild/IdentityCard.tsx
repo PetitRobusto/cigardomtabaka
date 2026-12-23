@@ -12,7 +12,7 @@ export function IdentityCard({ prices, counts, last }: {
       )}</h1>
       <div className="rd-tags"><span>{prices.release_type_cn || '常规款'}</span><span>{prices.variants.length} 个来源 × 盒规报价</span></div>
       <div className="rd-cred">
-        {([['在售报价', counts.in], ['售罄报价', counts.out], ['已下架', counts.delisted], ['无有效价格', counts.invalid], ['最近抓取', last]] as const).map(([label, value]) => (
+        {([['在售报价', counts.in], ['售罄报价', counts.out], ['已下架', counts.delisted], ['待核实', counts.invalid], ['最近抓取', last]] as const).map(([label, value]) => (
           <div key={label}><small>{label}</small><strong>{value}</strong></div>
         ))}
       </div>

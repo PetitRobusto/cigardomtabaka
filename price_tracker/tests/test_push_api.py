@@ -6,7 +6,7 @@ from django.test import RequestFactory, override_settings
 from django.utils import timezone
 
 from cigars.models import Cigar, Brand
-from price_tracker.models import PriceSource, PriceSnapshot
+from price_tracker.models import ExchangeRate, PriceSource, PriceSnapshot
 from price_tracker.push_api import push_bulk
 
 
@@ -14,6 +14,7 @@ from price_tracker.push_api import push_bulk
 class TestPushBulk:
     @pytest.fixture(autouse=True)
     def setup(self):
+        ExchangeRate.objects.create(currency='USD', rate=7, source_updated_at=timezone.now())
         self.factory = RequestFactory()
         Brand.objects.create(name='Push Brand', english_name='Push Brand')
         self.cigar = Cigar.objects.create(brand='Push Brand', english_name='Known Cigar')
@@ -98,7 +99,7 @@ class TestPushBulk:
         }
 
     @override_settings(DEBUG=False)
-    def test_uses_fallback_cny_when_payload_does_not_include_price_cny(self, monkeypatch):
+    def test_uses_current_cny_when_payload_does_not_include_price_cny(self, monkeypatch):
         """push fills price_cny from local conversion when caller omits it"""
         monkeypatch.setenv('PRICE_PUSH_API_KEY', 'secret')
         item = {

@@ -1,3 +1,4 @@
+import { needsStockCheck } from '../utils/offerPricing';
 import { useMemo, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLatestPrices } from '../hooks/useLatestPrices';
@@ -49,7 +50,7 @@ export default function Dashboard() {
   const { data: changesData } = useRecentChanges();
   const { setMeta } = usePageMeta();
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState<'all' | 'in' | 'out' | 'delisted' | 'invalid'>('all');
+  const [status, setStatus] = useState<'all' | 'in' | 'out' | 'unverified' | 'delisted' | 'invalid'>('all');
 
   useEffect(() => {
     setMeta({
@@ -68,9 +69,10 @@ export default function Dashboard() {
       const haystack = `${g.cigar_name} ${g.cigar_name_en} ${g.cigar_brand} ${g.cigar_brand_cn}`.toLowerCase();
       if (query.trim() && !haystack.includes(query.trim().toLowerCase())) return false;
       if (status === 'in' && !g.in_stock) return false;
-      if (status === 'out' && g.in_stock) return false;
+      if (status === 'out' && (g.in_stock || needsStockCheck(g.sources))) return false;
+      if (status === 'unverified' && (g.in_stock || !needsStockCheck(g.sources))) return false;
       if (status === 'delisted' && !g.sources.some((s) => s.delisted)) return false;
-      if (status === 'invalid' && !g.avg_per_stick_cny && !g.sources.some((s) => s.price_cny != null)) return false;
+      if (status === 'invalid' && g.avg_per_stick_cny != null) return false;
       return true;
     }),
     [cigars, activeBrand, query, status]
@@ -108,7 +110,7 @@ export default function Dashboard() {
             placeholder="搜索款式 / 品牌 / 品型"
             className="min-w-[220px] flex-1 rounded-lg border border-border bg-cream px-3 py-2 text-sm outline-none focus:border-gold"
           />
-          {([['all', '全部'], ['in', '在售'], ['out', '缺货'], ['delisted', '含已下架'], ['invalid', '无有效价格']] as const).map(([value, label]) => (
+          {([['all', '全部'], ['in', '在售'], ['out', '缺货'], ['unverified', '待核实'], ['delisted', '含已下架'], ['invalid', '无有效价格']] as const).map(([value, label]) => (
             <button
               key={value}
               type="button"

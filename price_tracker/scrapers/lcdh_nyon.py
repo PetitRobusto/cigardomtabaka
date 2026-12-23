@@ -115,8 +115,34 @@ def _is_blocked_response(payload: dict) -> bool:
         or 'too many requests' in blocked_text
         or 'just a moment' in blocked_text
         or 'security verification' in blocked_text
+        or '安全验证' in blocked_text
         or 'challenge' in blocked_text
     )
+
+
+async def _open_catalog(page):
+    """Allow a normal browser navigation to finish, tracking the final document."""
+    status = None
+
+    def observe(response):
+        nonlocal status
+        if response.request.is_navigation_request() and response.frame == page.main_frame:
+            status = response.status
+
+    page.on('response', observe)
+    try:
+        await page.goto(f'{BASE_URL}/en/', wait_until='domcontentloaded', timeout=30000)
+        for attempt in range(4):
+            await page.wait_for_timeout(3000)
+            title = await page.title()
+            body = await page.locator('body').inner_text(timeout=5000)
+            if status and not _is_blocked_response(dict(status=status, title=title, bodyHead=body[:800])):
+                return
+            if status not in (200, 403, 503) or attempt == 3:
+                raise RuntimeError(f'Nyon blocked (status={status}, title={title[:80]})')
+    finally:
+        page.remove_listener('response', observe)
+
 
 BRAND_CATEGORIES = {
     'bolivar': 'Bolívar',
@@ -165,22 +191,12 @@ class LCDHNyonScraper(BaseScraper):
         async with async_playwright() as p:
             browser, owns_browser = await self._get_browser(p)
             context = await browser.new_context(
-                user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-                           '(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
                 viewport={'width': 1920, 'height': 1080},
                 locale='en-US',
             )
             try:
                 page = await context.new_page()
-                response = await page.goto(f'{BASE_URL}/en/',
-                               wait_until='domcontentloaded', timeout=30000)
-                await page.wait_for_timeout(3000)
-
-                body = await page.locator('body').inner_text()
-                if not response or '安全验证' in body or _is_blocked_response({
-                    'status': response.status, 'title': await page.title(), 'bodyHead': body[:800],
-                }):
-                    raise RuntimeError('Nyon catalog unavailable or blocked')
+                await _open_catalog(page)
 
                 await page.evaluate('''() => {
                     document.cookie = "woocs=CHF;path=/;max-age=86400";
@@ -200,7 +216,7 @@ class LCDHNyonScraper(BaseScraper):
                             await page.wait_for_timeout(_nyon_delay_ms(index))
                     except Exception as e:
                         err_msg = str(e)
-                        if 'rate limited' in err_msg.lower() or '429' in err_msg or 'cloudflare' in err_msg.lower():
+                        if 'Nyon blocked' in err_msg or 'rate limited' in err_msg.lower() or '429' in err_msg or 'cloudflare' in err_msg.lower():
                             raise RuntimeError(err_msg) from e
                         raise RuntimeError(f'Nyon {brand_name} incomplete') from e
             finally:

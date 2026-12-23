@@ -240,16 +240,6 @@ def test_partial_catalog_keeps_baseline_and_delisting_retries_until_ack(source, 
     assert source.snapshots.filter(in_stock=False).count() == 1
 
 
-def test_hyhpuro_uses_explicit_pagination():
-    from bs4 import BeautifulSoup
-    scraper = get_scraper('hyhpuro')(None)
-    html = """<div id="turn_page"><span class="total_pages">共 26 页</span>
-              <font class="page_item_current ">26</font></div>"""
-    assert scraper._pagination(BeautifulSoup(html, 'html.parser')) == (26, 26)
-    with pytest.raises(ValueError):
-        scraper._pagination(BeautifulSoup('<html></html>', 'html.parser'))
-
-
 def test_brussels_separates_variants_and_suppresses_delisting_on_missing_prices():
     scraper = get_scraper('lcdh_brussels')(None)
     prod = dict(title='Cohiba Ambar /10', handle='ambar', variants=[

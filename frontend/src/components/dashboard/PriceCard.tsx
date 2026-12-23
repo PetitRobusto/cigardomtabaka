@@ -1,7 +1,7 @@
 import { motion } from 'framer-motion';
 import { BRAND_LOGO_LOCAL } from '../../utils/priceData';
 import type { CigarListItem } from '../../types';
-import { average, eligibleQuote, unitPrice } from '../../utils/offerPricing';
+import { average, eligibleQuote, needsStockCheck, unitPrice } from '../../utils/offerPricing';
 
 interface PriceCardProps {
   cigar: CigarListItem;
@@ -70,7 +70,7 @@ export function PriceCard({ cigar, index, onClick }: PriceCardProps) {
           <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5
             bg-red-50 text-red-600 border border-red-200 text-[0.65rem] font-semibold
             px-2.5 py-1 rounded-full">
-            {cigar.sources.some(source => source.stale && source.in_stock) ? '待核实' : '缺货'}
+            {needsStockCheck(cigar.sources) ? '待核实' : '缺货'}
           </div>
         )}
       </div>

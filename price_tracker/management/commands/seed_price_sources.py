@@ -52,10 +52,10 @@ DEFAULT_SOURCES = [
     {
         'name': 'HYHPURO',
         'slug': 'hyhpuro',
-        'base_url': 'https://hyhpuro.com',
+        'base_url': 'https://www.hyhcigar.com',
         'scraper_class': 'hyhpuro',
-        'currency': 'EUR',
-        'exchange_rate': 7.8,
+        'currency': 'USD',
+        'exchange_rate': None,
         'short_name': 'HYH',
     },
     {

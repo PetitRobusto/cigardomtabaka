@@ -82,7 +82,13 @@ _EXACT = {
         'ramonallonesspeciallyselected', 'ramonallonesramonallonesspeciallyselected',
         'ramonallonesramonallonesspeciallyselectedslb')},
 }
+_SPECIAL = {
+    'montecristoelbalimitededition2025': ('Montecristo', 'Elba'),
+    'montecristocarmen250aniversariorealfabricadetabacosdesevilla': ('Montecristo', 'Carmen'),
+}
 _HYH_EXACT = {
+    **_SPECIAL,
+    'cohibawideshorthumidorlimitededition2024': ('Cohiba', 'Wide Short Humidor 2024LE'),
     'bolivartubosno2': ('Bolívar', 'Bolívar Tubos No.2'),
     'punchpetitcoronations': ('Punch', 'Petit Coronations'),
     'romeoyjulietacedrosdeluxeno2': ('Romeo y Julieta', 'Cedros de Luxe No.2'),
@@ -118,14 +124,15 @@ def mismatched_offer(snap):
     if not target:
         return False
     brand, name = target
+    status = "Special Releases" if target in _SPECIAL.values() else "Current"
     return (_basic_normalize(snap.cigar.brand) != _basic_normalize(brand)
             or _basic_normalize(snap.cigar.english_name) != _basic_normalize(name)
-            or (brand not in {'Ramón Allones', 'Punch'} and snap.cigar.status != 'Current'))
+            or (brand not in {'Ramón Allones', 'Punch'} and snap.cigar.status != status))
 
 
-def _current_cigar(brand, name):
+def _unique_cigar(brand, name, status='Current'):
     matches = list(Cigar.objects.filter(brand__iexact=brand, english_name__iexact=name,
-                                        status='Current')[:2])
+                                        status=status)[:2])
     return matches[0] if len(matches) == 1 else None
 
 
@@ -145,7 +152,9 @@ def match_offer(source, item, cache, matcher):
             # Allow unique discontinued models. Catalogs differ on lifecycle status.
             options = list(Cigar.objects.filter(brand=brand, english_name__iexact=model)[:2])
             return options[0] if len(options) == 1 else None
-        return _current_cigar(brand, model)
+        if target in _SPECIAL.values():
+            return _unique_cigar(brand, model, status='Special Releases')
+        return _unique_cigar(brand, model)
     if source.slug == 'hyhpuro':
         name = re.sub(r'\s+\d+s$', '', item.name, flags=re.I)
         key = _basic_normalize(name)
@@ -164,7 +173,7 @@ def match_offer(source, item, cache, matcher):
             brand, target = aliases[key]
             if _basic_normalize(raw.get('brand')) != _basic_normalize(brand):
                 return None
-            return _current_cigar(brand, target)
+            return _unique_cigar(brand, target)
     if source.slug == 'lcdh_dl' and re.search(r'\bcigarillos?\b', raw.get('title_original', ''), re.I):
         brand = raw.get('brand') or ''
         product = re.sub('^' + re.escape(brand) + r'\s+', '', item.name, flags=re.I)

@@ -25,9 +25,11 @@ describe('rebuilt detail presentation', () => {
     expect(html).toContain('aria-label="查看来源名称来源，核验报价"');
   });
 
-  it('retains stale quotes for review without advertising them as available', () => {
-    const html = renderToStaticMarkup(<OfferComparison variants={[{ ...quote, stale: true }]} />);
+  it.each([true, false])('marks stale stock %s as unverified', (in_stock) => {
+    const html = renderToStaticMarkup(<OfferComparison variants={[{ ...quote, stale: true, in_stock }]} />);
     expect(html).toContain('报价已过期');
+    expect(html).toContain('待核实');
+    expect(html).not.toContain('当前售罄');
     expect(html).not.toContain('最低在售价');
   });
 

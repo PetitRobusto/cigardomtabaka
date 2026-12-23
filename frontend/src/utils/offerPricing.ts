@@ -21,6 +21,10 @@ type Quote = {
   box_size: number | null;
 };
 
+export function needsStockCheck(sources: Quote[]): boolean {
+  return sources.some(source => source.stale && !source.delisted);
+}
+
 export function eligibleQuote(quote: Quote): boolean {
   return quote.in_stock === true && !quote.stale && quote.delisted !== true
     && !quote.anomaly?.exclude_from_aggregate

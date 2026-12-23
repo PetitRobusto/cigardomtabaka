@@ -1,51 +1,55 @@
-"""每日汇率抓取 — open.er-api.com (免费，无需 Key)"""
-from django.core.management.base import BaseCommand
-from django.utils import timezone
-from price_tracker.models import ExchangeRate
+"""每日展示汇率，先验证整组响应，再短事务写入。"""
 from datetime import date, datetime, timezone as datetime_timezone
+import json
 import math
+import urllib.request
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.utils import timezone
+
+from price_tracker.models import ExchangeRate
+from price_tracker.pricing import RATE_MAX_AGE
+
+
+def fetch(currency):
+    with urllib.request.urlopen(f'https://open.er-api.com/v6/latest/{currency}', timeout=15) as response:
+        data = json.load(response)
+    if data.get('result') != 'success' or data.get('base_code') != currency:
+        raise ValueError('unexpected currency or unsuccessful response')
+    updated = data.get('time_last_update_unix')
+    if type(updated) is not int:
+        raise ValueError('missing source timestamp')
+    source_time = datetime.fromtimestamp(updated, datetime_timezone.utc)
+    now = timezone.now()
+    if not now - RATE_MAX_AGE <= source_time <= now:
+        raise ValueError('expired or future source timestamp')
+    value = data['rates']['CNY']
+    if type(value) not in (int, float) or not math.isfinite(value) or round(value, 8) <= 0:
+        raise ValueError('invalid CNY rate')
+    return round(value, 8), source_time
 
 
 class Command(BaseCommand):
     help = '从 open.er-api.com 抓取 USD/CHF/EUR/RUB 对 CNY 展示汇率'
-
-    CURRENCIES = ['USD', 'CHF', 'EUR', 'RUB']
+    CURRENCIES = ('USD', 'CHF', 'EUR', 'RUB')
 
     def handle(self, *args, **options):
-        import json, urllib.request
-
-        # DateField(auto_now_add=True) uses date.today(), not the UTC date.
-        # Keep the upsert key identical around the local/UTC midnight boundary.
-        today = date.today()
-
+        rates = {}
         for currency in self.CURRENCIES:
-            url = f'https://open.er-api.com/v6/latest/{currency}'
             try:
-                with urllib.request.urlopen(url, timeout=15) as resp:
-                    data = json.loads(resp.read())
-                rate = data.get('rates', {}).get('CNY')
-                if not isinstance(rate, (int, float)) or isinstance(rate, bool) or not math.isfinite(rate) or rate <= 0:
-                    self.stderr.write(f'  ❌ {currency}: no CNY rate in response')
-                    continue
+                rates[currency] = fetch(currency)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+                raise CommandError(f'{currency} 汇率更新失败，整批未写入。{exc}') from exc
 
-                updated = data.get('time_last_update_unix')
-                source_updated = datetime.fromtimestamp(updated, datetime_timezone.utc) if isinstance(updated, (int, float)) else None
-                if source_updated and source_updated > timezone.now():
-                    raise ValueError('来源汇率时间不能在未来')
-
-                # Upsert: 同一天同一货币只存一条
-                entry, created = ExchangeRate.objects.update_or_create(
-                    currency=currency,
-                    date=today,
-                    defaults={
-                        'rate': round(rate, 8 if currency == 'RUB' else 4),
-                        'fetched_at': timezone.now(),
-                        'source_updated_at': source_updated,
-                    },
+        # DateField(auto_now_add=True) uses date.today().
+        today = date.today()
+        with transaction.atomic():
+            for currency, (rate, updated) in rates.items():
+                if ExchangeRate.objects.filter(currency=currency, source_updated_at__gt=updated).exists():
+                    raise CommandError(f'{currency} 来源时间倒退，整批未写入')
+                ExchangeRate.objects.update_or_create(
+                    currency=currency, date=today,
+                    defaults={'rate': rate, 'fetched_at': timezone.now(), 'source_updated_at': updated},
                 )
-                action = '🆕' if created else '🔄'
-                self.stdout.write(f'  {action} 1 {currency} = {entry.rate:.4f} CNY')
-            except Exception as e:
-                self.stderr.write(f'  ❌ {currency}: {e}')
-
-        self.stdout.write(self.style.SUCCESS(f'\n✅ 汇率更新完成 ({today})'))
+        self.stdout.write(self.style.SUCCESS(f'汇率更新完成 ({today}) ' + ', '.join(rates)))

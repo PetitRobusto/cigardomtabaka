@@ -6,7 +6,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from cigars.models import Brand, Cigar
-from price_tracker.models import PriceSnapshot, PriceSource
+from price_tracker.models import ExchangeRate, PriceSnapshot, PriceSource
 from price_tracker.scraper import BaseScraper, ScrapedItem
 
 
@@ -59,6 +59,7 @@ class TestIngestItems:
         """new matched item creates a PriceSnapshot"""
         from price_tracker.ingestion import ingest_items
 
+        ExchangeRate.objects.create(currency='USD', rate=7, source_updated_at=timezone.now())
         self._patch_matcher(monkeypatch)
 
         result = ingest_items(

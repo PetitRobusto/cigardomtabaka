@@ -3,17 +3,19 @@ import json
 from io import StringIO
 
 import pytest
+from django.utils import timezone
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from cigars.models import Brand, Cigar
 from price_tracker.coh_import import iter_coh_items
-from price_tracker.models import PriceSnapshot, PriceSource
+from price_tracker.models import ExchangeRate, PriceSnapshot, PriceSource
 from price_tracker.views import import_coh_bulk
 
 
 def create_coh_source():
+    ExchangeRate.objects.create(currency='USD', rate=7, source_updated_at=timezone.now())
     return PriceSource.objects.create(
         name='COH',
         slug='coh',

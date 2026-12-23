@@ -16,7 +16,7 @@ Usage:
     ]
     avg = avg_per_stick(sources)  # → round((28.0 + 27.4) / 2, 2) = 27.7
 
-    # CNY 换算（含 fallback）
+    # CNY 换算（按有效来源汇率）
     cny = convert_to_cny(price=100, currency='USD')  # → 725.0 (假设汇率 7.25)
 """
 
@@ -28,13 +28,8 @@ from django.utils.dateparse import parse_datetime
 
 from .models import ExchangeRate
 
-# ── Fallback 汇率（DB 无数据时的兜底） ──────────────────────────────
-FALLBACK_RATES = {
-    'USD': 7.0,
-    'CHF': 8.0,
-    'EUR': 7.8,
-}
-
+RATE_MAX_AGE = timedelta(hours=48)
+HOURLY_SOURCES = {'cigarone', 'coh_china', 'lcdh_brussels', 'lcdh_dl', 'vipcigars', 'hyhpuro'}
 
 
 # ── 单支价 ──────────────────────────────────────────────────────────
@@ -77,46 +72,48 @@ def avg_per_stick(sources: list[dict]) -> float | None:
 # ── CNY 换算 ────────────────────────────────────────────────────────
 
 def convert_to_cny(price: float, currency: str, *, rates=None) -> float | None:
-    """已知币种允许参考汇率兜底，未知币种不猜算。"""
-    if price is None or not currency:
+    """只使用来源时间有效的汇率，批量入库时共享一次查询。"""
+    if price is None or not currency or not isfinite(price) or price <= 0:
         return None
     code = currency.upper()
     if code == 'CNY':
         return round(price, 2)
-    if rates is not None and code in rates:
-        rate = rates[code]
-    else:
-        rate = ExchangeRate.get_rate(code, timezone.localdate())
-        if rates is not None:
-            rates[code] = rate
-    if not rate or not isfinite(rate) or rate <= 0:
-        rate = FALLBACK_RATES.get(code)
-    return round(price * rate, 2) if rate else None
+    if rates is None:
+        rates = current_rates()
+    elif not rates:
+        rates.update(current_rates())
+    rate = rates.get(code)
+    return round(price * rate, 2) if rate and isfinite(rate) and rate > 0 else None
 
 
 def current_rates():
+    now = timezone.now()
     rates = {'CNY': 1.0}
-    rows = ExchangeRate.objects.filter(date__lte=timezone.localdate(), rate__gt=0)
-    for currency, rate in rows.order_by('-date').values_list('currency', 'rate'):
+    rows = ExchangeRate.objects.filter(
+        date__lte=timezone.localdate(), rate__gt=0, source_updated_at__range=(now - RATE_MAX_AGE, now),
+    )
+    for currency, rate in rows.order_by('-source_updated_at', '-date').values_list('currency', 'rate'):
         if isfinite(rate):
             rates.setdefault(currency.upper(), rate)
     return rates
 
 
 def current_cny(snap, rates):
-    if not snap.price or snap.price <= 0 or not isfinite(snap.price):
-        return None
-    code = snap.currency.upper()
-    if code in rates:
-        return round(snap.price * rates[code], 2)
-    return snap.price_cny if code in FALLBACK_RATES else None
+    return convert_to_cny(snap.price, snap.currency, rates=rates)
 
 
 def is_stale(snap, now):
     from .offers import mismatched_offer
     if mismatched_offer(snap):
         return True
-    hours = max(48, 2 * snap.source.scrape_interval_hours)
+    source = snap.source
+    if source.slug in HOURLY_SOURCES or source.slug == 'lcdh_nyon':
+        # A partial run confirms only the offers actually observed in it.
+        if source.last_scraped and snap.scraped_at < source.last_scraped:
+            return True
+        hours = 12 if source.slug == 'lcdh_nyon' else 2
+    else:
+        hours = max(48, 2 * source.scrape_interval_hours)
     if snap.source.slug == 'lcdh_brussels' and '?variant=' not in snap.url:
         return True
     # Legacy COH category matches include known product collisions.

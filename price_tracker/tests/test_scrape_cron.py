@@ -115,3 +115,105 @@ def test_write_scrape_status_records_single_source(tmp_path, monkeypatch):
     assert status['lcdh_nyon']['success'] is True
     assert status['lcdh_nyon']['matched'] == 322
     assert status['lcdh_nyon']['skipped'] == 336
+
+
+def test_blocked_nyon_is_not_immediately_retried(monkeypatch):
+    from tools import scrape
+
+    def blocked(slug):
+        return {'error': 'Nyon blocked (status=403)'}
+
+    monkeypatch.setattr(scrape, 'run_scrape_sync', blocked)
+    monkeypatch.setattr(scrape.time, 'sleep', lambda delay: raise_retry())
+    assert '403' in scrape.scrape_source('lcdh_nyon')['error']
+
+
+def raise_retry():
+    raise AssertionError('blocked Nyon should wait for next scheduled run')
+
+
+def test_pipeline_lock_and_exit_status(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / 'tools').mkdir()
+    (tmp_path / '.venv/bin').mkdir(parents=True)
+    (tmp_path / '.venv/bin/python').symlink_to(sys.executable)
+    script = """
+import sys, os, fcntl
+from tools.price_lock import run_lock
+with run_lock('tools/.scrape_status.json'):
+    with open('tools/.scrape_status.json.lock', 'a') as other:
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise AssertionError('unlocked stage')
+    print(' '.join(sys.argv))
+sys.exit(int(os.environ.get(sys.argv[0], '0')))
+"""
+    for stage in ('scrape', 'push_prices', 'cleanup_after_scrape'):
+        (tmp_path / 'tools' / (stage + '.py')).write_text(script)
+
+    def run(mode, collect=0, push=0, clean=0):
+        env = dict(os.environ, PYTHONPATH=str(root))
+        env.update({'tools/scrape.py': str(collect), 'tools/push_prices.py': str(push),
+                    'tools/cleanup_after_scrape.py': str(clean)})
+        return subprocess.run(['bash', root / 'tools/run_price_pipeline.sh', mode],
+                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=8)
+
+    result = run('hourly')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[:2] == ['tools/scrape.py --exclude lcdh_nyon',
+                                             'tools/push_prices.py -a --after-scrape']
+    assert 'tools/push_prices.py -s lcdh_nyon' in run('nyon').stdout
+    partial = run('hourly', collect=3)
+    assert partial.returncode == 1 and 'push_prices.py' in partial.stdout
+    failed = run('hourly', collect=1)
+    assert failed.returncode == 1 and 'push_prices.py' not in failed.stdout
+    assert 'cleanup_after_scrape.py' in failed.stdout
+    for code in (124, 137):
+        timed_out = run('hourly', collect=code)
+        assert timed_out.returncode == 1 and 'push_prices.py' in timed_out.stdout
+    assert run('hourly', push=1).returncode == 1
+    assert run('hourly', clean=1).returncode == 1
+
+
+def test_completed_source_survives_peer_timeout_and_prior_run_is_rejected(tmp_path, monkeypatch):
+    import concurrent.futures
+    from types import SimpleNamespace
+
+    import pytest
+    from tools import push_prices, scrape
+
+    class Query:
+        def exclude(self, **kwargs):
+            return self
+
+        def __iter__(self):
+            return iter([SimpleNamespace(slug=s) for s in ('first', 'second')])
+
+    for module in (scrape, push_prices):
+        monkeypatch.setattr(module, 'STATUS_FILE', str(tmp_path / 'status.json'))
+    monkeypatch.setattr(scrape.PriceSource.objects, 'filter', lambda **kwargs: Query())
+    monkeypatch.setattr(scrape, '_check_disk', lambda: 8)
+    monkeypatch.setattr(scrape, 'scrape_source', lambda slug: dict(snapshot_ids=[12], observed_at='now'))
+    monkeypatch.setenv('PRICE_PIPELINE_RUN_ID', 'this-run')
+
+    def terminate_after_one(futures):
+        yield next(iter(futures))
+        raise TimeoutError
+
+    monkeypatch.setattr(concurrent.futures, 'as_completed', terminate_after_one)
+    with pytest.raises(TimeoutError):
+        scrape.scrape_all()
+    status = push_prices.load_status()
+    assert status['first']['success'] and status['first']['snapshot_ids'] == [12]
+    assert not status['second']['success']
+    monkeypatch.setenv('PRICE_PIPELINE_RUN_ID', 'next-run')
+    with pytest.raises(ValueError, match='does not belong'):
+        push_prices.load_status()

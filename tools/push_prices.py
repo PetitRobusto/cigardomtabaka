@@ -43,6 +43,9 @@ def load_status():
         status = json.load(file)
     if not isinstance(status, dict) or not status:
         raise ValueError('No completed scrape')
+    run_id = os.environ.get('PRICE_PIPELINE_RUN_ID')
+    if run_id and any(not isinstance(row, dict) or row.get('run_id') != run_id for row in status.values()):
+        raise ValueError('Scrape manifest does not belong to this pipeline run')
     return status
 
 
@@ -160,10 +163,9 @@ if __name__ == '__main__':
     parser.add_argument('--all', '-a', action='store_true')
     parser.add_argument('--after-scrape', action='store_true', help='Always enforced')
     args = parser.parse_args()
-    import fcntl
 
-    with open(STATUS_FILE + '.lock', 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    from tools.price_lock import run_lock
+    with run_lock(STATUS_FILE):
         try:
             with requests.Session() as session:
                 results = push_all(args.source, post=session.post)

@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from cigars.models import Cigar
-from price_tracker.models import PriceSnapshot, PriceSource
+from price_tracker.models import ExchangeRate, PriceSnapshot, PriceSource
 from price_tracker.serializers import PriceSnapshotSerializer
 from price_tracker.views import PriceSnapshotViewSet
 
@@ -62,8 +62,8 @@ class PriceDetailContractTests(TestCase):
         self.assertTrue(result['points'][0]['in_stock'])
         self.assertFalse(result['points'][0]['delisted'])
         self.assertTrue(result['points'][-1]['delisted'])
-        self.assertEqual(result['source_currency'], 'USD')
-        self.assertEqual(result['source_exchange_rate'], 7.1)
+        self.assertEqual(result['source_currency'], 'CHF')
+        self.assertIsNone(result['source_exchange_rate'])
 
     def test_latest_is_chronological_with_id_tie_break_and_keeps_anomaly(self):
         current = self.snapshot(is_anomalous=True)
@@ -105,11 +105,12 @@ class PriceDetailContractTests(TestCase):
         self.assertIsNone(self.request('list_aggregated').data[0]['avg_per_stick_cny'])
 
     def test_dashboard_average_only_uses_valid_available_quotes(self):
-        self.snapshot(price_cny=700, url='https://example.com/a')
-        self.snapshot(price_cny=900, url='https://example.com/b')
+        ExchangeRate.objects.create(currency='USD', rate=8, source_updated_at=timezone.now())
+        self.snapshot(price=90, price_cny=700, url='https://example.com/a')
+        self.snapshot(price=110, price_cny=900, url='https://example.com/b')
         cases = [
             {'in_stock': False}, {'raw_data': {'delisted': True}},
-            {'price_cny': 0}, {'price_cny': -100}, {'price_cny': None},
+            {'price': 0}, {'price': -100}, {'price': None},
             {'box_size': 0}, {'box_size': -1}, {'box_size': None}, {'is_anomalous': True},
         ]
         for index, changes in enumerate(cases):
@@ -145,10 +146,9 @@ class PriceDetailContractTests(TestCase):
             self.assertIsNone(data['anomaly'])
 
     def test_fresh_rates_do_not_rewrite_history_and_expired_quotes_do_not_compete(self):
-        from price_tracker.models import ExchangeRate
         self.snapshot(days=4, url='https://example.com/expired')
         self.snapshot(url='https://example.com/fresh', price=90)
-        ExchangeRate.objects.create(currency='USD', rate=7.5)
+        ExchangeRate.objects.create(currency='USD', rate=7.5, source_updated_at=timezone.now())
         data = self.request('list_aggregated').data[0]
         self.assertEqual(data['avg_per_stick_cny'], 67.5)
         stale, fresh = self.request().data['variants']
@@ -185,3 +185,29 @@ class PriceDetailContractTests(TestCase):
         self.assertEqual(len(variant['points']), 2)
         self.assertFalse(variant['in_stock'])
         self.assertFalse(self.request('list_aggregated').data[0]['in_stock'])
+
+    def test_missing_or_stale_rate_keeps_only_original_and_historical_prices(self):
+        self.snapshot()
+        for stamp in (None, timezone.now() - timedelta(hours=49), timezone.now() + timedelta(hours=1)):
+            ExchangeRate.objects.all().delete()
+            ExchangeRate.objects.create(currency='USD', rate=9, source_updated_at=stamp)
+            variant, = self.request().data['variants']
+            self.assertIsNone(variant['current_price_cny'])
+            self.assertIsNone(variant['source_exchange_rate'])
+            self.assertEqual(variant['current_price'], 100)
+            self.assertEqual(variant['points'][0]['price_cny'], 700)
+            self.assertIsNone(self.request('list_aggregated').data[0]['avg_per_stick_cny'])
+
+    def test_missing_from_latest_observation_does_not_imply_a_delisting(self):
+        self.source.slug = 'hyhpuro'
+        self.source.save()
+        old = self.snapshot()
+        self.source.last_scraped = timezone.now()
+        self.source.save()
+        self.snapshot(url='https://www.hyhcigar.com/products/current')
+        old_quote, current = self.request().data['variants']
+        self.assertTrue(old_quote['stale'])
+        self.assertFalse(old_quote['delisted'])
+        self.assertFalse(current['stale'])
+        old.refresh_from_db()
+        self.assertTrue(old.in_stock)

@@ -6,6 +6,7 @@ export type OfferCounts = Record<OfferStatus, number>;
 
 export function statusOf(v: Variant): OfferStatus {
   if (v.delisted === true) return 'delisted';
+  if (v.stale) return 'invalid';
   if (v.in_stock === false) return 'out';
   if (v.in_stock !== true || invalidReason(v)) return 'invalid';
   return 'in';
@@ -19,7 +20,7 @@ export function invalidReason(v: Variant): string {
 }
 
 export const statusLabels: Record<OfferStatus, string> = {
-  in: '在售', out: '售罄', delisted: '已下架', invalid: '无有效价格',
+  in: '在售', out: '售罄', delisted: '已下架', invalid: '待核实',
 };
 
 export function money(value: number | null | undefined, currency = 'CNY'): string {

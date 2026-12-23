@@ -151,8 +151,6 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                     'source_short_name': snap.source.short_name or snap.source.name,
                     'source_slug': snap.source.slug,
                     'source_url': snap.source.base_url,
-                    'source_currency': snap.source.currency,
-                    'source_exchange_rate': snap.source.exchange_rate,
                     'box_size': bs,
                     'box_label': f'{bs}支' if bs and bs > 0 else '未知盒规',
                     'record_count': 0,
@@ -186,8 +184,8 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'current_price': snap.price,
                 'current_price_cny': cny,
                 'stale': is_stale(snap, now),
-                'source_currency': snap.currency if snap.currency in rates else snap.source.currency,
-                'source_exchange_rate': rates.get(snap.currency, snap.source.exchange_rate),
+                'source_currency': snap.currency,
+                'source_exchange_rate': rates.get(snap.currency),
                 'in_stock': snap.in_stock,
                 'delisted': point['delisted'],
                 'anomaly': point['anomaly'],
@@ -222,7 +220,8 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
         """返回最近48小时内的价格变动和补货事件"""
         from datetime import timedelta
 
-        cutoff = timezone.now() - timedelta(hours=48)
+        now = timezone.now()
+        cutoff = now - timedelta(hours=48)
 
         snapshots = (
             PriceSnapshot.objects
@@ -259,7 +258,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
             if len(snaps) < 2:
                 continue
             latest, prev = snaps[0], snaps[1]
-            if event_time(latest) < cutoff or mismatched_offer(latest) or mismatched_offer(prev):
+            if event_time(latest) < cutoff or is_stale(latest, now) or mismatched_offer(prev):
                 continue
 
             # Safety: both prices must be positive, and old price must be meaningful

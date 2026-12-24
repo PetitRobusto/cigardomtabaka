@@ -46,6 +46,21 @@
 
 ## 可复查的只读试采
 
+### LCDH Nyon 分类目录
+
+从项目根目录运行。家中采集环境负责生成 JSON，应用只读本地文件和开发库。两步均不更新价格、推送、推断下架或更改定时任务。
+
+```sh
+DISPLAY=:99 /tmp/cloak-venv/bin/python tools/collect_nyon.py --output /tmp/lcdh_cigars.json --total 684
+DJANGO_DEBUG=True .venv/bin/python manage.py probe_catalog lcdh_nyon --catalog /tmp/lcdh_cigars.json
+```
+
+- 本次样本为每页 24 条、共 684 条。已保存 168 条时从第 8 页开始。每页保存前检查数量、链接和库存，页间等 12 秒。限流后等 420 秒再访问原页，连续三次失败停止。其他异常保留上个断点。已达到指定总数就直接返回。新一轮采集使用新文件，并按源站显示调整总数，避免混用旧数据。历史文件仅凭数量无法证明逐页完整。
+- 试采按链接和标题核对品牌，解析促销现价与原价、整包支数和库存。复用现有匹配器及历史缓存。同名同规要求品牌与型号名称一致、目录内唯一、在产且支数出现在包装列表中。其余候选需复核，尤其是年份、纪念版和包装差异。所有结果仅用于评估。
+- 2026-12-24 本地导出有 684 个不同链接和 30 条促销。排除 49 条保湿盒或组合装、8 条缺价、1 条品牌待查。开发库回放中 149 条同名同规，其中 37 条标有货，464 条待复核，13 条未匹配。未重新访问源站。单独采集可避免多轮等待跨过现有 900 秒超时并占住六站共用锁。
+
+### 其他公开目录
+
 ```sh
 DJANGO_DEBUG=True .venv/bin/python manage.py probe_catalog online_cigars
 DJANGO_DEBUG=True .venv/bin/python manage.py probe_catalog egm

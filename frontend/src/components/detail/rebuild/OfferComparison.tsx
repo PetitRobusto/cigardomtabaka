@@ -30,7 +30,12 @@ export function OfferComparison({ variants }: { variants: Variant[] }) {
             <div className="of-source" data-label="来源"><b>{v.source_short_name || v.source_name}</b>{v.source_short_name && <small>{v.source_name}</small>}{v.record_count != null && <small>{v.record_count} 条历史记录</small>}</div>
             <div className="of-name" data-label="款式名称">{v.product_name || v.scraped_name || '来源未提供名称'}</div>
             <div data-label="盒规">{v.box_label || '未知盒规'}</div>
-            <div className="of-price" data-label="原币盒价"><span>{money(v.current_price, v.currency)}</span><ExchangeNote v={v} /></div>
+            <div className="of-price" data-label="原币盒价">
+              <span>{money(v.current_price, v.currency)}</span>
+              {positive(v.current_price) && positive(v.original_price) && v.original_price > v.current_price &&
+                <small>原价 <del>{money(v.original_price, v.currency)}</del></small>}
+              <ExchangeNote v={v} />
+            </div>
             <div className="of-price" data-label="CNY 盒价"><span>{money(v.current_price_cny)}</span></div>
             <div className="of-price of-unit" data-label="CNY 单支价"><span>{money(perStick)} /支</span>{best && <small className="rd-best">最低在售价</small>}</div>
             <div className="of-time" data-label="最近抓取"><time dateTime={v.scraped_at}>{timestamp(v.scraped_at)}</time></div>

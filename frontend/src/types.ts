@@ -68,6 +68,7 @@ export interface Variant {
   url?: string;
   points: HistoryPoint[];
   current_price?: number | null;
+  original_price?: number | null;
   current_price_cny?: number | null;
   price_per_stick?: number | null;
   min_price?: number | null;
@@ -117,6 +118,7 @@ export interface CigarListItem {
   release_type_cn?: string;
   sources: {
     source_id: number;
+    product_name?: string;
     source_name: string;
     source_short_name?: string;
     source_slug: string;

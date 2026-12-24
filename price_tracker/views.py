@@ -30,6 +30,24 @@ def _latest_ids():
     ).filter(position=1).values('id')
 
 
+def _source_catalog(qs, slug):
+    """Keep historical points for the actual variants in the selected catalog."""
+    if not slug:
+        return qs
+    qs = qs.filter(source__slug=slug, source__active=True)
+    if slug == 'lcdh_nyon':
+        from django.db.models import Exists, OuterRef
+
+        source = PriceSource.objects.filter(slug=slug).first()
+        if source and (source.config or {}).get('_nyon_verified'):
+            current = PriceSnapshot.objects.filter(
+                source=source, scraped_at=source.last_scraped, raw_data__nyon_target__isnull=False,
+                cigar_id=OuterRef('cigar_id'), box_size=OuterRef('box_size'), url=OuterRef('url'),
+            )
+            qs = qs.filter(Exists(current))
+    return qs
+
+
 def _current_offers(snapshots):
     # Fold legacy pagination/locale URLs into the current identity without
     # rewriting original links or prices on historical snapshots.
@@ -132,8 +150,8 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
         cutoff = timezone.now() - timedelta(days=days) if days is not None else None
 
         # Current quotes are independent of the history window. URL identifies an offer.
-        snapshots = list(PriceSnapshot.objects.select_related('source', 'cigar')
-                         .filter(cigar_id=cigar_id)
+        qs = PriceSnapshot.objects.select_related('source', 'cigar').filter(cigar_id=cigar_id)
+        snapshots = list(_source_catalog(qs, request.query_params.get('source'))
                          .order_by('source__name', 'box_size', 'scraped_at', 'id'))
         from cigars.models import Cigar
         cigar = snapshots[0].cigar if snapshots else Cigar.objects.filter(pk=cigar_id).first()
@@ -182,6 +200,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'currency': snap.currency,
                 'url': snap.url or snap.source.base_url,
                 'current_price': snap.price,
+                'original_price': snap.original_price,
                 'current_price_cny': cny,
                 'stale': is_stale(snap, now),
                 'source_currency': snap.currency,
@@ -344,6 +363,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
         if brand:
             snapshots = snapshots.filter(cigar__brand=brand)
 
+        snapshots = _source_catalog(snapshots, request.query_params.get('source'))
         # 2. 按雪茄聚合
         now, rates = timezone.now(), current_rates()
         cigars_map = {}
@@ -380,6 +400,7 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'source_name': snap.source.name,
                 'source_short_name': snap.source.short_name or snap.source.name,
                 'source_slug': snap.source.slug,
+                'product_name': product_name(snap),
                 'price': snap.price,
                 'original_price': snap.original_price,
                 'price_cny': price_cny,

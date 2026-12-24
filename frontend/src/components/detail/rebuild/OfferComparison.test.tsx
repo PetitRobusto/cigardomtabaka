@@ -12,6 +12,29 @@ const quote: Variant = {
 };
 
 describe('rebuilt detail presentation', () => {
+  it('shows an original CHF price only for an actual discount', () => {
+    const detail = (original_price: number) => renderToStaticMarkup(
+      <OfferComparison variants={[{ ...quote, currency: 'CHF', current_price: 64, original_price }]} />,
+    );
+    expect(detail(82.5)).toContain('CHF 64');
+    expect(detail(82.5)).toContain('<del>CHF 82.5</del>');
+    expect(detail(64)).not.toContain('<del>');
+    expect(detail(60)).not.toContain('<del>');
+  });
+
+  it('distinguishes two offers with the same stick count on a single-source card', () => {
+    const source = { source_id: 1, source_slug: 'lcdh_nyon', source_name: 'Nyon', price: 64, original_price: 82.5,
+      currency: 'CHF', price_cny: 496, box_size: 15, in_stock: true, url: '' };
+    const html = renderToStaticMarkup(<PriceCard singleSource index={0} onClick={() => {}} cigar={{
+      cigar_id: 1, cigar_name: '中文', cigar_name_en: 'English', cigar_brand: '', cigar_brand_cn: '',
+      cigar_image_url: '', in_stock: true, avg_per_stick_cny: 33,
+      sources: [{ ...source, product_name: 'Robustos 5×3' }, { ...source, product_name: 'Robustos Tubos 5×3' }],
+    }} />);
+    expect(html).toContain('Robustos 5×3');
+    expect(html).toContain('Robustos Tubos 5×3');
+    expect(html).toContain('CHF 82.5');
+  });
+
   it('shows distinct product, status, raw currency, record count and real exchange configuration', () => {
     const html = renderToStaticMarkup(<OfferComparison variants={[{ ...quote, record_count: 12, source_currency: 'USD', source_exchange_rate: 7.1 }]} />);
     expect(html).toContain('真实款式名称');

@@ -82,6 +82,30 @@ class PriceDetailContractTests(TestCase):
         self.assertEqual(len(self.request().data['variants']), 2)
         self.assertEqual(len(self.request('list_aggregated').data[0]['sources']), 2)
 
+    def test_verified_source_filters_before_aggregation_and_keeps_matching_history(self):
+        self.snapshot()
+        nyon = PriceSource.objects.create(name='Nyon', slug='lcdh_nyon', currency='CHF',
+                                          config={'_nyon_verified': True})
+        self.snapshot(source=nyon, days=2, currency='CHF')
+        self.snapshot(source=nyon, days=1, currency='CHF', url='https://example.com/old')
+        self.snapshot(source=nyon, days=1, currency='CHF', box_size=25)
+        current = self.snapshot(source=nyon, price=64, original_price=82.5, in_stock=False,
+                                currency='CHF', raw_data={'nyon_target': ['test'], 'title': 'Mini Tin 5×20'})
+        nyon.last_scraped = current.scraped_at
+        nyon.save(update_fields=['last_scraped'])
+        listing = self.request('list_aggregated', source=nyon.slug).data
+        self.assertEqual(len(listing[0]['sources']), 1)
+        self.assertFalse(listing[0]['in_stock'])
+        self.assertEqual(listing[0]['sources'][0]['price'], 64)
+        self.assertEqual(listing[0]['sources'][0]['product_name'], 'Mini Tin 5×20')
+        self.assertTrue(self.request('list_aggregated').data[0]['in_stock'])
+        variants = self.request(source=nyon.slug).data['variants']
+        self.assertEqual(len(variants), 1)
+        self.assertEqual(variants[0]['original_price'], 82.5)
+        self.assertEqual(len(variants[0]['points']), 2)
+        self.assertEqual(len(self.request().data['variants']), 4)
+        self.assertEqual(self.request('list_aggregated', source='missing').data, [])
+
     def test_unknown_box_is_never_inferred(self):
         self.snapshot(box_size=None)
         variant = self.request().data['variants'][0]

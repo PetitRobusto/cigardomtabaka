@@ -1,7 +1,13 @@
 # cigardomtabaka.com 部署指南
-# ==========================
-# 服务器: 103.110.65.50 (Ubuntu 24.04 LTS)
-# 用户: jason (sudo) / root
+
+[项目首页](../README.md) · [文档索引](../docs/README.md) · [CI](../.github/workflows/ci.yml) · [商城运维](../docs/storefront-operations.md)
+
+Agent 执行前遵守[部署授权边界](../AGENTS.md#安全边界)。推送到 `main` 会在 CI 成功后触发生产部署。
+
+| 环境 | 配置 |
+| --- | --- |
+| 服务器 | 103.110.65.50 (Ubuntu 24.04 LTS) |
+| 用户 | jason (sudo) / root |
 
 ## 一、已完成的服务器配置
 

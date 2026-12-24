@@ -342,7 +342,7 @@ def api_cigar_detail(request, cigar_id):
 def api_inventory(request):
     """GET /api/inventory/"""
     stock_data = {}
-    batches = PurchaseBatch.objects.filter(physical_remaining__gt=0, reversed_at__isnull=True).values(
+    batches = PurchaseBatch.objects.filter(cigar_id__isnull=False, physical_remaining__gt=0, reversed_at__isnull=True).values(
         'cigar_id'
     ).annotate(
         total_stock=Sum('remaining'),

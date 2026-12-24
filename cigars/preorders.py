@@ -10,6 +10,7 @@ from accounting.guards import require_day1_completed
 from accounting.models import Day1Initialization, LedgerTransaction
 from accounting.services import _acquire_sqlite_writer_gate, _retry_sqlite_locked
 from .audit import AgentContext
+from .accessories import order_product_fields
 from .constants import BRAND_CN_MAP
 from .models import InventoryAdjustmentLine, OrderEvent, PurchaseBatch, PurchaseOrder, SalesOrder, SalesOrderItem, StockAllocation
 from .services import OrderServiceError, _require_operator, _record_order_event
@@ -19,13 +20,13 @@ ACTIVE_COMMITMENTS = (SalesOrder.FulfillmentStatus.CONFIRMED, SalesOrder.Fulfill
 
 
 def item_key(item):
-    return (item.cigar_id, item.sale_unit or 'stick', item.box_size if item.sale_unit == 'box' else None)
+    return (item.accessory_id or item.cigar_id, item.sale_unit or 'stick', item.box_size if item.sale_unit == 'box' else None)
 
 
 def purchase_capacity(order, rows=None):
     totals = defaultdict(int)
     if rows is None:
-        rows = [dict(cigar_id=i.cigar_id, purchase_unit=i.purchase_unit,
+        rows = [dict(cigar_id=i.cigar_id, accessory_id=i.accessory_id, purchase_unit=i.purchase_unit,
                      box_size=i.box_size, sticks=i.quantity,
                      packaging_status=i.packaging_status) for i in order.items.all()]
     for row in rows:
@@ -34,8 +35,8 @@ def purchase_capacity(order, rows=None):
         unit = row.get('purchase_unit') or 'box'
         size = row.get('box_size') if unit == 'box' else None
         quantity = row.get('sticks') or 0
-        if quantity > 0 and (unit == 'stick' or size and quantity % size == 0):
-            totals[(row['cigar_id'], unit, size)] += quantity
+        if quantity > 0 and (unit in ('stick', 'piece') or size and quantity % size == 0):
+            totals[(row.get('accessory_id') or row['cigar_id'], unit, size)] += quantity
     return totals
 
 
@@ -44,8 +45,8 @@ def commitments(order_id, exclude_sales_order_id=None):
         sales_order__fulfillment_status__in=ACTIVE_COMMITMENTS)
     if exclude_sales_order_id is not None:
         qs = qs.exclude(sales_order_id=exclude_sales_order_id)
-    return {(row['cigar_id'], row['sale_unit'], row['box_size']): row['total']
-            for row in qs.values('cigar_id', 'sale_unit', 'box_size').annotate(total=Sum('quantity'))}
+    return {(row['accessory_id'] or row['cigar_id'], row['sale_unit'], row['box_size']): row['total']
+            for row in qs.values('cigar_id', 'accessory_id', 'sale_unit', 'box_size').annotate(total=Sum('quantity'))}
 
 
 def lock_sources(items):
@@ -74,7 +75,8 @@ def validate_sources(items, *, confirming=False, allow_received=False, sales_ord
                 raise OrderServiceError('预售商品、销售单位或盒规与来源采购单不匹配')
             if quantity + used.get(key, 0) > capacity[key]:
                 raise OrderServiceError('预售数量超过来源采购单剩余额度', details={
-                    'purchase_order_id': source_id, 'cigar_id': key[0],
+                    'purchase_order_id': source_id,
+                    ('accessory_id' if key[1] == 'piece' else 'cigar_id'): key[0],
                     'requested_sticks': quantity, 'available_sticks': max(0, capacity[key] - used.get(key, 0)),
                 })
     return sources
@@ -99,17 +101,25 @@ def guard_purchase_change(order, *, rows=None, cancelling=False, reversing=False
 def source_options(order):
     capacity = purchase_capacity(order)
     used = commitments(order.pk)
-    cigars = {item.cigar_id: item.cigar
-             for item in order.items.select_related('cigar').all()}
+    products = {}
+    for item in order.items.select_related('cigar', 'accessory').prefetch_related('accessory__images'):
+        product = order_product_fields(item)
+        if item.accessory_id:
+            accessory = item.accessory
+            if not accessory.is_active or not accessory.can_preorder:
+                continue
+            product.update(cigar_english_name=accessory.name_ru, wholesale_price=accessory.wholesale_price,
+                           retail_price=accessory.retail_price)
+        else:
+            product.update(cigar_english_name=item.cigar.english_name)
+        products[(item.accessory_id or item.cigar_id, item.purchase_unit, item.box_size)] = product
     return {
         'purchase_order_id': order.pk, 'order_number': order.order_number, 'status': order.status,
         'can_create': order.deleted_at is None and order.status in ['draft', 'in_transit'],
-        'items': [dict(cigar_id=key[0], cigar_name=cigars[key[0]].name or cigars[key[0]].english_name,
-                       cigar_brand=cigars[key[0]].brand, cigar_brand_cn=BRAND_CN_MAP.get(cigars[key[0]].brand, ''),
-                       cigar_english_name=cigars[key[0]].english_name, sale_unit=key[1], box_size=key[2],
+        'items': [dict(**products[key], sale_unit=key[1], box_size=key[2],
                        purchase_quantity=quantity, committed_quantity=used.get(key, 0),
                        remaining_quantity=max(0, quantity - used.get(key, 0)))
-                  for key, quantity in capacity.items()],
+                  for key, quantity in capacity.items() if key in products],
     }
 
 
@@ -211,6 +221,7 @@ def reserve_purchase_preorders(*, purchase_order, business_date, operator, conte
 def inventory_preorder_quantities():
     """实际活动预留的预售拆分；不把尚未到货承诺算成在库预留。"""
     rows = list(StockAllocation.objects.filter(status=StockAllocation.Status.RESERVED,
+        sales_order_item__cigar_id__isnull=False,
         sales_order_item__fulfillment_type=SalesOrderItem.FulfillmentType.PREORDER,
         sales_order_item__sales_order__fulfillment_status=SalesOrder.FulfillmentStatus.CONFIRMED,
     ).values('sales_order_item__cigar_id', 'sales_order_item__sales_order_id', 'sales_order_item_id').annotate(quantity=Sum('quantity')))

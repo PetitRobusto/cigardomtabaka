@@ -15,6 +15,8 @@
 
 ## 库存与 Agent 命令
 
+- [0025 雪茄与配件共用库存和订单](0025-accessories.md)
+
 - [0010 库存流水事实来源](0010-stock-movement-source-of-truth.md)
 - [0011 Agent 使用业务命令](0011-agent-command-api.md)
 - [0016 订单事件](0016-order-event-log.md)

@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { PriceBookContext } from '../../features/pricing/references';
 import { cleanup, fireEvent, render as renderView, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fetchAccessories } from '../../features/accessories/catalog';
+import type { Accessory } from '../AccessoryPicker';
 import { searchCigars } from '../../api';
 import type { SearchCigarResult } from '../../types';
 import SalesOrderForm from './SalesOrderForm';
@@ -10,6 +12,11 @@ import SalesOrderForm from './SalesOrderForm';
 vi.mock('../../api', async importOriginal => ({
   ...await importOriginal<typeof import('../../api')>(),
   searchCigars: vi.fn(),
+}));
+
+vi.mock('../../features/accessories/catalog', async importOriginal => ({
+  ...await importOriginal<typeof import('../../features/accessories/catalog')>(),
+  fetchAccessories: vi.fn(),
 }));
 
 const render = (view: React.ReactElement) => renderView(<QueryClientProvider client={new QueryClient()}>{view}</QueryClientProvider>);
@@ -84,4 +91,30 @@ it('新增整盒用对应批发价，可切零售或手改，换盒规重取，�
   fireEvent.change(screen.getByLabelText('销售单位'), { target: { value: 'stick' } });
   expect(price.value).toBe('');
   expect(screen.queryByText('批发 ¥4000')).toBeNull();
+});
+
+it('同单保存同 ID 的雪茄和配件，配件按件计价且可切零售', async () => {
+  vi.mocked(fetchAccessories).mockResolvedValue([{
+    id: cigar.id, name: '雪茄剪', article: 'CUT-01', is_active: true, total_stock: 3, unit: '把',
+    wholesale_price: 80, retail_price: 100, thumb_url: '/media/cutter.webp',
+  } as Accessory]);
+  const submit = vi.fn().mockResolvedValue(undefined);
+  const { container } = render(<SalesOrderForm onSubmit={submit} />);
+  await selectCigar();
+  fireEvent.change(container.querySelector('[data-guide="sales-order-item-price"]')!, { target: { value: '6700' } });
+  fireEvent.click(screen.getByRole('button', { name: '添加配件' }));
+  fireEvent.click(await screen.findByRole('button', { name: /雪茄剪.*CUT-01/ }));
+  expect(screen.getByRole('img', { name: '雪茄剪' }).getAttribute('src')).toBe('/media/cutter.webp');
+  expect((screen.getByLabelText('雪茄剪 单价') as HTMLInputElement).value).toBe('80');
+  fireEvent.click(screen.getByRole('button', { name: '零售 ¥100' }));
+  fireEvent.change(screen.getByLabelText('雪茄剪 数量'), { target: { value: '2' } });
+
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+
+  await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+    items: [
+      { cigar_id: cigar.id, sale_unit: 'box', quantity: 25, sale_quantity: 1, box_size: 25, unit_price: '6700' },
+      { accessory_id: cigar.id, sale_unit: 'piece', quantity: 2, sale_quantity: 2, unit_price: '100', fulfillment_type: 'in_stock' },
+    ],
+  })));
 });

@@ -190,7 +190,7 @@ def _validate_inventory_create(instance):
         if (expected_source is None or instance.source != expected_source
                 or bool(instance.purchase_order_item_id) != item_required):
             _raise_inventory_mutation('采购批次来源与库存动作不一致')
-        if item_required and instance.purchase_order_item.cigar_id != instance.cigar_id:
+        if item_required and not same_product(instance.purchase_order_item, instance):
             _raise_inventory_mutation('采购批次雪茄与采购明细不一致')
         return
     if label == 'cigars.StockAllocation':
@@ -199,7 +199,7 @@ def _validate_inventory_create(instance):
                 or instance.returned_at is not None or instance.fulfilled_cost_cny is not None
                 or instance.quantity <= 0):
             _raise_inventory_mutation('新库存分配必须是有效的预留事实')
-        if instance.sales_order_item.cigar_id != instance.purchase_batch.cigar_id:
+        if not same_product(instance.sales_order_item, instance.purchase_batch):
             _raise_inventory_mutation('库存分配雪茄与采购批次不一致')
         if instance.purchase_batch.reversed_at is not None:
             _raise_inventory_mutation('已撤销入库批次不能参与库存分配')
@@ -214,8 +214,8 @@ def _validate_inventory_create(instance):
             )
         else:
             valid_shape = (
-                item.sale_unit == SalesOrderItem.SaleUnit.STICK
-                and instance.inventory_form == SalesOrderItem.SaleUnit.STICK
+                item.sale_unit in ('stick', 'piece')
+                and instance.inventory_form == item.sale_unit
                 and instance.box_size_snapshot is None
             )
         if not valid_shape:
@@ -235,7 +235,7 @@ def _validate_inventory_create(instance):
             _raise_inventory_mutation('库存流水类型与库存动作不一致')
         if instance.purchase_batch_id is None:
             _raise_inventory_mutation('库存流水必须关联采购批次')
-        if instance.purchase_batch.cigar_id != instance.cigar_id:
+        if not same_product(instance.purchase_batch, instance):
             _raise_inventory_mutation('库存流水雪茄与采购批次不一致')
         if instance.purchase_batch.reversed_at is not None and action != 'reverse_receive':
             _raise_inventory_mutation('已撤销入库批次不能产生后续库存流水')
@@ -254,7 +254,7 @@ def _validate_inventory_create(instance):
             _raise_inventory_mutation('库存流水销售关联与库存动作不一致')
         if sales_action and (
             instance.sales_order_item.sales_order_id != instance.sales_order_id
-            or instance.sales_order_item.cigar_id != instance.cigar_id
+            or not same_product(instance.sales_order_item, instance)
         ):
             _raise_inventory_mutation('库存流水销售明细关联不一致')
 
@@ -645,6 +645,71 @@ class CigarImage(models.Model):
         return f'{self.cigar} - {self.get_image_type_display()} #{self.order}'
 
 
+class Accessory(models.Model):
+    class Category(models.TextChoices):
+        CUTTER = 'cutter', '雪茄剪'
+        LIGHTER = 'lighter', '打火机'
+        ASHTRAY = 'ashtray', '烟灰缸'
+        HUMIDOR = 'humidor', '保湿盒'
+        PACKAGING = 'packaging', '包装'
+        SET = 'set', '套装'
+        OTHER = 'other', '其他'
+
+    sku = models.CharField('内部编码', max_length=80, unique=True)
+    article = models.CharField('货号', max_length=80, blank=True)
+    name = models.CharField('中文名', max_length=200)
+    name_ru = models.CharField('俄文名', max_length=500, blank=True)
+    category = models.CharField(max_length=16, choices=Category.choices)
+    unit = models.CharField(max_length=1, choices=[(u, u) for u in '件个把套'], default='件')
+    note = models.TextField(blank=True)
+    reference_price_rub = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    wholesale_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    retail_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    is_active = models.BooleanField(default=False)
+    can_preorder = models.BooleanField(default=False)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['article'], condition=~models.Q(article=''), name='accessory_article_unique'),
+            models.CheckConstraint(condition=models.Q(is_active=False) | models.Q(wholesale_price__isnull=False), name='active_accessory_priced'),
+            models.CheckConstraint(condition=models.Q(wholesale_price__gt=0, retail_price__gt=0, reference_price_rub__gte=0), name='accessory_valid_prices'),
+        ]
+
+    @property
+    def primary_image(self):
+        return next((img for img in self.images.all() if img.is_primary), None)
+
+    def __str__(self):
+        return self.name
+
+
+class AccessoryImage(models.Model):
+    accessory = models.ForeignKey(Accessory, on_delete=models.CASCADE, related_name='images')
+    image = models.ImageField(upload_to='accessories/')
+    is_primary = models.BooleanField(default=True)
+    source = models.CharField(max_length=500, blank=True)
+    sha256 = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['accessory'], condition=models.Q(is_primary=True), name='accessory_one_primary_image'),
+        ]
+
+
+def same_product(left, right):
+    return (left.cigar_id, left.accessory_id) == (right.cigar_id, right.accessory_id)
+
+
+def product_constraint(name):
+    return models.CheckConstraint(name=name, condition=(
+        models.Q(cigar__isnull=False, accessory__isnull=True) |
+        models.Q(cigar__isnull=True, accessory__isnull=False)
+    ))
+
+
 class PurchaseOrder(models.Model):
     """进货单"""
     objects = PurchaseOrderQuerySet.as_manager()
@@ -798,6 +863,7 @@ class PurchaseOrderItem(models.Model):
     class PurchaseUnit(models.TextChoices):
         BOX = 'box', '按盒'
         STICK = 'stick', '按支'
+        PIECE = 'piece', '按件'
 
     class LegacySnapshotStatus(models.TextChoices):
         EXPLICIT = 'explicit', '显式报价'
@@ -808,8 +874,9 @@ class PurchaseOrderItem(models.Model):
         PurchaseOrder, on_delete=models.CASCADE, related_name='items',
         verbose_name='进货单'
     )
+    accessory = models.ForeignKey(Accessory, null=True, blank=True, on_delete=models.PROTECT)
     cigar = models.ForeignKey(
-        Cigar, on_delete=models.PROTECT, verbose_name='雪茄'
+        Cigar, null=True, blank=True, on_delete=models.PROTECT, verbose_name='雪茄'
     )
     purchase_unit = models.CharField(
         '采购单位', max_length=8, choices=PurchaseUnit.choices,
@@ -823,6 +890,7 @@ class PurchaseOrderItem(models.Model):
     unit_price_cny = models.DecimalField('人民币单价', max_digits=12, decimal_places=2, null=True, blank=True)
     box_quantity = models.PositiveIntegerField('采购盒数', null=True, blank=True)
     unit_price_rub_per_box = models.DecimalField('每盒卢布价格', max_digits=22, decimal_places=2, null=True, blank=True)
+    unit_price_rub_per_piece = models.DecimalField(max_digits=22, decimal_places=2, null=True, blank=True)
     unit_price_rub_per_stick = models.DecimalField('每支卢布价格', max_digits=22, decimal_places=2, null=True, blank=True)
     packaging_status = models.CharField('包装规范状态', max_length=20, choices=PackagingStatus.choices, default=PackagingStatus.REVIEW_REQUIRED)
     actual_cost_cny = models.DecimalField('实际人民币成本', max_digits=22, decimal_places=2, default=Decimal('0.00'))
@@ -832,9 +900,19 @@ class PurchaseOrderItem(models.Model):
     class Meta:
         base_manager_name = 'objects'
         constraints = [
+            product_constraint('purchaseorderitem_product_xor'),
+            models.CheckConstraint(name='purchase_item_product_unit', condition=(
+                models.Q(cigar__isnull=False, purchase_unit__in=['box', 'stick'], unit_price_rub_per_piece__isnull=True)
+                | models.Q(accessory__isnull=False, purchase_unit='piece', box_size__isnull=True,
+                    box_quantity__isnull=True, unit_price_rub_per_box__isnull=True,
+                    unit_price_rub_per_stick__isnull=True, unit_price_rub__isnull=True, unit_price_cny__isnull=True,
+                    quantity__gte=0, unit_price_rub_per_piece__gte=0)
+            )),
             models.CheckConstraint(
                 condition=(
-                    models.Q(
+                    models.Q(purchase_unit='piece', packaging_status='review_required')
+                    | models.Q(purchase_unit='piece', packaging_status='normalized', quantity__gt=0, unit_price_rub_per_piece__isnull=False)
+                    | models.Q(
                         purchase_unit='stick',
                         packaging_status='review_required',
                         box_size__isnull=True,
@@ -900,7 +978,7 @@ class PurchaseOrderItem(models.Model):
             ),
             models.CheckConstraint(
                 condition=(
-                    models.Q(purchase_unit='box', unit_price_rub_per_stick__isnull=True)
+                    models.Q(purchase_unit__in=['box', 'piece'], unit_price_rub_per_stick__isnull=True)
                     | models.Q(
                         purchase_unit='stick',
                         box_size__isnull=True,
@@ -915,7 +993,7 @@ class PurchaseOrderItem(models.Model):
                 condition=(
                     models.Q(packaging_status='review_required')
                     | models.Q(
-                        purchase_unit='stick',
+                        purchase_unit__in=['stick', 'piece'],
                         packaging_status='normalized',
                         quantity__gt=0,
                     )
@@ -941,7 +1019,7 @@ class PurchaseOrderItem(models.Model):
             persisted_parent_id = None
             persisted_cigar_id = None
         else:
-            persisted = _persisted_values(self, requested | {'purchase_order', 'cigar'})
+            persisted = _persisted_values(self, requested | {'purchase_order', 'cigar', 'accessory'})
             if persisted is None:
                 _raise_ledger_mutation('采购明细记录已被删除或不存在，禁止 stale resurrection')
             changed = _changed_field_names(self, requested, persisted)
@@ -949,6 +1027,8 @@ class PurchaseOrderItem(models.Model):
             persisted_cigar_id = persisted.get('cigar_id')
             if self.purchase_order_id != persisted_parent_id:
                 _raise_ledger_mutation('采购明细不可通过 ORM 改挂采购单')
+            if self.accessory_id != persisted.get('accessory_id'):
+                _raise_ledger_mutation('采购明细不可通过 ORM 更换配件')
             if self.cigar_id != persisted_cigar_id:
                 _raise_ledger_mutation('采购明细不可通过 ORM 更换雪茄')
             if not changed:
@@ -999,10 +1079,12 @@ class PurchaseOrderItem(models.Model):
         _raise_ledger_mutation('采购明细禁止物理删除，请使用采购单取消动作')
 
     def __str__(self):
-        return f'{self.cigar} ×{self.quantity}'
+        return f'{self.accessory or self.cigar} ×{self.quantity}'
 
     def clean(self):
         super().clean()
+        if self.purchase_unit == self.PurchaseUnit.PIECE:
+            return  # Product and unit shape are enforced by database constraints.
         if self.purchase_unit == self.PurchaseUnit.STICK:
             if self.packaging_status == self.PackagingStatus.NORMALIZED:
                 if (
@@ -1034,8 +1116,9 @@ class PurchaseBatch(models.Model):
         null=True, blank=True, verbose_name='进货明细'
     )
     source = models.CharField('来源', max_length=12, choices=Source.choices, default=Source.PURCHASE)
+    accessory = models.ForeignKey(Accessory, null=True, blank=True, on_delete=models.PROTECT)
     cigar = models.ForeignKey(
-        Cigar, on_delete=models.PROTECT, verbose_name='雪茄'
+        Cigar, null=True, blank=True, on_delete=models.PROTECT, verbose_name='雪茄'
     )
     quantity = models.IntegerField('原始数量')
     original_cost_cny = models.DecimalField('原始入库人民币成本', max_digits=22, decimal_places=2, default=0)
@@ -1065,7 +1148,7 @@ class PurchaseBatch(models.Model):
         _require_inventory_scope(self, operation=operation, fields=fields)
         if self._state.adding and self.box_size is None and self.purchase_order_item_id:
             self.box_size = self.purchase_order_item.box_size
-        if self._state.adding and not any((
+        if self._state.adding and not self.accessory_id and not any((
             self.original_box_quantity, self.original_stick_quantity,
             self.physical_box_quantity, self.physical_stick_quantity,
             self.available_box_quantity, self.available_stick_quantity,
@@ -1088,6 +1171,7 @@ class PurchaseBatch(models.Model):
         ordering = ['purchased_at']
         base_manager_name = 'objects'
         constraints = [
+            product_constraint('purchasebatch_product_xor'),
             models.CheckConstraint(
                 condition=(
                     models.Q(source='purchase', purchase_order_item__isnull=False)
@@ -1097,7 +1181,12 @@ class PurchaseBatch(models.Model):
             ),
             models.CheckConstraint(condition=models.Q(original_box_quantity__gte=0, original_stick_quantity__gte=0, physical_box_quantity__gte=0, available_box_quantity__gte=0, physical_stick_quantity__gte=0, available_stick_quantity__gte=0), name="purchase_batch_packaging_nonnegative"),
             models.CheckConstraint(condition=models.Q(available_box_quantity__lte=models.F("physical_box_quantity"), available_stick_quantity__lte=models.F("physical_stick_quantity")), name="purchase_batch_available_shape_lte_physical"),
-            models.CheckConstraint(condition=(models.Q(box_size__gt=0, quantity=models.F("original_box_quantity") * models.F("box_size") + models.F("original_stick_quantity"), physical_remaining=models.F("physical_box_quantity") * models.F("box_size") + models.F("physical_stick_quantity"), remaining=models.F("available_box_quantity") * models.F("box_size") + models.F("available_stick_quantity")) | models.Q(box_size__isnull=True, original_box_quantity=0, physical_box_quantity=0, available_box_quantity=0, original_stick_quantity=models.F("quantity"), physical_stick_quantity=models.F("physical_remaining"), available_stick_quantity=models.F("remaining"))), name="purchase_batch_packaging_shape_matches_aggregate"),
+            models.CheckConstraint(condition=(
+                models.Q(accessory__isnull=False, source='purchase', box_size__isnull=True,
+                         original_box_quantity=0, original_stick_quantity=0, physical_box_quantity=0,
+                         physical_stick_quantity=0, available_box_quantity=0, available_stick_quantity=0)
+                | models.Q(accessory__isnull=True) & (models.Q(box_size__gt=0, quantity=models.F("original_box_quantity") * models.F("box_size") + models.F("original_stick_quantity"), physical_remaining=models.F("physical_box_quantity") * models.F("box_size") + models.F("physical_stick_quantity"), remaining=models.F("available_box_quantity") * models.F("box_size") + models.F("available_stick_quantity")) | models.Q(box_size__isnull=True, original_box_quantity=0, physical_box_quantity=0, available_box_quantity=0, original_stick_quantity=models.F("quantity"), physical_stick_quantity=models.F("physical_remaining"), available_stick_quantity=models.F("remaining")))
+            ), name="purchase_batch_packaging_shape_matches_aggregate"),
             models.CheckConstraint(condition=models.Q(quantity__gte=0), name='purchase_batch_quantity_gte_zero'),
             models.CheckConstraint(condition=models.Q(remaining__gte=0), name='purchase_batch_remaining_gte_zero'),
             models.CheckConstraint(condition=models.Q(physical_remaining__gte=0), name='purchase_batch_physical_remaining_gte_zero'),
@@ -1135,7 +1224,7 @@ class PurchaseBatch(models.Model):
         verbose_name_plural = '进货批次'
 
     def __str__(self):
-        return f'{self.cigar} 批次#{self.id} 剩{self.remaining}/{self.quantity}'
+        return f'{self.accessory or self.cigar} 批次#{self.id} 剩{self.remaining}/{self.quantity}'
 
 
 class SalesOrder(models.Model):
@@ -1301,6 +1390,7 @@ class SalesOrderItem(models.Model):
     class SaleUnit(models.TextChoices):
         BOX = 'box', '盒'
         STICK = 'stick', '支'
+        PIECE = 'piece', '件'
 
     class FulfillmentType(models.TextChoices):
         IN_STOCK = 'in_stock', '现货'
@@ -1310,8 +1400,9 @@ class SalesOrderItem(models.Model):
         SalesOrder, on_delete=models.CASCADE, related_name='items',
         verbose_name='销售单'
     )
+    accessory = models.ForeignKey(Accessory, null=True, blank=True, on_delete=models.PROTECT)
     cigar = models.ForeignKey(
-        Cigar, on_delete=models.PROTECT, verbose_name='雪茄'
+        Cigar, null=True, blank=True, on_delete=models.PROTECT, verbose_name='雪茄'
     )
     quantity = models.IntegerField('数量')
     unit_price = models.DecimalField('销售单位单价 (CNY)', max_digits=12, decimal_places=2)
@@ -1333,13 +1424,18 @@ class SalesOrderItem(models.Model):
     box_size = models.IntegerField('包装支数', null=True, blank=True)
     class Meta:
         constraints = [
+            product_constraint('salesorderitem_product_xor'),
+            models.CheckConstraint(name='sales_product_unit', condition=(
+                models.Q(accessory__isnull=False, sale_unit='piece', sale_quantity__isnull=False)
+                | models.Q(accessory__isnull=True, sale_unit__in=['', 'stick', 'box'])
+            )),
             models.CheckConstraint(condition=models.Q(quantity__gt=0), name='sales_item_quantity_gt_zero'),
             models.CheckConstraint(condition=models.Q(sale_quantity__isnull=True) | models.Q(sale_quantity__gt=0), name='sales_item_sale_quantity_positive_or_null'),
             models.CheckConstraint(condition=models.Q(box_size__isnull=True) | models.Q(box_size__gt=0), name='sales_item_box_size_positive_or_null'),
             models.CheckConstraint(
                 condition=(
                     models.Q(sale_unit='box', sale_quantity__isnull=False, box_size__isnull=False, quantity=models.F('sale_quantity') * models.F('box_size')) |
-                    models.Q(sale_unit='stick', sale_quantity=models.F('quantity'), box_size__isnull=True) |
+                    models.Q(sale_unit__in=['stick', 'piece'], sale_quantity=models.F('quantity'), box_size__isnull=True) |
                     models.Q(sale_unit='', sale_quantity__isnull=True, box_size__isnull=True)
                 ),
                 name='sales_item_sale_unit_shape_matches_quantity',
@@ -1349,7 +1445,7 @@ class SalesOrderItem(models.Model):
         verbose_name_plural = '销售明细'
 
     def __str__(self):
-        return f'{self.cigar} ×{self.quantity} ¥{self.revenue}'
+        return f'{self.accessory or self.cigar} ×{self.quantity} ¥{self.revenue}'
 
 
 class SalesShipment(models.Model):
@@ -1579,7 +1675,8 @@ class StockMovement(models.Model):
         REVERSE_ADJUSTMENT = 'reverse_adjustment', '撤销库存调整'
 
     movement_type = models.CharField('类型', max_length=30, choices=MovementType.choices)
-    cigar = models.ForeignKey(Cigar, on_delete=models.PROTECT, verbose_name='雪茄')
+    accessory = models.ForeignKey(Accessory, null=True, blank=True, on_delete=models.PROTECT)
+    cigar = models.ForeignKey(Cigar, null=True, blank=True, on_delete=models.PROTECT, verbose_name='雪茄')
     purchase_batch = models.ForeignKey(
         PurchaseBatch, on_delete=models.PROTECT, null=True, blank=True,
         related_name='stock_movements', verbose_name='采购批次'
@@ -1615,6 +1712,7 @@ class StockMovement(models.Model):
         _raise_inventory_mutation('库存流水创建后不可删除')
 
     class Meta:
+        constraints = [product_constraint('movement_product_xor')]
         ordering = ['-created_at', '-id']
         base_manager_name = 'objects'
         indexes = [
@@ -1628,7 +1726,7 @@ class StockMovement(models.Model):
         verbose_name_plural = '库存流水'
 
     def __str__(self):
-        return f'{self.get_movement_type_display()} {self.cigar} ×{self.quantity}'
+        return f'{self.get_movement_type_display()} {self.accessory or self.cigar} ×{self.quantity}'
 
 
 class OrderEvent(models.Model):

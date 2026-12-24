@@ -92,3 +92,21 @@
 
 - `POST /api/agent/stock/adjust/` 传 `cigar_id`、非零支数 `quantity_delta` 和 `reason`。注明数量、原因和成本依据。盘盈核对每支 `unit_cost_cny`，盘亏核对 `batch_id` 和可用数量，不得形成负库存。
 - `POST /api/agent/stock/adjust/reverse/` 传原调整的 `adjustment_id` 和 `reason`，不能用批次 ID 猜测原动作。
+
+## 同单添加配件
+
+员工在 `GET /api/accessories/` 读取档案、价格和可用量。按货号或内部编码核对原图后，将配件行加入现有采购草稿或销售草稿的 `items`。以下 ID 仅作示例。
+
+采购行的单价为含税卢布。
+
+```json
+{"accessory_id": 42, "purchase_unit": "piece", "quantity": 2, "unit_price_rub_per_piece": "3200.00"}
+```
+
+销售行的单价为每件人民币成交价。
+
+```json
+{"accessory_id": 42, "sale_unit": "piece", "quantity": 2, "unit_price": "420.00"}
+```
+
+配件行不传雪茄 ID、盒规或支数。预售行另传 `fulfillment_type=preorder` 与 `source_purchase_order_id`。单据沿用原有操作人、幂等键、业务日期和审计要求。首次导入见[发票核对与试跑](unified-accessories.md)。

@@ -21,6 +21,9 @@ import {
 import { useAuthStore } from "../store/authStore";
 import { usePageMeta } from "../hooks/usePageMeta";
 import type { PaymentMethod, QuoteProduct, QuoteViewMode, PaymentOrder } from "../types";
+import QuoteAccessoryOptions, { type AccessoryQuoteMode } from "../components/privnote/QuoteAccessoryOptions";
+import { documentUnit } from "../components/privnote/documentItems";
+import { accessoriesKey, fetchAccessories } from "../features/accessories/catalog";
 import QuoteViewToggle from "../components/privnote/QuoteViewToggle";
 import {
   canSubmitPayment,
@@ -230,6 +233,17 @@ export default function PrivnotePage() {
   const [selectedIds, setSelectedIds] = useState<number[] | null>([]);
   const [customPrices, setCustomPrices] = useState<Record<string, string>>({});
   const [quoteCustomerName, setQuoteCustomerName] = useState("");
+  const [accessoryMode, setAccessoryMode] = useState<AccessoryQuoteMode>("off");
+  const [selectedAccessoryIds, setSelectedAccessoryIds] = useState<number[]>([]);
+  const accessoryQuery = useQuery({
+    queryKey: accessoriesKey,
+    queryFn: fetchAccessories,
+    enabled: activeTab === "quote" && accessoryMode !== "off",
+  });
+  const quoteAccessories = (accessoryQuery.data ?? []).filter(item => item.is_active && (item.wholesale_price ?? 0) > 0);
+  const eligibleAccessoryIds = quoteAccessories.filter(item => selectedAccessoryIds.includes(item.id)).map(item => item.id);
+  const includedAccessoryCount = accessoryMode === "all" ? quoteAccessories.length
+    : accessoryMode === "custom" ? eligibleAccessoryIds.length : 0;
 
   const { data: quoteProducts, isSuccess: quoteReady, isError: quoteFailed, refetch: retryQuote } = useQuery({
     queryKey: ["quote-products", quoteMode],
@@ -307,6 +321,8 @@ export default function PrivnotePage() {
       form.append("quote_mode", quoteMode);
       form.append("quote_view", quoteView);
       form.append("selected_ids", JSON.stringify(visibleSelectedIds));
+      if (accessoryMode !== "off") form.append("accessory_mode", accessoryMode);
+      if (accessoryMode === "custom") form.append("accessory_ids", JSON.stringify(eligibleAccessoryIds));
       form.append("shipping_included", shippingIncluded ? "true" : "false");
       if (quoteCustomerName.trim()) {
         form.append("customer_name", quoteCustomerName.trim());
@@ -345,6 +361,8 @@ export default function PrivnotePage() {
     setSelectedIds([]);
     setCustomPrices({});
     setQuoteCustomerName("");
+    setAccessoryMode("off");
+    setSelectedAccessoryIds([]);
     paymentImages.setImages([]);
     messageImages.setImages([]);
     setRemark("");
@@ -363,8 +381,9 @@ export default function PrivnotePage() {
       );
     if (activeTab === "quote") {
       if (!quoteReady || invalidOverride) return false;
-      if (quoteMode === "full") return true;
-      return visibleSelectedIds.length > 0;
+      if (accessoryMode !== "off" && !accessoryQuery.isSuccess) return false;
+      if (accessoryMode === "custom" && includedAccessoryCount === 0) return false;
+      return quoteMode === "full" || visibleSelectedIds.length > 0 || includedAccessoryCount > 0;
     }
     return false;
   };
@@ -374,10 +393,17 @@ export default function PrivnotePage() {
     if (activeTab === "quote") {
       if (!quoteReady) return quoteFailed ? '报价商品加载失败，请重试' : '正在读取报价商品…';
       if (invalidOverride) return "手填报价须为正整数，请检查已修改的单价";
-      if (quoteMode === "full") return `将生成包含全部 ${quoteProducts?.length ?? 0} 个规格的完整报价单`;
-      return visibleSelectedIds.length > 0
-        ? `已选 ${visibleSelectedIds.length} 项商品`
-        : "请勾选要包含在报价单中的雪茄";
+      if (accessoryMode !== "off") {
+        if (accessoryQuery.isError) return "配件加载失败，请重试";
+        if (accessoryQuery.isPending) return "正在读取配件…";
+        if (accessoryMode === "custom" && includedAccessoryCount === 0) return quoteAccessories.length > 0
+          ? "请勾选要包含在报价单中的配件" : "暂无可报价配件";
+      }
+      const accessoryHint = includedAccessoryCount > 0 ? ` · ${includedAccessoryCount} 款配件` : "";
+      if (quoteMode === "full") return `将生成包含全部 ${quoteProducts?.length ?? 0} 个规格的完整报价单${accessoryHint}`;
+      return visibleSelectedIds.length > 0 || includedAccessoryCount > 0
+        ? `已选 ${visibleSelectedIds.length} 项雪茄${accessoryHint}`
+        : "请勾选要包含在报价单中的商品";
     }
     if (activeTab === "payment")
       return selectedPaymentOrder
@@ -791,6 +817,16 @@ export default function PrivnotePage() {
                       </div>
                   </div>
                 </div>
+                <QuoteAccessoryOptions
+                  mode={accessoryMode}
+                  setMode={setAccessoryMode}
+                  items={quoteAccessories}
+                  selectedIds={eligibleAccessoryIds}
+                  setSelectedIds={setSelectedAccessoryIds}
+                  loading={accessoryQuery.isPending}
+                  failed={accessoryQuery.isError}
+                  onRetry={() => void accessoryQuery.refetch()}
+                />
               </div>
             )}
 
@@ -877,7 +913,7 @@ export default function PrivnotePage() {
                                   <span>{item.name}</span>
                                   <span className="text-muted">
                                     {item.quantity}{" "}
-                                    {item.sale_unit === "box" ? "盒" : "支"} ·{" "}
+                                    {documentUnit(item)} ·{" "}
                                     {formatDisplayPrice(item.unit_price, { unavailable: "—" })}
                                   </span>
                                 </div>

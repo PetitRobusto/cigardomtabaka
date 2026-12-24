@@ -12,6 +12,7 @@ class StorefrontWorkerDeployTests(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/deploy.yml').read_text()
         positions = [workflow.index(step) for step in [
             'check_database_integrity.py" cigars.db', 'manage.py migrate cigars 0050',
+            '0051_unified_accessories.py', 'manage.py migrate cigars 0051',
             'git reset --hard "$DEPLOY_SHA"', 'static/frontend --defer-spa',
             'manage.py collectstatic', 'systemctl restart gunicorn', 'DEPLOY_STAGE=activate-spa',
         ]]

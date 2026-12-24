@@ -1,7 +1,7 @@
 import { AddressCard } from './ShippingAddress';
 import { useRef, useState } from 'react';
 import { Minus, Plus, Truck, X } from 'lucide-react';
-import type { FundAccount, SalesOrder, SalesOrderItem } from '../../types';
+import type { FundAccount, SalesOrder } from '../../types';
 import { adjustSalesRemainder, apiErrorMessage, changeSalesCharge, dispatchSalesItems, payDispatchCost, refundSalesDifference } from '../../api';
 import { formatShanghaiDateTime } from '../../utils/businessDate';
 import DateField from '../DateField';
@@ -9,7 +9,8 @@ import PaymentDialog from '../privnote/PaymentDialog';
 import { remainingUnits, salesOrderActionBusinessDate, totalUnits } from './SalesOrderCard.logic';
 import { formatCny, validatePositiveMoneyInput } from './salesState';
 
-const unit = (item: SalesOrderItem) => item.sale_unit === 'box' ? '盒' : '支';
+import { AccessoryPhoto } from '../AccessoryPicker';
+import { saleProductName, saleUnit } from './salesProducts';
 type Props = { order: SalesOrder; accounts: FundAccount[]; onChanged: () => void };
 type Mode = '出库' | '修改客户人肉费' | '调整余货' | '登记人肉成本' | '登记退款';
 const button = 'inline-flex items-center justify-center gap-1 rounded border border-border px-3 py-1.5 text-xs font-semibold hover:border-gold disabled:opacity-40';
@@ -33,7 +34,11 @@ export default function SalesDispatchPanel({ order, accounts, onChanged }: Props
         <div className="flex flex-wrap items-center gap-2"><strong>第 {index + 1} 批 · {batch.business_date}</strong>
           <span className="text-muted">{batch.operator_name} 于 {formatShanghaiDateTime(batch.at)} 提交</span></div>
         {batch.lines.map(line => <div key={line.id} className="flex justify-between gap-3">
-          <span>{line.brand} {line.name}<span className="block text-muted">{line.specification}</span></span><strong className="shrink-0">{line.quantity} {line.unit}</strong>
+          <span className="flex items-center gap-2">
+            {line.accessory_id != null && <AccessoryPhoto item={line} />}
+            <span>{line.brand} {line.name}<span className="block text-muted">{line.specification || line.article || line.sku}</span></span>
+          </span>
+          <strong className="shrink-0">{line.quantity} {line.unit_label || line.unit}</strong>
         </div>)}
         <div className="flex flex-wrap items-center gap-2 text-muted">
           <span>商品 {formatCny(batch.goods)} · 客户人肉费 {formatCny(batch.fee)}</span>
@@ -155,24 +160,27 @@ function DispatchDialog({ order, accounts, mode, batch, onClose, onChanged }: Pr
               const enabled = editing || item.dispatch_ready !== false;
               const min = editing ? 0 : 1;
               const limit = editing ? 99999 : max;
+              const name = saleProductName(item);
+              const unit = saleUnit(item);
               return <div key={item.id} className={'flex flex-wrap items-center justify-between gap-2 p-3 ' + (selected ? 'bg-[#FFFCF7]' : '')}>
-                <label className="flex min-w-0 flex-1 basis-48 items-center gap-3">
+                {item.accessory_id != null && <AccessoryPhoto item={{ ...item, name }} />}
+                <label className="flex min-w-0 flex-1 basis-40 items-center gap-3">
                   {shipping && <input type="checkbox" className="h-4 w-4 shrink-0 accent-accent" checked={selected} disabled={!enabled}
                     onChange={e => set(item.id, e.target.checked ? String(max) : undefined)} />}
                   <span className="min-w-0">
-                    <strong className="block break-words">{item.cigar_brand_cn || item.cigar_brand} {item.cigar_name}</strong>
-                    <span className="mt-1 block text-xs text-muted">{item.specification || (item.box_size ? item.box_size + ' 支/盒' : '散支')}</span>
-                    <span className="mt-1 block text-xs">已出 {totalUnits(item) - max} · 剩余 {max} {unit(item)}</span>
+                    <strong className="block break-words">{item.cigar_brand_cn || item.cigar_brand} {name}</strong>
+                    <span className="mt-1 block text-xs text-muted">{item.specification || (item.accessory_id != null ? item.article || item.sku : item.box_size ? item.box_size + ' 支/盒' : '散支')}</span>
+                    <span className="mt-1 block text-xs">已出 {totalUnits(item) - max} · 剩余 {max} {unit}</span>
                   </span>
                 </label>
                 {enabled ? <div className="ml-auto flex items-center gap-2">
                   <div className="flex items-center rounded border border-border bg-white">
-                    <button type="button" disabled={!selected || value <= min} aria-label={'减少' + item.cigar_name} className="p-2.5 disabled:opacity-30" onClick={() => set(item.id, String(value - 1))}><Minus size={14} /></button>
-                    <input type="number" aria-label={item.cigar_name + (editing ? '剩余数量' : '出库数量')} min={min} max={limit} step="1" inputMode="numeric" disabled={!selected}
+                    <button type="button" disabled={!selected || value <= min} aria-label={'减少' + name} className="p-2.5 disabled:opacity-30" onClick={() => set(item.id, String(value - 1))}><Minus size={14} /></button>
+                    <input type="number" aria-label={name + (editing ? '剩余数量' : '出库数量')} min={min} max={limit} step="1" inputMode="numeric" disabled={!selected}
                       className="w-14 border-x border-border py-2 text-center font-mono [appearance:textfield] invalid:text-red-700 [&::-webkit-inner-spin-button]:appearance-none"
                       value={counts[item.id] ?? ''} onChange={e => set(item.id, e.target.value)} />
-                    <button type="button" disabled={!selected || value >= limit} aria-label={'增加' + item.cigar_name} className="p-2.5 disabled:opacity-30" onClick={() => set(item.id, String(value + 1))}><Plus size={14} /></button>
-                  </div><span className="text-xs text-muted">{unit(item)}</span>
+                    <button type="button" disabled={!selected || value >= limit} aria-label={'增加' + name} className="p-2.5 disabled:opacity-30" onClick={() => set(item.id, String(value + 1))}><Plus size={14} /></button>
+                  </div><span className="text-xs text-muted">{unit}</span>
                 </div> : <span className="text-xs text-muted">待到货</span>}
               </div>;
             })}

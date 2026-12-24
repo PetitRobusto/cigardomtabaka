@@ -1,3 +1,5 @@
+import { AccessoryPhoto } from '../components/AccessoryPicker';
+import type { QuoteDocument } from '../components/privnote/documentItems';
 import { Fragment, useState, useEffect } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -341,13 +343,15 @@ function QuoteView({
   expiresAt,
   onZoom,
 }: {
-  data: QuoteData;
+  data: QuoteDocument;
   title: string;
   burnAfterRead?: boolean;
   expiresAt?: string;
   onZoom: (url: string) => void;
 }) {
   const [view, setView] = useState<QuoteViewMode>(data.quote_view === "detailed" ? "detailed" : "simple");
+  const accessories = data.accessories ?? [];
+  const includesAccessories = accessories.length > 0;
   const expires = expiresAt && new Date(expiresAt).toLocaleString("zh-CN", {
     year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
@@ -371,19 +375,30 @@ function QuoteView({
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-fg/75">
             {data.customer_name && <strong className="[overflow-wrap:anywhere]">客户：{data.customer_name}</strong>}
             <span>人民币 ¥</span>
-            <span>{data.shipping_included
-              ? `已含运费${data.shipping_fee_per_stick ? `（每支 ¥${data.shipping_fee_per_stick}）` : ""}`
-              : "运费另计"}</span>
+            {data.shipping_included && data.total_items > 0
+              ? <span>{includesAccessories ? '雪茄已含运费' : '已含运费'}{data.shipping_fee_per_stick ? `（每支 ¥${data.shipping_fee_per_stick}）` : ''}</span>
+              : <span>运费另计</span>}
+            {data.shipping_included && data.total_items > 0 && includesAccessories && <span>配件运费另计</span>}
             {expires && <span>有效期至 {expires}</span>}
           </div>
         </header>
-        {data.total_items === 0 ? (
-          <p className="p-5 text-center text-sm text-muted">暂无报价商品</p>
-        ) : view === "simple" && <SimpleQuoteTable data={data} />}
+        {data.total_items > 0 && view === "simple" && <SimpleQuoteTable data={data} />}
+        {data.total_items === 0 && !includesAccessories &&
+          <p className="p-5 text-center text-sm text-muted">暂无报价商品</p>}
       </section>
       {view === "detailed" && data.total_items > 0 && <DetailedQuote data={data} onZoom={onZoom} />}
+      {!!includesAccessories && <section className="overflow-hidden rounded-lg border border-border bg-white shadow-sm">
+        <h2 className="border-b border-border px-3 py-3 font-display text-base font-semibold sm:px-5">配件</h2>
+        <ul className="divide-y divide-border">
+          {accessories.map((item, index) => <li key={index} className="flex items-center gap-3 px-3 py-2 text-sm sm:px-5">
+            <AccessoryPhoto item={item} />
+            <span className="min-w-0 flex-1 break-words">{item.name}</span>
+            <span className="shrink-0 font-mono">{formatDisplayPrice(item.wholesale_price)} / {item.unit_label}</span>
+          </li>)}
+        </ul>
+      </section>}
       <div className="space-y-1 text-xs leading-5 text-fg/70">
-        <p>共 {data.total_items} 个规格 · {data.price_type === 'retail' ? '零售' : '批发'}价可能随市场调整，请以下单时价格为准。</p>
+        <p>{data.total_items > 0 && `共 ${data.total_items} 个规格 · `}{data.price_type === 'retail' ? '零售' : '批发'}价可能随市场调整，请以下单时价格为准。</p>
         {!data.shipping_included && <p>运费按订单金额和目的地另计，请联系确认。</p>}
         <p>可通过 Telegram、WhatsApp 或微信咨询下单。</p>
         <p>Москва, Молодёжная ул. 3 · <span className="inline-block">+7 929 638-48-78</span> · <span className="inline-block">微信 cigardomtabaka</span></p>

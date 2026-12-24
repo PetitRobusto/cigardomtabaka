@@ -21,7 +21,8 @@ DURATIONS = {1: '1小时', 6: '6小时', 24: '24小时', 72: '3天', 168: '7天'
 def inventory_rows(brand=None, cigar_id=None, *, images=False):
     """Each product has one loose bucket, independent of the boxes' source sizes."""
     qs = PurchaseBatch.objects.filter(
-        reversed_at__isnull=True, physical_remaining__gt=0, cigar__deleted_at__isnull=True,
+        reversed_at__isnull=True, physical_remaining__gt=0,
+        cigar_id__isnull=False, cigar__deleted_at__isnull=True,
     )
     if brand is not None:
         qs = qs.filter(cigar__brand=brand)

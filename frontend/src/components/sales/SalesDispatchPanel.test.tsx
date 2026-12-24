@@ -99,3 +99,21 @@ it('仅主动选择单批登记时提示集中结算不要重复入账', () => {
   expect(modal.getByRole('combobox')).toBeTruthy();
   expect(payDispatchCost).not.toHaveBeenCalled();
 });
+
+it('配件按剩余件数出库，已出库件数从待出中扣除', async () => {
+  const modal = open('出库', { items: [{
+    id: 9, cigar_id: null, accessory_id: 3, name: '防风打火机', cigar_name: '防风打火机',
+    sale_unit: 'piece', sale_quantity: 5, box_size: null, quantity: 5, unit_label: '个',
+    unit_price: 180, thumb_url: '/media/lighter.webp', allocations: [{ status: 'fulfilled', quantity: 2 }],
+  }] as SalesOrder['items'] });
+  const quantity = modal.getByLabelText('防风打火机出库数量') as HTMLInputElement;
+  expect(quantity.value).toBe('3');
+  expect(modal.getByText('已出 2 · 剩余 3 个')).toBeTruthy();
+  expect(modal.getByRole('img', { name: '防风打火机' }).getAttribute('src')).toBe('/media/lighter.webp');
+  fireEvent.change(quantity, { target: { value: '2' } });
+  fireEvent.click(modal.getByRole('button', { name: '确认出库' }));
+
+  await waitFor(() => expect(dispatchSalesItems).toHaveBeenCalledWith(11, {
+    business_date: expect.any(String), expected_revision: '24:0.00', items: [{ id: 9, quantity: 2 }],
+  }));
+});

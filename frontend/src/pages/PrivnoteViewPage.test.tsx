@@ -194,3 +194,20 @@ it('现货零售报价支持询价和散支，简约和图文均不显示批发�
     expect(view.queryByText(/批发/)).toBeNull();
   }
 });
+
+it('仅含配件的报价在两种视图中展示商品图、计量单位和批发价', async () => {
+  const data = { ...quote, total_items: 0, brand_groups: [], accessories: [
+    { name: '雪茄剪', unit_label: '把', wholesale_price: 70.50, thumb_url: '/cutter-thumb.webp', image_url: '/cutter.webp' },
+    { name: '烟灰缸', unit_label: '个', wholesale_price: 90, thumb_url: null, image_url: null },
+    { name: '配件套装', unit_label: '套', wholesale_price: 125, thumb_url: null, image_url: null },
+  ] };
+  vi.mocked(fetchPrivnote).mockResolvedValue({ title: '配件报价', data });
+  const view = renderQuote();
+  expect(await view.findByText('雪茄剪')).toBeTruthy();
+  for (const price of ['¥70.5 / 把', '¥90 / 个', '¥125 / 套']) expect(view.getByText(price)).toBeTruthy();
+  expect(view.queryByText('暂无报价商品')).toBeNull();
+  fireEvent.click(view.getByRole('button', { name: '图文' }));
+  expect(view.getByText('雪茄剪')).toBeTruthy();
+  fireEvent.click(view.getByRole('button', { name: '放大查看雪茄剪' }));
+  expect(within(view.getByRole('dialog', { name: '雪茄剪' })).getByRole('img').getAttribute('src')).toBe('/cutter.webp');
+});

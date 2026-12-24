@@ -262,15 +262,17 @@ def _empty_rank_value(name):
         'name': name,
         'revenue': Decimal('0.00'),
         'quantity': 0,
+        'piece_quantity': 0,
         'cost': Decimal('0.00'),
         'human_cost': Decimal('0.00'),
     }
 
 
-def _add_rank_value(row, *, revenue=Decimal('0.00'), quantity=0,
+def _add_rank_value(row, *, revenue=Decimal('0.00'), quantity=0, piece_quantity=0,
                     cost=Decimal('0.00'), human_cost=Decimal('0.00')):
     row['revenue'] += revenue
     row['quantity'] += quantity
+    row['piece_quantity'] += piece_quantity
     row['cost'] += cost
     row['human_cost'] += human_cost
 
@@ -287,6 +289,7 @@ def _rank_rows(rows):
             'name': values['name'],
             'net_sales_revenue_cny': revenue,
             'quantity': values['quantity'],
+            **({'piece_quantity': values['piece_quantity']} if values['piece_quantity'] or str(key).startswith('accessory:') else {}),
             'product_cost_cny': cost,
             'human_cost_cny': human_cost,
             'sales_profit_cny': profit,
@@ -301,16 +304,21 @@ def _rank_rows(rows):
 def _apply_item_dimensions(brand_rows, product_rows, items, *, revenues, costs,
                            human_costs, quantity_sign):
     for item, revenue, cost, human_cost in zip(items, revenues, costs, human_costs):
-        brand_key = item.cigar.brand
-        brand_name = BRAND_CN_MAP.get(brand_key, brand_key)
+        if item.accessory_id:
+            brand_key = f'accessory:{item.accessory.category}'
+            brand_name = f'配件 · {item.accessory.get_category_display()}'
+            product_key = f'accessory:{item.accessory_id}'
+            product_name = item.accessory.name
+        else:
+            brand_key = item.cigar.brand
+            brand_name = BRAND_CN_MAP.get(brand_key, brand_key)
+            product_key = item.cigar_id
+            product_name = f'{brand_name} {item.cigar.name or item.cigar.english_name}'
         brand = brand_rows.setdefault(brand_key, _empty_rank_value(brand_name))
-        product_name = f'{brand_name} {item.cigar.name or item.cigar.english_name}'
-        product = product_rows.setdefault(
-            item.cigar_id, _empty_rank_value(product_name),
-        )
+        product = product_rows.setdefault(product_key, _empty_rank_value(product_name))
         values = {
             'revenue': revenue,
-            'quantity': item.quantity * quantity_sign,
+            'piece_quantity' if item.accessory_id else 'quantity': item.quantity * quantity_sign,
             'cost': cost,
             'human_cost': human_cost,
         }
@@ -328,8 +336,10 @@ class _Fulfillment:
 
 @dataclass(frozen=True)
 class _BatchLine:
-    cigar_id: int
+    cigar_id: int | None
     cigar: object
+    accessory_id: int | None
+    accessory: object
     quantity: int
     revenue: Decimal
     cost: Decimal
@@ -348,7 +358,8 @@ def _batch_lines(event):
         item = items[row['id']]
         units = row['quantity']
         lines.append(_BatchLine(
-            item.cigar_id, item.cigar, units * (item.box_size if row['unit'] == '盒' else 1),
+            item.cigar_id, item.cigar, item.accessory_id, item.accessory,
+            units * (item.box_size if row['unit'] == '盒' else 1),
             Decimal(row['unit_price']) * units, Decimal(row['cost']),
         ))
     return lines
@@ -363,7 +374,7 @@ def _rank_split_sales(start, end, brand_rows, product_rows, customer_rows, fulfi
     )
     costs_by_batch = {event.metadata['batch_id']: Decimal(event.metadata['amount']) for event in expenses}
     for event in (batches | closing_fees).select_related('sales_order__customer').prefetch_related(
-        'sales_order__items__cigar',
+        'sales_order__items__cigar', 'sales_order__items__accessory',
     ):
         order = event.sales_order
         shipped = event.command_name == 'dispatch_sales_items'
@@ -383,7 +394,8 @@ def _rank_split_sales(start, end, brand_rows, product_rows, customer_rows, fulfi
         if order.customer_id:
             customer = customer_rows.setdefault(order.customer_id, _empty_rank_value(order.customer.name))
             _add_rank_value(customer, revenue=revenue, cost=sum(costs), human_cost=human,
-                            quantity=sum(item.quantity for item in items) if shipped else 0)
+                            quantity=sum(item.quantity for item in items if item.cigar_id) if shipped else 0,
+                            piece_quantity=sum(item.quantity for item in items if item.accessory_id) if shipped else 0)
     return sum(costs_by_batch.values(), Decimal('0'))
 
 
@@ -394,7 +406,7 @@ def _rankings(*, start, end, total_human_cost):
             business_date__lte=end,
             ledger_transaction__status=LedgerTransaction.Status.POSTED,
         ).select_related('sales_order', 'sales_order__customer').prefetch_related(
-            'sales_order__items__cigar',
+            'sales_order__items__cigar', 'sales_order__items__accessory',
         )
     )
     returns = list(
@@ -403,7 +415,7 @@ def _rankings(*, start, end, total_human_cost):
             business_date__lte=end,
             ledger_transaction__status=LedgerTransaction.Status.POSTED,
         ).select_related('sales_order', 'sales_order__customer').prefetch_related(
-            'sales_order__items__cigar',
+            'sales_order__items__cigar', 'sales_order__items__accessory',
         )
     )
     transport_costs = list(
@@ -415,7 +427,7 @@ def _rankings(*, start, end, total_human_cost):
             ),
             ledger_transaction__status=LedgerTransaction.Status.POSTED,
         ).select_related('sales_order', 'sales_order__customer').prefetch_related(
-            'sales_order__items__cigar',
+            'sales_order__items__cigar', 'sales_order__items__accessory',
         )
     )
 
@@ -450,7 +462,8 @@ def _rankings(*, start, end, total_human_cost):
             _add_rank_value(
                 customer,
                 revenue=_money(sum(item_revenue, Decimal('0.00')) + transport_revenue),
-                quantity=sum(item.quantity for item in items),
+                quantity=sum(item.quantity for item in items if item.cigar_id),
+                piece_quantity=sum(item.quantity for item in items if item.accessory_id),
                 cost=_money(shipment.fifo_cost_cny),
             )
 
@@ -475,7 +488,8 @@ def _rankings(*, start, end, total_human_cost):
             _add_rank_value(
                 customer,
                 revenue=-_money(returned.amount_cny),
-                quantity=-sum(item.quantity for item in items),
+                quantity=-sum(item.quantity for item in items if item.cigar_id),
+                piece_quantity=-sum(item.quantity for item in items if item.accessory_id),
                 cost=-_money(returned.fifo_cost_cny),
             )
 
@@ -611,7 +625,7 @@ def _inventory_warnings(*, end, is_current):
         }
     inventory = list(
         PurchaseBatch.objects.filter(physical_remaining__gt=0).values(
-            'cigar_id', 'cigar__brand', 'cigar__name', 'cigar__english_name',
+            'accessory_id', 'accessory__name', 'cigar_id', 'cigar__brand', 'cigar__name', 'cigar__english_name',
         ).annotate(
             cost_cny=Sum('remaining_cost_cny'),
             quantity=Sum('physical_remaining'),
@@ -626,15 +640,15 @@ def _inventory_warnings(*, end, is_current):
     ).prefetch_related('sales_order__items')
     for shipment in recent_shipments:
         for item in shipment.sales_order.items.all():
-            sold[item.cigar_id] += item.quantity
+            sold[item.cigar_id, item.accessory_id] += item.quantity
     for event in _split_shipments(velocity_start, end).select_related('sales_order').prefetch_related(
-        'sales_order__items__cigar',
+        'sales_order__items__cigar', 'sales_order__items__accessory',
     ):
         for item in _batch_lines(event):
-            sold[item.cigar_id] += item.quantity
+            sold[item.cigar_id, item.accessory_id] += item.quantity
     warnings = []
     for row in inventory:
-        sold_quantity = sold[row['cigar_id']]
+        sold_quantity = sold[row['cigar_id'], row['accessory_id']]
         days_of_stock = None
         warning_type = None
         if sold_quantity == 0:
@@ -649,7 +663,8 @@ def _inventory_warnings(*, end, is_current):
             brand_name = BRAND_CN_MAP.get(row['cigar__brand'], row['cigar__brand'])
             warnings.append({
                 'cigar_id': row['cigar_id'],
-                'name': f"{brand_name} {row['cigar__name'] or row['cigar__english_name']}",
+                **({'accessory_id': row['accessory_id']} if row['accessory_id'] else {}),
+                'name': row['accessory__name'] or f"{brand_name} {row['cigar__name'] or row['cigar__english_name']}",
                 'warning_type': warning_type,
                 'inventory_cost_cny': _money(row['cost_cny']),
                 'quantity': row['quantity'],

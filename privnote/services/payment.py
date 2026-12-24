@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from privnote.models import PaymentMethod
 from accounting.models import FundAccount
 from privnote.helpers import decimal_to_number, get_thumb_url, serialize_payment_method
+from privnote.services.products import public_accessory_fields
 
 
 MONEY_PLACES = Decimal('0.01')
@@ -34,17 +35,23 @@ def build_payment_data(sales_order, payment_method=None, *, remark=None, images=
                        extra_fees=None):
     """实时渲染收款 privnote 数据"""
     items = []
-    for item in sales_order.items.select_related('cigar').all():
-        cigar = item.cigar
-        items.append({
-            'name': branded_name(cigar.name or cigar.english_name, cigar.brand),
-            'english_name': cigar.english_name,
-            'vitola': cigar.vitola or '—',
+    for item in sales_order.items.select_related('cigar', 'accessory').prefetch_related('accessory__images'):
+        common = {
             'quantity': item.quantity,
             'unit_price': decimal_to_number(item.unit_price),
             'subtotal': decimal_to_number(item.revenue.quantize(MONEY_PLACES)),
             'sale_unit': item.sale_unit,
             'sale_quantity': item.sale_quantity,
+        }
+        if item.accessory_id:
+            items.append({**common, **public_accessory_fields(item.accessory)})
+            continue
+        cigar = item.cigar
+        items.append({
+            **common,
+            'name': branded_name(cigar.name or cigar.english_name, cigar.brand),
+            'english_name': cigar.english_name,
+            'vitola': cigar.vitola or '—',
             'box_size': item.box_size,
             'thumb_url': get_thumb_url(cigar),
         })

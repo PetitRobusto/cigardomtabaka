@@ -28,10 +28,12 @@ from accounting.services import (
 )
 
 from .audit import AgentContext
+from .accessories import order_product_fields, validate_sale
+from django.core.exceptions import ValidationError
 from . import inventory as inventory_module
 from .constants import BRAND_CN_MAP
 from .models import (
-    AdjustmentRecord,
+    Accessory, AdjustmentRecord,
     Cigar,
     Customer,
     InventoryAdjustmentAction,
@@ -213,7 +215,7 @@ def _serialize_payment_review(order):
 
 def sales_item_prefetches():
     return (
-        Prefetch('items', queryset=SalesOrderItem.objects.select_related('cigar', 'source_purchase_order').order_by('pk')),
+        Prefetch('items', queryset=SalesOrderItem.objects.select_related('cigar', 'accessory', 'source_purchase_order').prefetch_related('accessory__images').order_by('pk')),
         'items__allocations__purchase_batch',
         Prefetch('events', queryset=OrderEvent.objects.filter(
             command_name__in=['prepare_sales_preorder', 'reserve_sales_preorder', 'change_sales_items',
@@ -223,6 +225,8 @@ def sales_item_prefetches():
 
 
 def sales_item_spec(item):
+    if item.accessory_id:
+        return f'{item.accessory.article or item.accessory.sku} · {item.accessory.unit}'
     cigar = item.cigar
     parts = [cigar.vitola]
     if cigar.length:
@@ -240,7 +244,9 @@ def serialize_sales_order(order):
     if hasattr(order, '_prefetched_objects_cache') and 'items' in order._prefetched_objects_cache:
         order_items = order._prefetched_objects_cache['items']
     else:
-        order_items = order.items.select_related('cigar').prefetch_related('allocations__purchase_batch').all()
+        order_items = order.items.select_related('cigar', 'accessory').prefetch_related(
+            'accessory__images', 'allocations__purchase_batch',
+        ).all()
     order_items = list(order_items)
     item_events = getattr(order, 'item_events', None)
     if item_events is None:
@@ -284,11 +290,8 @@ def serialize_sales_order(order):
         ]
         items.append({
             'id': item.id,
-            'cigar_id': item.cigar_id,
-            'cigar_brand': item.cigar.brand,
-            'cigar_brand_cn': BRAND_CN_MAP.get(item.cigar.brand, ''),
+            **order_product_fields(item),
             'specification': sales_item_spec(item),
-            'cigar_name': item.cigar.name or item.cigar.english_name,
             'quantity': item.quantity,
             'sale_unit': item.sale_unit,
             'sale_quantity': item.sale_quantity,
@@ -479,7 +482,7 @@ def _decimal_to_json(value):
 
 def serialize_purchase_order(order):
     items = []
-    for item in order.items.select_related('cigar').prefetch_related('batches').all():
+    for item in order.items.select_related('cigar', 'accessory').prefetch_related('batches', 'accessory__images').all():
         batches = [
             {
                 'batch_id': batch.id,
@@ -492,17 +495,19 @@ def serialize_purchase_order(order):
         ]
         items.append({
             'id': item.id,
-            'cigar_id': item.cigar_id,
-            'cigar_name': item.cigar.name or item.cigar.english_name,
+            **order_product_fields(item),
             'quantity': item.quantity,
-            'sticks': item.quantity,
+            'sticks': None if item.accessory_id else item.quantity,
             'purchase_unit': item.purchase_unit,
             'box_size': item.box_size,
             'box_quantity': item.box_quantity,
             'quantity_sticks': item.quantity if item.purchase_unit == 'stick' else None,
             'unit_price_rub_per_box': _decimal_to_json(item.unit_price_rub_per_box),
             'unit_price_rub_per_stick': _decimal_to_json(item.unit_price_rub_per_stick),
+            **({'unit_price_rub_per_piece': _decimal_to_json(item.unit_price_rub_per_piece)} if item.accessory_id else {}),
             'rub_subtotal': _decimal_to_json(
+                Decimal(item.quantity) * item.unit_price_rub_per_piece
+                if item.accessory_id and item.unit_price_rub_per_piece is not None else
                 (Decimal(item.quantity) * item.unit_price_rub_per_stick)
                 if item.purchase_unit == 'stick' and item.unit_price_rub_per_stick is not None
                 else (Decimal(item.box_quantity) * item.unit_price_rub_per_box)
@@ -556,6 +561,15 @@ def _transport_payer(raw_payer, customer_fee):
     return payer
 
 
+def _check_accessory_sale(product, preorder, source):
+    try:
+        validate_sale(product, preorder)
+    except ValidationError as exc:
+        raise OrderServiceError(exc.messages[0]) from exc
+    if preorder and not source:
+        raise OrderServiceError('配件预售必须指定采购单')
+
+
 def _draft_items(items, transport_fee):
     """创建和编辑共用校验，先核对完整金额再写入订单和明细。"""
     snapshots = []
@@ -563,10 +577,23 @@ def _draft_items(items, transport_fee):
     for idx, raw_item in enumerate(items, start=1):
         if not isinstance(raw_item, dict):
             raise OrderServiceError(f"第{idx}个商品格式错误")
-        try:
-            cigar = Cigar.objects.get(id=_to_positive_int(raw_item.get("cigar_id"), f"第{idx}个商品ID"))
-        except Cigar.DoesNotExist:
-            raise OrderServiceError(f"第{idx}个商品不存在")
+        accessory = cigar = None
+        if raw_item.get('accessory_id') is not None or raw_item.get('sale_unit') == 'piece':
+            if raw_item.get('cigar_id') is not None or raw_item.get('box_size') is not None or raw_item.get('sale_unit') != 'piece':
+                raise OrderServiceError('配件只能按件销售，不填写雪茄或盒规')
+            raw_id = raw_item.get('accessory_id')
+            if type(raw_id) is not int or not 0 < raw_id < 2**63:
+                raise OrderServiceError('配件编号无效')
+            accessory = Accessory.objects.filter(pk=raw_id).first()
+            if not accessory:
+                raise OrderServiceError('配件不存在')
+            _check_accessory_sale(accessory, raw_item.get('fulfillment_type') == 'preorder',
+                                  raw_item.get('source_purchase_order_id'))
+        else:
+            try:
+                cigar = Cigar.objects.get(id=_to_positive_int(raw_item.get("cigar_id"), f"第{idx}个商品ID"))
+            except Cigar.DoesNotExist:
+                raise OrderServiceError(f"第{idx}个商品不存在")
         fulfillment_type = str(raw_item.get("fulfillment_type") or SalesOrderItem.FulfillmentType.IN_STOCK)
         if fulfillment_type not in SalesOrderItem.FulfillmentType.values:
             raise OrderServiceError(f"第{idx}个商品履约类型错误")
@@ -574,7 +601,13 @@ def _draft_items(items, transport_fee):
         if sale_unit not in SalesOrderItem.SaleUnit.values:
             raise OrderServiceError(f"第{idx}个商品销售单位错误")
         sale_unit_price = _to_money(raw_item.get("unit_price"), f"第{idx}个商品单价")
-        if sale_unit == SalesOrderItem.SaleUnit.BOX:
+        if accessory:
+            quantity = raw_item.get('quantity', raw_item.get('sale_quantity'))
+            sale_quantity = raw_item.get('sale_quantity', quantity)
+            if type(quantity) is not int or type(sale_quantity) is not int or quantity <= 0 or sale_quantity != quantity:
+                raise OrderServiceError('配件数量必须为一致的正整数')
+            box_size = None
+        elif sale_unit == SalesOrderItem.SaleUnit.BOX:
             sale_quantity = _to_positive_int(raw_item.get("sale_quantity"), f"第{idx}个商品销售盒数")
             box_size = _to_positive_int(raw_item.get("box_size"), f"第{idx}个商品包装支数")
             quantity = sale_quantity * box_size
@@ -590,7 +623,7 @@ def _draft_items(items, transport_fee):
         if revenue > MAX_SALES_AMOUNT:
             raise OrderServiceError(f"第{idx}个商品金额超出可记录范围")
         snapshots.append(SalesOrderItem(
-            cigar=cigar, quantity=quantity,
+            cigar=cigar, accessory=accessory, quantity=quantity,
             unit_price=sale_unit_price,
             unit_cost=Decimal("0.00"), revenue=revenue, cost=Decimal("0.00"), profit=Decimal("0.00"),
             fulfillment_type=fulfillment_type, sale_unit=sale_unit,
@@ -778,6 +811,8 @@ def confirm_sales_order(*, sales_order_id, operator, agent_context=None, note=""
     from .preorders import validate_sources
     validate_sources(items, confirming=True, allow_received=True, sales_order_id=order.pk)
     for item in items:
+        if item.accessory_id:
+            _check_accessory_sale(item.accessory, item.fulfillment_type == 'preorder', item.source_purchase_order_id)
         if item.fulfillment_type == SalesOrderItem.FulfillmentType.PREORDER:
             item_cost = Decimal("0.00")
         elif item.sale_unit == SalesOrderItem.SaleUnit.BOX:
@@ -924,7 +959,7 @@ def create_purchase_order(*, supplier_id, items, business_date=None, operator,
     for index, raw in enumerate(items or []):
         if not isinstance(raw, dict):
             raise PurchaseActionError('invalid_items', {'item_index': index})
-        if raw.get('purchase_unit') == 'stick':
+        if raw.get('purchase_unit') in ('stick', 'piece') or raw.get('accessory_id') is not None or raw.get('unit_price_rub_per_piece') is not None:
             normalized_items.append(dict(raw))
         elif 'box_quantity' in raw or 'unit_price_rub_per_box' in raw:
             normalized_items.append(raw)
@@ -1001,6 +1036,8 @@ def create_sales_order(*, items, operator, customer=None, customer_id=None,
     for idx, raw_item in enumerate(items, start=1):
         if not isinstance(raw_item, dict):
             raise OrderServiceError(f'第{idx}个商品格式错误')
+        if raw_item.get('accessory_id') is not None or raw_item.get('sale_unit') == 'piece':
+            raise OrderServiceError('配件请使用销售草稿和确认流程')
         cigar_id = _to_positive_int(raw_item.get('cigar_id'), f'第{idx}个商品ID')
         quantity = _to_positive_int(raw_item.get('quantity', 1), f'第{idx}个商品数量')
         unit_price = _to_money(raw_item.get('unit_price', 0), f'第{idx}个商品单价')

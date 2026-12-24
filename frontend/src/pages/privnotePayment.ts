@@ -20,6 +20,7 @@ export function paymentOrderSummary(order: PaymentOrder) {
       name: item.cigar_name,
       quantity: item.sale_quantity ?? item.quantity,
       sale_unit: item.sale_unit,
+      ...(item.unit_label && { unit_label: item.unit_label }),
       unit_price: item.unit_price,
     })),
   };

@@ -1,4 +1,4 @@
-import type { FundAccount, PurchaseActionItem, PurchaseActionCreatePayload } from '../types';
+import type { FundAccount, PurchaseActionCreatePayload, PurchaseDraftItemInput } from '../types';
 
 export type PurchaseStatus = 'draft' | 'in_transit' | 'received' | 'cancelled' | string;
 
@@ -53,7 +53,7 @@ export function purchaseActionMenu(status: PurchaseStatus): {
 export interface PurchaseDraftFormValue {
   supplier_id?: number | null;
   business_date?: string | null;
-  items?: PurchaseActionItem[];
+  items?: PurchaseDraftItemInput[];
   note?: string | null;
 }
 

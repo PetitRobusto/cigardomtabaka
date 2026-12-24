@@ -85,3 +85,29 @@ it('创建时提交默认人民币账户和客户备注，不提交微信或支�
   expect(payload.get('remark')).toBe('请备注订单号');
   expect(payload.has('temporary_account')).toBe(false);
 });
+
+it('销售收款预览从订单带入配件商品图和各自的中文计量单位', async () => {
+  const items: SalesOrder['items'] = [
+    { name: '雪茄剪', unit: '把' },
+    { name: '烟灰缸', unit: '个' },
+    { name: '配件套装', unit: '套' },
+  ].map(({ name, unit }, index) => ({
+    id: index + 10, cigar_id: null, accessory_id: index + 1, name,
+    cigar_name: name, cigar_brand: '', cigar_brand_cn: '', unit_label: unit,
+    quantity: 2, sale_quantity: 2, sale_unit: 'piece', box_size: null,
+    unit_price: 50, revenue: 100, cost: 0, unit_cost: 0, profit: 100,
+    fulfillment_type: 'in_stock', allocations: [], thumb_url: '/media/accessory-thumb.webp', image_url: '/media/accessory.webp',
+  }));
+  const orderWithAccessories = { ...order, items, goods_amount_cny: 300, amount_due_cny: 320 };
+  const screen = render(<SalesOrderWorkbench {...props} orders={[orderWithAccessories]} accounts={accounts} />);
+  fireEvent.click(screen.getByRole('button', { name: '创建收款单' }));
+  fireEvent.click(await screen.findByRole('button', { name: '预览客户页' }));
+  const preview = within(screen.getByRole('dialog', { name: '客户页面预览' }));
+  for (const unit of ['把', '个', '套']) {
+    expect(preview.getByText(`2 ${unit}`)).toBeTruthy();
+    expect(preview.getByText(`¥50.00/${unit}`)).toBeTruthy();
+  }
+  fireEvent.click(preview.getByRole('button', { name: '放大查看雪茄剪' }));
+  const photo = within(screen.getByRole('dialog', { name: '雪茄剪' })).getByRole('img');
+  expect(photo.getAttribute('src')).toBe('/media/accessory.webp');
+});

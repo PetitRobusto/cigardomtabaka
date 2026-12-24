@@ -189,3 +189,30 @@ it('采购单预售默认按盒带入批发价，可改零售价和手填', asyn
   fireEvent.change(price, { target: { value: '1200' } });
   expect(screen.getByText('≈20.00%')).toBeTruthy();
 });
+
+it('通过货号选择来源配件，按件提交数量、售价和采购来源', async () => {
+  const accessory: PreorderSource['items'][number] = {
+    accessory_id: 1, cigar_id: null, cigar_name: '配件', name: '保湿盒', article: 'HMD-01',
+    cigar_brand: '', cigar_brand_cn: '', cigar_english_name: '', sale_unit: 'piece', box_size: null,
+    unit_label: '个', purchase_quantity: 7, committed_quantity: 2, remaining_quantity: 5,
+    thumb_url: '/media/humidor.webp', wholesale_price: '220.00', retail_price: '300.00',
+  };
+  const order = { id: 20 } as SalesOrder;
+  vi.mocked(createSalesOrder).mockResolvedValue(order);
+  const created = setup({ ...source, items: [...source.items, accessory] });
+  const search = await screen.findByRole('combobox');
+  fireEvent.focus(search);
+  fireEvent.change(search, { target: { value: 'HMD-01' } });
+  fireEvent.click(await screen.findByRole('option', { name: /保湿盒/ }));
+  expect(screen.getByText('采购 7 个 · 已确认预售 2 个 · 剩余可预售 5 个')).toBeTruthy();
+  expect((screen.getByLabelText('保湿盒 单价') as HTMLInputElement).value).toBe('220.00');
+  fireEvent.change(screen.getByLabelText('客户名称'), { target: { value: '预售客户' } });
+  fireEvent.change(screen.getByLabelText('保湿盒 数量'), { target: { value: '3' } });
+  fireEvent.click(screen.getByRole('button', { name: '零售 ¥300.00' }));
+  fireEvent.click(screen.getByRole('button', { name: '保存草稿并查看' }));
+
+  await waitFor(() => expect(created).toHaveBeenCalledWith(order));
+  expect(createSalesOrder).toHaveBeenCalledWith(expect.objectContaining({
+    items: [{ accessory_id: 1, fulfillment_type: 'preorder', source_purchase_order_id: 5, sale_unit: 'piece', quantity: 3, sale_quantity: 3, unit_price: '300.00' }],
+  }));
+});

@@ -146,11 +146,12 @@ class ReadOnlyInventoryFactAdmin(admin.ModelAdmin):
 @admin.register(PurchaseBatch)
 class PurchaseBatchAdmin(ReadOnlyInventoryFactAdmin):
     list_display = [
-        'cigar', 'quantity', 'positive_adjustment_quantity', 'physical_remaining', 'remaining',
+        'cigar', 'accessory', 'quantity', 'positive_adjustment_quantity', 'physical_remaining', 'remaining',
         'original_cost_cny', 'positive_adjustment_cost_cny', 'remaining_cost_cny',
         'sold_cost_cny', 'adjustment_cost_cny', 'unit_cost_cny', 'purchased_at',
     ]
-    list_filter = ['cigar__brand']
+    list_filter = ['cigar__brand', 'accessory__category']
+    search_fields = ['cigar__english_name', 'accessory__article', 'accessory__name', 'accessory__sku']
 
 
 @admin.register(AdjustmentRecord)
@@ -168,10 +169,10 @@ class StockAllocationAdmin(ReadOnlyInventoryFactAdmin):
 
 @admin.register(StockMovement)
 class StockMovementAdmin(ReadOnlyInventoryFactAdmin):
-    list_display = ['movement_type', 'cigar', 'purchase_batch', 'sales_order', 'quantity',
+    list_display = ['movement_type', 'cigar', 'accessory', 'purchase_batch', 'sales_order', 'quantity',
                     'operator', 'agent_name', 'command_name', 'created_at']
     list_filter = ['movement_type', 'agent_name', 'command_name']
-    search_fields = ['cigar__brand', 'cigar__english_name', 'sales_order__customer_name',
+    search_fields = ['cigar__brand', 'cigar__english_name', 'accessory__article', 'accessory__name', 'sales_order__customer_name',
                      'operator__username', 'agent_name', 'idempotency_key', 'note']
     date_hierarchy = 'created_at'
 

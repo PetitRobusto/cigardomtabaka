@@ -5,6 +5,8 @@ import type { AccessAction } from '../../api/privnoteAccess';
 import type { PaymentData } from '../../types';
 import { formatCny } from '../sales/salesState';
 import { useFilePreview } from '../../hooks/useFilePreview';
+import { AccessoryPhoto } from '../AccessoryPicker';
+import { documentUnit, type PaymentDocumentItem } from './documentItems';
 
 function EvidenceThumbnail({ file }: { file: File }) {
   const url = useFilePreview(file);
@@ -41,14 +43,15 @@ function Step({ number, title, children }: { number: string; title: string; chil
   </section>;
 }
 
-function PaymentItemRow({ item }: { item: PaymentData['items'][number] }) {
+function PaymentItemRow({ item }: { item: PaymentDocumentItem }) {
   const boxed = item.sale_unit === 'box';
-  const unit = boxed ? '盒' : '支';
+  const unit = documentUnit(item);
   const quantity = boxed && item.sale_quantity == null
     ? `${item.quantity} 支`
     : `${item.sale_quantity ?? item.quantity} ${unit}`;
-  return <div className="flex justify-between gap-3 py-3 text-sm">
-    <div className="min-w-0 break-words">
+  return <div className="flex items-start gap-3 py-3 text-sm">
+    {item.sale_unit === 'piece' && <AccessoryPhoto item={item} />}
+    <div className="min-w-0 flex-1 break-words">
       <span>{item.name}</span>
       <p className="mt-1 text-xs text-muted">
         {quantity}{boxed && item.box_size ? ` · ${item.box_size} 支/盒` : ''}

@@ -14,7 +14,7 @@ from .inventory_scope import (
     inventory_mutation_scope,
 )
 from .models import (
-    AdjustmentRecord,
+    AdjustmentRecord, same_product,
     Cigar,
     PurchaseBatch,
     SalesOrder,
@@ -97,6 +97,7 @@ def _record_movement(*, movement_type, cigar, quantity, operator, context,
     return StockMovement.objects.create(
         movement_type=movement_type,
         cigar=cigar,
+        accessory_id=purchase_batch.accessory_id,
         purchase_batch=purchase_batch,
         sales_order=sales_order,
         sales_order_item=sales_order_item,
@@ -201,7 +202,7 @@ def receive_stock(*, purchase_order_item, quantity, total_cost_cny, unit_cost_cn
         unit_cost_cny=unit_cost_cny,
     )
     is_stick_purchase = getattr(purchase_order_item, 'purchase_unit', 'box') == 'stick'
-    boxes = 0 if is_stick_purchase else purchase_order_item.box_quantity
+    boxes = purchase_order_item.box_quantity or 0
     box_size = None if is_stick_purchase else purchase_order_item.box_size
     with inventory_mutation_scope(
         action="receive", operator=operator,
@@ -211,6 +212,7 @@ def receive_stock(*, purchase_order_item, quantity, total_cost_cny, unit_cost_cn
             purchase_order_item=purchase_order_item,
             source=PurchaseBatch.Source.PURCHASE,
             cigar=purchase_order_item.cigar,
+            accessory_id=purchase_order_item.accessory_id,
             quantity=quantity,
             remaining=quantity,
             physical_remaining=quantity,
@@ -296,22 +298,24 @@ def _reserve_boxes(*, order, item, operator, context, note):
     return cost.quantize(MONEY_PLACES)
 
 
-def _reserve_sticks(*, order, item, operator, context, note):
+def _reserve_single_units(*, order, item, operator, context, note):
+    # For pieces the aggregate is already in selling units. Cigars may need splitting.
+    field = 'remaining' if item.accessory_id else 'available_stick_quantity'
     batches = list(
         PurchaseBatch.objects.select_for_update()
         .filter(
-            cigar=item.cigar,
-            available_stick_quantity__gt=0,
+            cigar_id=item.cigar_id, accessory_id=item.accessory_id,
+            **{field + '__gt': 0},
             reversed_at__isnull=True,
         )
         .order_by("purchased_at", "id")
     )
-    available = sum(batch.available_stick_quantity for batch in batches)
+    available = sum(getattr(batch, field) for batch in batches)
     if available < item.quantity:
         raise InventoryInsufficientError(
-            f"{item.cigar.name or item.cigar.english_name} 现货库存不足",
+            f"{item.accessory.name if item.accessory_id else item.cigar.name or item.cigar.english_name} 现货库存不足",
             details={
-                "cigar_id": item.cigar_id,
+                **({"accessory_id": item.accessory_id} if item.accessory_id else {"cigar_id": item.cigar_id}),
                 "requested": item.quantity,
                 "available": available,
             },
@@ -319,18 +323,21 @@ def _reserve_sticks(*, order, item, operator, context, note):
     remaining = item.quantity
     cost = Decimal("0.00")
     for batch in batches:
-        take = min(batch.available_stick_quantity, remaining)
+        take = min(getattr(batch, field), remaining)
         if not take:
             continue
         batch.remaining -= take
-        batch.available_stick_quantity -= take
-        batch.save(update_fields=["remaining", "available_stick_quantity"])
+        if item.accessory_id:
+            batch.save(update_fields=["remaining"])
+        else:
+            batch.available_stick_quantity -= take
+            batch.save(update_fields=["remaining", "available_stick_quantity"])
         StockAllocation.objects.create(
             sales_order_item=item,
             purchase_batch=batch,
             quantity=take,
             status=StockAllocation.Status.RESERVED,
-            inventory_form=SalesOrderItem.SaleUnit.STICK,
+            inventory_form=item.sale_unit or SalesOrderItem.SaleUnit.STICK,
             box_size_snapshot=None,
         )
         _record_movement(
@@ -381,7 +388,7 @@ def _reserve_sales_item(*, order, item, operator, context, note):
                 order=order, item=item, operator=operator,
                 context=context, note=note,
             )
-        return _reserve_sticks(
+        return _reserve_single_units(
             order=order, item=item, operator=operator,
             context=context, note=note,
         )
@@ -417,6 +424,8 @@ def release_order(*, order, operator, context, note="", item_ids=None):
             if _allocation_uses_boxes(allocation=allocation, batch=batch):
                 batch.available_box_quantity += allocation.quantity // batch.box_size
                 fields = ["remaining", "available_box_quantity"]
+            elif batch.accessory_id:
+                fields = ["remaining"]
             else:
                 batch.available_stick_quantity += allocation.quantity
                 fields = ["remaining", "available_stick_quantity"]
@@ -509,6 +518,8 @@ def ship_order(*, order, operator, context, note="", quantities=None):
                         "physical_remaining", "physical_box_quantity",
                         "remaining_cost_cny", "sold_cost_cny",
                     ]
+                elif batch.accessory_id:
+                    fields = ["physical_remaining", "remaining_cost_cny", "sold_cost_cny"]
                 else:
                     if quantity > batch.physical_stick_quantity:
                         raise InventoryError("出库时散支库存不足")
@@ -611,19 +622,19 @@ def reverse_purchase_receipt(*, order, operator, context, note=""):
             len(receive_movements) == 1
             and receive_movements[0].movement_type == StockMovement.MovementType.RECEIVE
             and receive_movements[0].quantity == batch.quantity
-            and receive_movements[0].cigar_id == batch.cigar_id
+            and same_product(receive_movements[0], batch)
             and receive_movements[0].idempotency_key == order.arrival_idempotency_key
             and receive_movements[0].sales_order_id is None
             and receive_movements[0].sales_order_item_id is None
         )
         batch_matches_item = (
             batch.source == PurchaseBatch.Source.PURCHASE
-            and batch.cigar_id == item.cigar_id
+            and same_product(batch, item)
             and batch.quantity == item.quantity
             and batch.original_cost_cny == item.actual_cost_cny
             and batch.box_size == item.box_size
-            and batch.original_box_quantity == item.box_quantity
-            and batch.original_stick_quantity == 0
+            and batch.original_box_quantity == (item.box_quantity or 0)
+            and batch.original_stick_quantity == (item.quantity if item.purchase_unit == 'stick' else 0)
         )
         untouched = (
             batch.remaining == batch.quantity
@@ -697,7 +708,7 @@ def _return_allocations(*, order, expected_cost_cny):
             valid_shape = (
                 allocation.inventory_form == item.sale_unit
                 and (
-                    item.sale_unit == SalesOrderItem.SaleUnit.STICK
+                    item.sale_unit in ('stick', 'piece')
                     and allocation.box_size_snapshot is None
                     or item.sale_unit == SalesOrderItem.SaleUnit.BOX
                     and item.box_size is not None
@@ -716,7 +727,7 @@ def _return_allocations(*, order, expected_cost_cny):
     expected_movements = Counter(
         (
             row.sales_order_item_id, row.purchase_batch_id,
-            row.sales_order_item.cigar_id, row.quantity,
+            row.sales_order_item.cigar_id, row.sales_order_item.accessory_id, row.quantity,
         )
         for row in allocations
     )
@@ -724,7 +735,7 @@ def _return_allocations(*, order, expected_cost_cny):
         StockMovement.objects.filter(
             sales_order=order,
             movement_type=StockMovement.MovementType.SHIP,
-        ).values_list('sales_order_item_id', 'purchase_batch_id', 'cigar_id', 'quantity')
+        ).values_list('sales_order_item_id', 'purchase_batch_id', 'cigar_id', 'accessory_id', 'quantity')
     )
     if expected_movements != actual_movements:
         raise InventoryError('销售单原出库流水不完整，不能退货')
@@ -765,6 +776,8 @@ def return_order(*, order, operator, context, note="", expected_cost_cny=None):
                 batch.available_box_quantity += boxes
                 batch.physical_box_quantity += boxes
                 shape_fields = ["available_box_quantity", "physical_box_quantity"]
+            elif batch.accessory_id:
+                shape_fields = []
             else:
                 batch.available_stick_quantity += quantity
                 batch.physical_stick_quantity += quantity

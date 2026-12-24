@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { apiErrorMessage, changeSalesPrices } from '../../api';
 import type { SalesOrder } from '../../types';
+import { AccessoryPhoto } from '../AccessoryPicker';
+import { saleProductName, saleUnit } from './salesProducts';
 import PaymentDialog from '../privnote/PaymentDialog';
 import { formatCny, validateMoneyInput } from './salesState';
 
@@ -55,12 +57,16 @@ function PriceDialog({ order, onClose, onChanged }: { order: SalesOrder; onClose
       <fieldset disabled={busy} className="space-y-3">
         {order.items.map(item => {
           const box = item.sale_unit === 'box';
-          const unit = box ? '盒' : '支';
-          return <label key={item.id} className="block text-sm">
-            {item.cigar_name} · {box ? item.sale_quantity : item.quantity} {unit}{box && `（${item.box_size} 支/盒）`} · 元/{unit}
-            <input type="number" min="0" step="0.01" required value={prices[item.id]} className="mt-1 w-full rounded border border-border px-3 py-2"
-              onChange={event => { setPrices({ ...prices, [item.id]: event.target.value }); setError(''); }} />
-          </label>;
+          const unit = saleUnit(item);
+          const name = saleProductName(item);
+          return <div key={item.id} className="flex items-center gap-2">
+            {item.accessory_id != null && <AccessoryPhoto item={{ ...item, name }} />}
+            <label className="flex-1 text-sm">
+              {name} · {box ? item.sale_quantity : item.quantity} {unit}{box && `（${item.box_size} 支/盒）`} · 元/{unit}
+              <input type="number" min="0" step="0.01" required value={prices[item.id]} className="mt-1 w-full rounded border border-border px-3 py-2"
+                onChange={event => { setPrices({ ...prices, [item.id]: event.target.value }); setError(''); }} />
+            </label>
+          </div>;
         })}
       </fieldset>
       <div className="rounded border border-border p-3 text-sm">

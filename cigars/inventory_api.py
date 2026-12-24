@@ -120,7 +120,7 @@ def inventory_purchases(request, purchase_id=None):
         return _json({'error': '不支持的请求方法'}, 405)
     purchases = PurchaseOrder.objects.select_related(
         'supplier', 'operator',
-    ).prefetch_related('items__cigar', 'items__batches').filter(deleted_at__isnull=True)
+    ).prefetch_related('items__cigar', 'items__accessory__images', 'items__batches').filter(deleted_at__isnull=True)
     if purchase_id is not None:
         purchase = purchases.filter(pk=purchase_id).first()
         if purchase is None:
@@ -149,10 +149,13 @@ def inventory_purchases(request, purchase_id=None):
     monthly_received = PurchaseOrder.objects.filter(
         deleted_at__isnull=True,
     ).aggregate(
+        received_pieces=Sum('items__batches__quantity', filter=Q(
+            items__accessory__isnull=False, items__batches__purchased_at__date__gte=month_start,
+            items__batches__reversed_at__isnull=True)),
         received_sticks=Sum(
             'items__batches__quantity',
             filter=Q(
-                items__batches__purchased_at__date__gte=month_start,
+                items__cigar__isnull=False, items__batches__purchased_at__date__gte=month_start,
                 items__batches__reversed_at__isnull=True,
             ),
         ),
@@ -177,6 +180,9 @@ def inventory_purchases(request, purchase_id=None):
         search = (
             Q(supplier__name__icontains=query)
             | Q(note__icontains=query)
+            | Q(items__accessory__name__icontains=query)
+            | Q(items__accessory__article__icontains=query)
+            | Q(items__accessory__name_ru__icontains=query)
             | Q(items__cigar__name__icontains=query)
             | Q(items__cigar__english_name__icontains=query)
             | Q(items__cigar__brand__icontains=query)
@@ -190,6 +196,7 @@ def inventory_purchases(request, purchase_id=None):
         'stats': {
             **all_stats,
             'in_transit_rub': all_stats['in_transit_rub'] or 0,
+            'month_received_pieces': monthly_received['received_pieces'] or 0,
             'month_received_sticks': monthly_received['received_sticks'] or 0,
             'month_paid_rub': monthly_paid['paid_rub'] or 0,
         },

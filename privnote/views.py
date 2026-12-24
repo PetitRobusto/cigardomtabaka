@@ -42,6 +42,7 @@ from .services import (
     build_quote_data,
 )
 from .services.inventory import inventory_display_data
+from .services.quote import quotable_accessories
 from .services.stock_quote import live_quote
 from .services.payment import PaymentValidationError
 from .services.payment_methods import PaymentMethodActionError, create_payment_method, set_payment_method_active
@@ -310,8 +311,25 @@ def create(request):
                 filtered_custom_prices[str(k)] = price
         custom_prices = filtered_custom_prices
 
-        if quote_mode == 'custom' and not selected_ids:
-            return JsonResponse({'error': '定制选择模式下至少选择一款雪茄'}, status=400)
+        accessory_mode = request.POST.get('accessory_mode', 'off')
+        if accessory_mode not in ('off', 'all', 'custom'):
+            return JsonResponse({'error': '无效的配件报价选项'}, status=400)
+        accessory_ids = []
+        if accessory_mode == 'custom':
+            accessory_ids = safe_json_loads(request.POST.get('accessory_ids', '[]'), [])
+            if not isinstance(accessory_ids, list) or not accessory_ids or any(
+                type(pk) is not int or pk < 1 or pk > 2**63 - 1 for pk in accessory_ids
+            ):
+                return JsonResponse({'error': '请选择要报价的配件'}, status=400)
+            accessory_ids = list(dict.fromkeys(accessory_ids))
+            if quotable_accessories().filter(pk__in=accessory_ids).count() != len(accessory_ids):
+                return JsonResponse({'error': '所选配件已不可报价，请刷新后重试'}, status=400)
+
+        includes_accessories = accessory_mode == 'custom' or (
+            accessory_mode == 'all' and quotable_accessories().exists()
+        )
+        if quote_mode == 'custom' and not selected_ids and not includes_accessories:
+            return JsonResponse({'error': '定制选择模式下至少选择一款商品'}, status=400)
 
         title = f'批发报价单 · {timezone.now().strftime("%Y-%m-%d")}{debug_tag}'
         data = {
@@ -323,6 +341,8 @@ def create(request):
             'shipping_fee_per_stick': 20 if shipping_included else 0,
             'customer_name': quote_customer_name or None,
             'custom_prices': custom_prices,
+            'accessory_mode': accessory_mode,
+            'accessory_ids': accessory_ids,
         }
 
     else:
@@ -490,7 +510,7 @@ def list_payment_orders(request):
     orders = (
         pending_collection_orders(SalesOrder.objects.all())
         .select_related('customer')
-        .prefetch_related('items__cigar', 'sales_receipts')
+        .prefetch_related('items__cigar', 'items__accessory', 'sales_receipts')
         .order_by('-created_at', '-id')
     )
     data = []
@@ -513,7 +533,11 @@ def list_payment_orders(request):
             'remaining_amount_cny': decimal_to_number(remaining_amount(order)),
             'items': [{
                 'id': item.id,
-                'cigar_name': branded_name(item.cigar.name or item.cigar.english_name, item.cigar.brand),
+                'cigar_name': (
+                    item.accessory.name if item.accessory_id
+                    else branded_name(item.cigar.name or item.cigar.english_name, item.cigar.brand)
+                ),
+                **({'unit_label': item.accessory.unit} if item.accessory_id else {}),
                 'quantity': item.quantity,
                 'sale_unit': item.sale_unit,
                 'sale_quantity': item.sale_quantity,
@@ -698,6 +722,8 @@ def api_privnote(request, token):
                 customer_name=cfg.get('customer_name'),
                 custom_prices=cfg.get('custom_prices'),
                 shipping_fee_per_stick=cfg.get('shipping_fee_per_stick'),
+                accessory_mode=cfg.get('accessory_mode', 'off'),
+                accessory_ids=cfg.get('accessory_ids'),
             )
             data['quote_view'] = cfg.get('quote_view', 'simple')
         elif note.note_type == 'inventory':

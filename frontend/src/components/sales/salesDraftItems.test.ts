@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { SalesOrder, SearchCigarResult } from '../../types';
-import { catalogProduct, canEditDraft, draftGoodsCents, draftItemsPayload, draftProducts, moneyCents, type DraftProduct } from './salesDraftItems';
+import { catalogProduct, canEditDraft, confirmedItems, draftGoodsCents, draftItemsPayload, draftProducts, moneyCents, type DraftProduct } from './salesDraftItems';
 
 const order = { id: 1, draft_revision: 42, fulfillment_status: 'draft', payment_status: 'unpaid', locked: false,
   transport_payer: 'customer', customer_transport_fee_cny: 3,
@@ -55,4 +55,20 @@ it('限制单行、累计、含运费的总额和盒装支数，接受刚好达�
   expect(() => draftItemsPayload(order, [{ ...row, saleUnit: 'box', quantity: '100000000', boxSize: '25', unitPrice: '0' }])).toThrow('数量');
   const payload = draftItemsPayload(order, [{ ...row, unitPrice: '9999999996.99' }]);
   expect(payload.items[0].unit_price).toBe('9999999996.99');
+});
+
+it('编辑配件仍保留原采购来源，并按件修改已确认商品的数量', () => {
+  const mixedOrder = { ...order, items: [
+    ...order.items, { ...order.items[0], id: 7, cigar_id: null, accessory_id: 3, cigar_name: '保湿盒',
+      sale_unit: 'piece', sale_quantity: 2, box_size: null, quantity: 2, unit_price: 220,
+      unit_label: '个', thumb_url: '/media/humidor.webp' },
+  ] };
+  const rows = draftProducts(mixedOrder);
+  expect(rows[1]).toMatchObject({ name: '保湿盒', unitLabel: '个', thumb_url: '/media/humidor.webp' });
+  rows[1].quantity = '3';
+  expect(draftItemsPayload(mixedOrder, rows).items[1]).toEqual({
+    accessory_id: 3, sale_unit: 'piece', sale_quantity: 3, quantity: 3, unit_price: '220.00',
+    fulfillment_type: 'preorder', source_purchase_order_id: 9,
+  });
+  expect(confirmedItems(mixedOrder, rows)[1]).toEqual({ id: 7, sale_quantity: 3 });
 });

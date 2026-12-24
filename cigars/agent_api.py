@@ -443,7 +443,11 @@ def create_purchase_order_command(request):
         for index, raw_item in enumerate(body.get('items') or []):
             if not isinstance(raw_item, dict):
                 raise PurchaseActionError('packaging_review_required', {'item_index': index})
-            if raw_item.get('purchase_unit') == 'stick':
+            if raw_item.get('purchase_unit') != 'piece' and (
+                raw_item.get('accessory_id') is not None or raw_item.get('unit_price_rub_per_piece') is not None
+            ):
+                raise PurchaseActionError('packaging_review_required', {'item_index': index})
+            if raw_item.get('purchase_unit') in ('stick', 'piece'):
                 canonical_items.append(dict(raw_item) | {'cigar_id': raw_item.get('cigar_id')})
             elif 'box_quantity' in raw_item or 'unit_price_rub_per_box' in raw_item:
                 canonical_items.append(canonical_purchase_item(
@@ -952,7 +956,8 @@ def business_report(request):
     )
     refund_total += dispatch_refunds()
     stock_value = PurchaseBatch.objects.filter(remaining__gt=0).aggregate(
-        qty=Sum('remaining'),
+        qty=Sum('remaining', filter=Q(cigar_id__isnull=False)),
+        pieces=Sum('remaining', filter=Q(accessory_id__isnull=False)),
     )
     movement_counts = StockMovement.objects.values(
         'movement_type',
@@ -982,6 +987,7 @@ def business_report(request):
         },
         'stock': {
             'available_quantity': stock_value['qty'] or 0,
+            'available_pieces': stock_value['pieces'] or 0,
         },
         'stock_movements': {
             row['movement_type']: row['count'] for row in movement_counts

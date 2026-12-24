@@ -1,3 +1,5 @@
+import { AccessoryPhoto } from '../AccessoryPicker';
+import { inventoryUnit, saleProductName, saleUnit } from './salesProducts';
 import DateField from '../DateField';
 import { useState } from 'react';
 import { ChevronRight, CircleDollarSign, PackageCheck, RotateCcw, Truck, X } from 'lucide-react';
@@ -73,9 +75,12 @@ export default function SalesOrderCard({ order, accounts: allAccounts, accountsE
           {order.items.map(item => {
             const itemCost = salesOrderItemCostView(order, item);
             return <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-              <span className="font-medium">{item.cigar_name}</span>
-              <span className="text-muted">{item.sale_unit === 'box' ? (item.sale_quantity ?? Math.ceil(item.quantity / (item.box_size || 1))) : item.quantity} {item.sale_unit === 'box' ? '盒' : '支'} × {formatCny(item.unit_price)}</span>
-              <span className="text-right text-muted">{itemCost.label} {itemCost.totalCost === null ? '—' : `${formatCny(itemCost.totalCost)}（${formatCny(itemCost.unitCost ?? 0)}/支）`}<br />{item.allocations.map(allocation => `批次#${allocation.batch_id} ×${allocation.quantity}${allocation.cost_cny != null ? ` · ${formatCny(allocation.cost_cny)}` : ''}`).join('，') || '暂无库存分配'}</span>
+              <span className="flex items-center gap-2 font-medium">
+                {item.accessory_id != null && <AccessoryPhoto item={{ ...item, name: saleProductName(item) }} />}
+                {saleProductName(item)}
+              </span>
+              <span className="text-muted">{item.sale_unit === 'box' ? (item.sale_quantity ?? Math.ceil(item.quantity / (item.box_size || 1))) : item.quantity} {saleUnit(item)} × {formatCny(item.unit_price)}</span>
+              <span className="text-right text-muted">{itemCost.label} {itemCost.totalCost === null ? '—' : `${formatCny(itemCost.totalCost)}（${formatCny(itemCost.unitCost ?? 0)}/${inventoryUnit(item)}）`}<br />{item.allocations.map(allocation => `批次#${allocation.batch_id} ×${allocation.quantity}${allocation.cost_cny != null ? ` · ${formatCny(allocation.cost_cny)}` : ''}`).join('，') || '暂无库存分配'}</span>
             </div>;
           })}
         </div>

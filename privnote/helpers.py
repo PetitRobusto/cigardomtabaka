@@ -39,7 +39,7 @@ def get_quote_thumb_url(cigar):
 def get_quote_stock():
     """目录仍按有库存的型号筛选，整盒现货只统计对应盒规的可售盒数。"""
     rows = (
-        PurchaseBatch.objects.filter(remaining__gt=0)
+        PurchaseBatch.objects.filter(cigar_id__isnull=False, remaining__gt=0)
         .values('cigar_id', 'box_size')
         .annotate(boxes=Sum('available_box_quantity'))
     )

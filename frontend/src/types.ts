@@ -624,7 +624,17 @@ export interface RecentChangesResponse {
 
 // =================== SALES & ACCOUNTING WORKBENCH ===================
 
-export interface PaymentOrderItem {
+export interface AccessoryOrderLine {
+  accessory_id?: number | null;
+  name?: string;
+  article?: string;
+  sku?: string;
+  unit_label?: string;
+  thumb_url?: string | null;
+  image_url?: string | null;
+}
+
+export interface PaymentOrderItem extends AccessoryOrderLine {
   id: number;
   cigar_name: string;
   quantity: number;
@@ -648,11 +658,11 @@ export interface PaymentOrder {
   items: PaymentOrderItem[];
 }
 
-export interface SalesOrderItem {
+export interface SalesOrderItem extends AccessoryOrderLine {
   dispatch_ready?: boolean;
   specification?: string;
   id: number;
-  cigar_id: number;
+  cigar_id: number | null;
   cigar_brand?: string;
   cigar_brand_cn?: string;
   cigar_name: string;
@@ -677,7 +687,7 @@ export interface DispatchExpense { actual_cost_cny: string; fund_account_id: num
 export interface SalesDispatch {
   single?: boolean;
   id: number; business_date: string; at: string; operator_name: string; goods: string; fee: string;
-  lines: { id: number; name: string; brand?: string; specification?: string; quantity: number; unit: string; cost: string }[];
+  lines: (AccessoryOrderLine & { id: number; name: string; brand?: string; specification?: string; quantity: number; unit: string; cost: string })[];
   expense: { amount: string; account_id: number; business_date: string } | null;
 }
 
@@ -787,11 +797,20 @@ export interface SalesOrderListResponse {
   pending_collection: PendingCollectionSummary;
 }
 
+type SalesProductInput = { cigar_id: number; accessory_id?: never; sale_unit: string; box_size?: number }
+  | { accessory_id: number; cigar_id?: never; sale_unit: 'piece'; box_size?: never };
+
 export interface SalesOrderPayload {
   shipping_address?: ShippingSelection;
   items_only?: boolean;
   expected_revision?: number;
-  items: { cigar_id: number; sale_unit: string; quantity: number; unit_price: string; sale_quantity?: number; box_size?: number; fulfillment_type?: 'in_stock' | 'preorder'; source_purchase_order_id?: number }[];
+  items: (SalesProductInput & {
+    quantity: number;
+    unit_price: string;
+    sale_quantity?: number;
+    fulfillment_type?: 'in_stock' | 'preorder';
+    source_purchase_order_id?: number;
+  })[];
   customer_id?: number | null;
   customer_name?: string;
   payment_method_id?: number | null;
@@ -803,23 +822,27 @@ export interface SalesOrderPayload {
 
 export type ConfirmedOrderItemInput = { id: number; sale_quantity: number } | SalesOrderPayload['items'][number];
 
+export interface PreorderSourceItem extends AccessoryOrderLine {
+  cigar_id: number | null;
+  cigar_name: string;
+  cigar_brand: string;
+  cigar_brand_cn: string;
+  cigar_english_name: string;
+  sale_unit: 'box' | 'stick' | 'piece';
+  box_size: number | null;
+  purchase_quantity: number;
+  committed_quantity: number;
+  remaining_quantity: number;
+  wholesale_price?: number | string | null;
+  retail_price?: number | string | null;
+}
+
 export interface PreorderSource {
   purchase_order_id: number;
   order_number: string;
   status: string;
   can_create: boolean;
-  items: {
-    cigar_id: number;
-    cigar_name: string;
-    cigar_brand: string;
-    cigar_brand_cn: string;
-    cigar_english_name: string;
-    sale_unit: 'box' | 'stick';
-    box_size: number | null;
-    purchase_quantity: number;
-    committed_quantity: number;
-    remaining_quantity: number;
-  }[];
+  items: PreorderSourceItem[];
 }
 
 export interface FundAccount {
@@ -928,6 +951,7 @@ export interface MonthlyBusinessComparisonMetric {
 }
 
 export interface MonthlyBusinessRankingRow {
+  piece_quantity?: number;
   key: string | number;
   name: string;
   net_sales_revenue_cny: string;
@@ -1002,7 +1026,8 @@ export interface MonthlyBusinessReport {
       status: 'available' | 'unavailable';
       reason: string | null;
       items: Array<{
-        cigar_id: number;
+        cigar_id: number | null;
+        accessory_id?: number;
         name: string;
         warning_type: 'no_movement_90d' | 'overstock_180d';
         inventory_cost_cny: string;
@@ -1193,9 +1218,9 @@ export interface AccountingApiError {
   status?: number;
 }
 
-export interface PurchaseActionItem {
+export interface PurchaseActionItem extends AccessoryOrderLine {
   id?: number;
-  cigar_id: number;
+  cigar_id: number | null;
   cigar_name?: string | null;
   cigar_english_name?: string | null;
   brand?: string | null;
@@ -1210,6 +1235,7 @@ export interface PurchaseActionItem {
   quantity_sticks?: number | null;
   unit_price_rub_per_box: string | null;
   unit_price_rub_per_stick?: string | null;
+  unit_price_rub_per_piece?: string | null;
   packaging_status?: string;
   review_required?: boolean;
   batches?: Array<{
@@ -1230,6 +1256,7 @@ export interface PurchaseAction {
   version: number;
   business_date?: string | null;
   rub_total?: string;
+  included_vat_rub?: string | number | null;
   paid_cny_cost?: string;
   paid_at?: string | null;
   received_at?: string | null;
@@ -1255,6 +1282,7 @@ export interface InventoryPurchaseDirectory {
     cancelled: number;
     in_transit_rub: string;
     month_received_sticks: number;
+    month_received_pieces?: number;
     month_paid_rub: string;
   };
   results: PurchaseAction[];
@@ -1491,10 +1519,19 @@ export interface ExchangeActionPayload {
   business_date: string;
 }
 
+export interface PurchaseAccessoryItemInput {
+  accessory_id: number;
+  purchase_unit: 'piece';
+  quantity: number | null;
+  unit_price_rub_per_piece: string | null;
+}
+
+export type PurchaseDraftItemInput = PurchaseActionItem | PurchaseAccessoryItemInput;
+
 export interface PurchaseActionCreatePayload {
   supplier_id: number | null;
   business_date: string | null;
-  items: PurchaseActionItem[];
+  items: PurchaseDraftItemInput[];
   note: string;
 }
 
@@ -1502,7 +1539,7 @@ export interface PurchaseActionUpdatePayload {
   supplier_id?: number | null;
   business_date?: string | null;
   expected_version: number;
-  items: PurchaseActionItem[];
+  items: PurchaseDraftItemInput[];
   note: string;
 }
 

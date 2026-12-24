@@ -174,3 +174,21 @@ it('二维码放大先完成界面动作，埋点网络失败不影响客户操�
   expect(onZoom).toHaveBeenCalledWith('/qr.png');
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 });
+
+it('配件订单行显示成交金额、中文计量单位及可放大的商品图', () => {
+  const accessory = {
+    name: '雪茄剪', english_name: '', vitola: '', thumb_url: '/cutter-thumb.webp', image_url: '/cutter.webp',
+    sale_unit: 'piece', unit_label: '把', sale_quantity: 2, quantity: 2, unit_price: 50, subtotal: 100,
+  };
+  const items = [accessory,
+    { ...accessory, name: '烟灰缸', unit_label: '个', thumb_url: '', image_url: '', unit_price: 30, subtotal: 60 },
+    { ...accessory, name: '配件套装', unit_label: '套', thumb_url: '', image_url: '', unit_price: 20, subtotal: 40 },
+  ];
+  const screen = render(<PaymentView data={{ ...data, items, total: 200, grand_total: 220 }} onZoom={vi.fn()} />);
+  const details = within(screen.getByText('订单明细 · 3 项商品').closest('details')!);
+  for (const value of ['2 把', '2 个', '2 套', '¥50.00/把', '¥30.00/个', '¥20.00/套', '¥100.00']) {
+    expect(details.getByText(value)).toBeTruthy();
+  }
+  fireEvent.click(details.getByRole('button', { name: '放大查看雪茄剪' }));
+  expect(within(screen.getByRole('dialog', { name: '雪茄剪' })).getByRole('img').getAttribute('src')).toBe('/cutter.webp');
+});

@@ -13,6 +13,7 @@ from urllib.parse import urlencode, urlsplit
 from cigars import views
 from cigars import agent_api
 from cigars import sales_api
+from cigars import accessories
 from cigars import inventory_api, product_pricing
 from cigars.auth_views import api_login, api_logout, api_me
 from cigars.guide_views import guide_status, guide_complete, guide_replay
@@ -155,6 +156,8 @@ urlpatterns = [
     path('api/brands/<slug:slug>/', views.api_brand_detail, name='api_brand_detail'),
     path('api/cigars/<int:cigar_id>/', views.api_cigar_detail, name='api_cigar_detail'),
     path('api/product-prices/', product_pricing.product_prices, name='product_prices'),
+    path('api/accessories/', accessories.catalog),
+    path('api/accessories/<int:pk>/', accessories.catalog),
     path('api/inventory/', views.api_inventory, name='api_inventory'),
     path('api/agent/search/', agent_api.search_inventory, name='agent_search_inventory'),
     path('api/agent/stock/', agent_api.stock_query, name='agent_stock_query'),

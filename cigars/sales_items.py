@@ -17,7 +17,7 @@ from .preorders import has_reserved_inventory, reserve_arrived_items, validate_s
 from .receipt_totals import received_amount
 from .sales_accounting import set_receipt_status
 from .services import (
-    MAX_SALES_AMOUNT, InsufficientStockError, OrderServiceError, _draft_items,
+    MAX_SALES_AMOUNT, InsufficientStockError, OrderServiceError, _check_accessory_sale, _draft_items,
     _record_order_event, _require_operator, _sales_event_metadata, sales_price_revision,
 )
 
@@ -27,10 +27,10 @@ class ItemConflictError(OrderServiceError):
 
 
 def _new_item(row):
-    if row.keys() - {'cigar_id', 'sale_unit', 'sale_quantity', 'quantity', 'box_size',
+    if row.keys() - {'cigar_id', 'accessory_id', 'sale_unit', 'sale_quantity', 'quantity', 'box_size',
                      'unit_price', 'fulfillment_type', 'source_purchase_order_id'}:
         raise OrderServiceError('新增商品包含不支持的字段')
-    for key in ('cigar_id', 'sale_quantity', 'quantity', 'box_size', 'source_purchase_order_id'):
+    for key in ('cigar_id', 'accessory_id', 'sale_quantity', 'quantity', 'box_size', 'source_purchase_order_id'):
         value = row.get(key)
         if value is not None and (type(value) is not int or not 0 < value <= 2**63 - 1):
             raise OrderServiceError('商品、数量、盒规和采购来源必须为正整数')
@@ -50,6 +50,8 @@ def _units(item):
 
 
 def _summary(item):
+    if item.accessory_id:
+        return f'{item.accessory.name} × {item.quantity} {item.accessory.unit}'
     unit = f'盒（{item.box_size} 支/盒）' if item.sale_unit == 'box' else '支'
     return f'{item.cigar.name or item.cigar.english_name} × {_units(item)} {unit}'
 
@@ -86,13 +88,17 @@ def _changes(rows, current):
     return kept, removed, added, legacy_reserved
 
 
-def _new_quantity(item, units):
+def _new_quantity(item, units, *, previous_units=None):
+    if previous_units is None:
+        previous_units = _units(item)
+    if item.accessory_id and units > previous_units:
+        _check_accessory_sale(item.accessory, item.fulfillment_type == 'preorder', item.source_purchase_order_id)
     quantity = units * (item.box_size if item.sale_unit == 'box' else 1)
     revenue = item.unit_price * units
     if quantity > 2**31 - 1 or revenue > MAX_SALES_AMOUNT:
         raise OrderServiceError('商品数量或金额超出可记录范围')
     return SalesOrderItem(
-        cigar=item.cigar, sale_unit=item.sale_unit or 'stick', box_size=item.box_size,
+        cigar=item.cigar, accessory=item.accessory, sale_unit=item.sale_unit or 'stick', box_size=item.box_size,
         quantity=quantity, sale_quantity=units, unit_price=item.unit_price,
         fulfillment_type=item.fulfillment_type, source_purchase_order_id=item.source_purchase_order_id,
         unit_cost=0, cost=0, profit=0, revenue=revenue,

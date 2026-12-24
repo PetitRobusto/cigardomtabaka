@@ -1112,7 +1112,7 @@ def actions(request):
                 PurchaseOrder.Status.IN_TRANSIT,
                 PurchaseOrder.Status.RECEIVED,
             ),
-        ).select_related('supplier').prefetch_related('items__cigar')[:50]],
+        ).select_related('supplier').prefetch_related('items__cigar', 'items__accessory__images')[:50]],
         'dividends': [serialize_dividend(row) for row in Dividend.objects.filter(status=Dividend.Status.DRAFT)[:50]],
     })
 
@@ -1157,7 +1157,7 @@ def purchase_action(request, purchase_id=None, action=None):
                 idempotency_key=key,
                 reason=_optional_note(payload),
             )
-            order = PurchaseOrder.objects.prefetch_related('items__cigar').get(pk=purchase_id)
+            order = PurchaseOrder.objects.prefetch_related('items__cigar', 'items__accessory__images').get(pk=purchase_id)
             return JsonResponse({'purchase_order': serialize_purchase_order(order)})
         if action == 'cancel':
             order = cancel_purchase_order(

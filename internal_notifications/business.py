@@ -43,6 +43,9 @@ def _operator_name(operator) -> str:
 
 def _item_lines(items):
     for item in items:
+        if getattr(item, 'accessory_id', None):
+            yield item.accessory.name, item.accessory.article or item.accessory.sku, item.quantity, item.accessory.unit
+            continue
         cigar = getattr(item, "cigar", None)
         name = getattr(cigar, "name", "") or getattr(cigar, "english_name", "") or f"商品#{item.cigar_id}"
         name = branded_name(name, getattr(cigar, "brand", ""))

@@ -48,6 +48,8 @@ import {
   selectActiveCnyAccountId,
 } from "./SalesOrderCard.logic";
 import { formatShanghaiDateTime } from "../../utils/businessDate";
+import { AccessoryPhoto } from '../AccessoryPicker';
+import { inventoryUnit, saleProductName, saleUnit } from './salesProducts';
 import PaymentRequestModal from "./PaymentRequestModal";
 import PaymentDialog from "../privnote/PaymentDialog";
 import SalesOrderStatusTags from "./SalesOrderStatusTags";
@@ -366,11 +368,16 @@ function Items({ order }: { order: SalesOrder }) {
               return (
             <tr key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2 border-t border-border px-3 py-3 first:border-t-0 lg:table-row lg:p-0">
               <td className="min-w-0 break-words lg:px-3 lg:py-3">
-                <span className="block text-[10px] font-bold uppercase tracking-wide text-muted">
-                  {item.cigar_brand_cn || item.cigar_brand || "未标注品牌"}
-                </span>
-                <strong className="mt-0.5 block text-sm lg:text-xs">{item.cigar_name}</strong>
-                {item.specification && <span className="mt-1 block text-[11px] text-muted">{item.specification}</span>}
+                <div className="flex items-center gap-2">
+                  {item.accessory_id != null && <AccessoryPhoto item={{ ...item, name: saleProductName(item) }} />}
+                  <div>
+                    {item.accessory_id == null && <span className="block text-[10px] font-bold uppercase tracking-wide text-muted">
+                      {item.cigar_brand_cn || item.cigar_brand || "未标注品牌"}
+                    </span>}
+                    <strong className="mt-0.5 block text-sm lg:text-xs">{saleProductName(item)}</strong>
+                    {(item.specification || item.article || item.sku) && <span className="mt-1 block text-[11px] text-muted">{item.specification || item.article || item.sku}</span>}
+                  </div>
+                </div>
                 {item.fulfillment_type === 'preorder' && <div className="mt-1 space-y-1 text-[11px]">
                   <span className="inline-flex rounded-full bg-[#F5E8D8] px-2 py-0.5 font-semibold text-gold">预售 · {order.fulfillment_status === 'shipped' ? '已出库' : order.fulfillment_status === 'returned' ? '已退货' : order.fulfillment_status === 'cancelled' ? '已取消' : order.fulfillment_status === 'draft' ? '草稿' : remainingUnits(item) === 0 ? '已出库' : item.preorder_reserved || item.preorder_prepared ? '已预留 · 待出库' : '待到货 / 待预留'}</span>
                   <span className="block text-muted">{item.source_purchase_order_number ? `来源采购单 ${item.source_purchase_order_number}` : '历史预售 · 未关联采购来源'}</span>
@@ -378,8 +385,8 @@ function Items({ order }: { order: SalesOrder }) {
               </td>
               <td className="whitespace-nowrap text-right text-sm font-semibold lg:px-3 lg:py-3 lg:text-xs">
                 {item.sale_unit === "box" ? item.sale_quantity : item.quantity}{" "}
-                {item.sale_unit === "box" ? "盒" : "支"}
-                {!!order.dispatches?.length && order.fulfillment_status === 'confirmed' && <span className="block text-xs text-accent">剩余 {remainingUnits(item)} {item.sale_unit === 'box' ? '盒' : '支'}</span>}
+                {saleUnit(item)}
+                {!!order.dispatches?.length && order.fulfillment_status === 'confirmed' && <span className="block text-xs text-accent">剩余 {remainingUnits(item)} {saleUnit(item)}</span>}
               </td>
               <td className="col-span-2 mt-2 font-mono lg:px-3 lg:py-3 lg:text-right">
                 <span className="text-muted lg:hidden">单价 </span>{formatCny(item.unit_price)}
@@ -397,7 +404,7 @@ function Items({ order }: { order: SalesOrder }) {
               </td>
               <td className="col-span-2 mt-1 font-mono lg:px-3 lg:py-3 lg:text-right">
                 <span className="block"><span className="lg:hidden">成本 · </span>{cost.totalCost === null ? "—" : formatCny(cost.totalCost)}</span>
-                <span className="block text-[10px] text-muted">{cost.label}{cost.unitCost === null ? "" : ` · ${formatCny(cost.unitCost)}/支`}</span>
+                <span className="block text-[10px] text-muted">{cost.label}{cost.unitCost === null ? "" : ` · ${formatCny(cost.unitCost)}/${inventoryUnit(item)}`}</span>
               </td>
             </tr>
               );
@@ -727,7 +734,7 @@ function Facts({ order, accounts }: { order: SalesOrder; accounts: FundAccount[]
 
 function Timeline({ order, accounts }: { order: SalesOrder; accounts: FundAccount[] }) {
   const accountName = (id: number) => accounts.find(account => account.id === id)?.name || `账户 #${id}`;
-  const itemSummary = order.items.map(item => `${item.cigar_name} × ${item.quantity} 支`).join("；");
+  const itemSummary = order.items.map(item => `${saleProductName(item)} × ${item.quantity} ${inventoryUnit(item)}`).join("；");
   const changes = order.item_changes ?? [];
   const preparations = order.preorder_preparations ?? (order.preorder_preparation ? [order.preorder_preparation] : []);
   const archived = new Map(changes.flatMap(change => change.removed_ids.map((id, i) => [id, change.removed[i]] as const)));
@@ -771,11 +778,11 @@ function Timeline({ order, accounts }: { order: SalesOrder; accounts: FundAccoun
     },
     ...preparations.map(preparation => ({
       label: "预售备货", date: preparation.business_date,
-      detail: [historicalItems(preparation.item_ids), ...order.items.filter(item => preparation.item_ids.includes(item.id)).map(item => `${item.cigar_name} × ${item.quantity} 支${item.source_purchase_order_number ? ` · 来源 ${item.source_purchase_order_number}` : ''} · ${item.allocations.map(allocation => `批次 #${allocation.batch_id} × ${allocation.quantity} 支`).join('、')}`)].filter(Boolean).join('；'),
+      detail: [historicalItems(preparation.item_ids), ...order.items.filter(item => preparation.item_ids.includes(item.id)).map(item => `${saleProductName(item)} × ${item.quantity} ${inventoryUnit(item)}${item.source_purchase_order_number ? ` · 来源 ${item.source_purchase_order_number}` : ''} · ${item.allocations.map(allocation => `批次 #${allocation.batch_id} × ${allocation.quantity} ${inventoryUnit(item)}`).join('、')}`)].filter(Boolean).join('；'),
     })),
     ...(order.preorder_reservations || []).map(reservation => ({
       label: '预售自动预留', date: reservation.business_date,
-      detail: [historicalItems(reservation.item_ids), ...order.items.filter(item => reservation.item_ids.includes(item.id)).map(item => `${item.cigar_name} × ${item.quantity} 支 · ${item.source_purchase_order_number || '预售'} · 已从可售库存预留`)].filter(Boolean).join('；'),
+      detail: [historicalItems(reservation.item_ids), ...order.items.filter(item => reservation.item_ids.includes(item.id)).map(item => `${saleProductName(item)} × ${item.quantity} ${inventoryUnit(item)} · ${item.source_purchase_order_number || '预售'} · 已从可售库存预留`)].filter(Boolean).join('；'),
     })),
     order.sales_transport_cost && {
       label: "登记人肉成本", date: order.sales_transport_cost.business_date,
@@ -1111,11 +1118,14 @@ function ConfirmSummary({ order }: { order: SalesOrder }) {
       <ul className="space-y-1 border-t border-blue-200 pt-2 text-muted">
         {order.items.map((item) => (
           <li key={item.id} className="flex justify-between gap-3">
-            <span>{item.cigar_name}</span>
+            <span className="flex items-center gap-2">
+              {item.accessory_id != null && <AccessoryPhoto item={{ ...item, name: saleProductName(item) }} />}
+              {saleProductName(item)}
+            </span>
             <span className="font-mono">
               {item.sale_unit === "box"
                 ? `${item.sale_quantity ?? 0} 盒`
-                : `${item.quantity} 支`}
+                : `${item.quantity} ${saleUnit(item)}`}
             </span>
           </li>
         ))}

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import type { FundAccount, PaymentMethod, PaymentData, SalesOrder } from "../../types";
+import { saleProductName } from './salesProducts';
 import { formatCny } from "./salesState";
 import PaymentDialog from "../privnote/PaymentDialog";
 import PaymentView from "../privnote/PaymentView";
@@ -8,7 +9,8 @@ import { useFilePreview } from "../../hooks/useFilePreview";
 import StoreHeader from "../privnote/StoreHeader";
 
 function paymentItemName(item: SalesOrder["items"][number]) {
-  const name = item.cigar_name.trim();
+  const name = saleProductName(item).trim();
+  if (item.accessory_id != null) return name;
   const brand = item.cigar_brand_cn || item.cigar_brand;
   // 和客户页的 branded_name 一样，忽略重音和标点判断已有的品牌前缀。
   const key = (text: string) => text.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -52,7 +54,8 @@ export default function PaymentRequestModal({
     mode: "payment", customer_name: order.customer_name, total: Number(order.goods_amount_cny),
     grand_total: Number(order.amount_due_cny), received_amount_cny: order.received_amount_cny, remaining_amount_cny: order.remaining_amount_cny, extra_total: Number(order.customer_transport_fee_cny),
     extra_fees: Number(order.customer_transport_fee_cny) ? [{ name: "人肉费", amount: Number(order.customer_transport_fee_cny) }] : [],
-    items: order.items.map(item => ({ name: paymentItemName(item), english_name: "", vitola: "", thumb_url: "",
+    items: order.items.map(item => ({ name: paymentItemName(item), english_name: "", vitola: "", thumb_url: item.thumb_url || item.image_url || "",
+      image_url: item.image_url, accessory_id: item.accessory_id, unit_label: item.unit_label,
       quantity: item.quantity, sale_quantity: item.sale_quantity, sale_unit: item.sale_unit, box_size: item.box_size,
       unit_price: Number(item.unit_price), subtotal: Number(item.revenue) })),
     payment_methods: method ? [method] : [], remark,

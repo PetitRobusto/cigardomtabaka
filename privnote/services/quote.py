@@ -2,19 +2,25 @@
 from django.db import models
 
 from cigars.display_names import branded_name
-from cigars.models import CigarPrice
-from privnote.helpers import get_quote_stock, get_quote_thumb_url, get_brand_info_map
+from cigars.models import Accessory, CigarPrice
+from privnote.helpers import decimal_to_number, get_quote_stock, get_quote_thumb_url, get_brand_info_map
+from privnote.services.products import public_accessory_fields
+
+
+def quotable_accessories():
+    return Accessory.objects.filter(is_active=True, wholesale_price__gt=0).order_by('category', 'name', 'pk')
 
 
 def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=False,
-                      customer_name=None, custom_prices=None, shipping_fee_per_stick=None):
+                      customer_name=None, custom_prices=None, shipping_fee_per_stick=None,
+                      accessory_mode='off', accessory_ids=None):
     """从 CigarPrice 构建报价单结构化数据"""
     stock = get_quote_stock()
 
     qs = CigarPrice.objects.filter(is_active=True).select_related('cigar').prefetch_related('cigar__images')
 
-    if quote_mode == 'custom' and selected_ids:
-        qs = qs.filter(cigar_id__in=selected_ids)
+    if quote_mode == 'custom' and (selected_ids or accessory_mode != 'off'):
+        qs = qs.filter(cigar_id__in=selected_ids or [])
     else:
         qs = qs.filter(
             models.Q(can_preorder=True) | models.Q(cigar_id__in=stock.keys())
@@ -79,7 +85,7 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
             }
         brand_groups[brand]['items'].append(item)
 
-    return {
+    data = {
         'mode': 'quote',
         'brand_groups': [brand_groups[brand] for brand in sorted(brand_groups)],
         'total_items': total_items,
@@ -87,3 +93,16 @@ def build_quote_data(quote_mode='full', selected_ids=None, shipping_included=Fal
         'shipping_fee_per_stick': shipping_fee_per_stick,
         'customer_name': customer_name,
     }
+
+    if accessory_mode in ('all', 'custom'):
+        accessories = quotable_accessories().prefetch_related('images')
+        if accessory_mode == 'custom':
+            accessories = accessories.filter(pk__in=accessory_ids or [])
+        data['accessories'] = [
+            {
+                **public_accessory_fields(accessory),
+                'wholesale_price': decimal_to_number(accessory.wholesale_price),
+            }
+            for accessory in accessories
+        ]
+    return data

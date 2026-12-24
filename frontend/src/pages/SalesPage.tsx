@@ -1,5 +1,6 @@
 import { StaffPrices } from '../features/pricing/StaffPrices';
 import DateField from '../components/DateField';
+import { accessoriesKey } from '../features/accessories/catalog';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChartColumn, Plus, RefreshCw, Search, SlidersHorizontal, UserPlus, X } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -152,6 +153,7 @@ function SalesOrders() {
     queryClient.invalidateQueries({ queryKey: ['sales-orders'] });
     queryClient.invalidateQueries({ queryKey: ['preorder-source'] });
     queryClient.invalidateQueries({ queryKey: ['inventory'] });
+    queryClient.invalidateQueries({ queryKey: accessoriesKey });
     queryClient.invalidateQueries({ queryKey: ['accounting-dashboard'] });
     queryClient.invalidateQueries({ queryKey: ['accounting-accounts'] });
     queryClient.invalidateQueries({ queryKey: ['accounting-summary'] });

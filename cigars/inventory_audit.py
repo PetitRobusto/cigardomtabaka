@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from .models import (
-    InventoryAdjustmentAction,
+    InventoryAdjustmentAction, same_product,
     InventoryAdjustmentLine,
     OrderEvent,
     PurchaseBatch,
@@ -191,7 +191,10 @@ def _audit_batch(issues, batch, reserved_by_batch, movements_by_batch):
             batch_id=batch_id,
         )
 
-    if size is None:
+    if batch.accessory_id:
+        expected = {f'{prefix}_{kind}_quantity': 0 for prefix in ('original', 'physical', 'available')
+                    for kind in ('box', 'stick')}
+    elif size is None:
         expected = {
             "original_box_quantity": 0,
             "physical_box_quantity": 0,
@@ -277,7 +280,8 @@ def _audit_batch(issues, batch, reserved_by_batch, movements_by_batch):
         ):
             box_reserved += allocation.quantity // size
         else:
-            stick_reserved += allocation.quantity
+            if not batch.accessory_id:
+                stick_reserved += allocation.quantity
             if item.sale_unit == SalesOrderItem.SaleUnit.BOX:
                 _issue(
                     issues, "ALLOCATION_PACKAGING_MISMATCH",
@@ -307,7 +311,7 @@ def _audit_allocation(issues, allocation, reserved_by_batch):
             f"库存分配 {allocation.pk} 数量不是正数",
             batch_id=batch.pk, order_id=order_id, allocation_id=allocation.pk,
         )
-    if item.cigar_id != batch.cigar_id:
+    if not same_product(item, batch):
         _issue(
             issues, "ALLOCATION_CIGAR_MISMATCH",
             f"库存分配 {allocation.pk} 的明细雪茄与批次不一致",
@@ -387,7 +391,7 @@ def _audit_allocation(issues, allocation, reserved_by_batch):
         )
     else:
         valid_shape = (
-            allocation.inventory_form == SalesOrderItem.SaleUnit.STICK
+            allocation.inventory_form == ('piece' if batch.accessory_id else 'stick')
             and allocation.box_size_snapshot is None
         )
     if not valid_shape:
@@ -413,7 +417,7 @@ def _audit_movement(issues, movement):
             issues, "MOVEMENT_BATCH_MISSING",
             f"库存流水 {movement.pk} 缺少采购批次", movement_id=movement.pk,
         )
-    elif batch.cigar_id != movement.cigar_id:
+    elif not same_product(batch, movement):
         _issue(
             issues, "MOVEMENT_CIGAR_MISMATCH",
             f"库存流水 {movement.pk} 的雪茄与批次不一致",
@@ -441,7 +445,7 @@ def _audit_movement(issues, movement):
             movement_id=movement.pk,
         )
     if item is not None:
-        if item.sales_order_id != movement.sales_order_id or item.cigar_id != movement.cigar_id:
+        if item.sales_order_id != movement.sales_order_id or not same_product(item, movement):
             _issue(
                 issues, "MOVEMENT_SALES_DETAIL_MISMATCH",
                 f"库存流水 {movement.pk} 的销售明细、订单或雪茄不一致",

@@ -9,11 +9,18 @@ import { EmptyState } from '../components/shared/EmptyState';
 import InventorySectionNav from '../components/inventory/InventorySectionNav';
 import { usePageMeta } from '../hooks/usePageMeta';
 import type { InventoryItem, InventoryResponse } from '../types';
+import { AccessoryPhoto, type Accessory } from '../components/AccessoryPicker';
+import AccessoryHistory from '../features/accessories/AccessoryHistory';
+import { accessoryCategories, accessoriesKey, fetchAccessories, matchesAccessory } from '../features/accessories/catalog';
 import { BRAND_LOGO_LOCAL } from '../utils/priceData';
+
+const stockTypes = { all: '全部', cigar: '雪茄', accessory: '配件' };
+type StockType = keyof typeof stockTypes;
 
 export default function InventoryWorkbenchPage() {
   const [brandFilter, setBrandFilter] = useState('');
   const [search, setSearch] = useState('');
+  const [stockType, setStockType] = useState<StockType>('all');
   const [audit, setAudit] = useState<InventoryAuditResult | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
   const [auditError, setAuditError] = useState('');
@@ -33,11 +40,24 @@ export default function InventoryWorkbenchPage() {
     placeholderData: previous => previous,
   });
 
+  const accessories = useQuery({ queryKey: accessoriesKey, queryFn: fetchAccessories });
+  const availableAccessories = (accessories.data ?? []).filter(item => item.on_hand_quantity > 0);
+  const accessoryCost = accessories.data !== undefined
+    ? availableAccessories.reduce((total, item) => total + Math.round(item.total_cost * 100), 0) / 100
+    : null;
+
   if (inventory.isLoading) return <LoadingState text="加载库存数据…" />;
   if (inventory.error) return <ErrorState message="数据加载失败" onRetry={() => inventory.refetch()} />;
 
   const data = inventory.data;
-  const cigars = data?.cigars || [];
+  const cigars = stockType === 'accessory' ? [] : data?.cigars || [];
+  const accessoryRows = stockType === 'cigar' ? [] : availableAccessories.filter(item => matchesAccessory(item, search));
+  const refreshing = inventory.isFetching || accessories.isFetching;
+
+  const refresh = () => {
+    void inventory.refetch();
+    void accessories.refetch();
+  };
   const brandOptions = data?.brand_options || data?.brands.map(brand => ({ key: brand, name: brand, logo_url: null })) || [];
 
   // 审计只读取库存事实；审计结果不会自动改动批次或流水。
@@ -70,7 +90,7 @@ export default function InventoryWorkbenchPage() {
       await reverseInventoryAdjustment(item.id, { business_date: input.businessDate, reason: input.reason.trim() });
       setAdjustmentMessage(previous => ({ ...previous, [item.id]: '已提交撤销' }));
       await runAudit();
-      await inventory.refetch();
+      await Promise.all([inventory.refetch(), accessories.refetch()]);
     } catch (error) {
       setAdjustmentMessage(previous => ({
         ...previous,
@@ -90,24 +110,36 @@ export default function InventoryWorkbenchPage() {
           <h1 className="mt-1 font-display text-3xl font-semibold tracking-tight sm:text-4xl">库存工作台</h1>
           <p className="mt-2 text-sm text-muted">查询现货数量与账面成本，必要时核对库存流水。</p>
         </div>
-        <button type="button" onClick={() => inventory.refetch()} disabled={inventory.isFetching} className="inline-flex w-fit items-center gap-1 rounded border border-border bg-white px-3 py-2 text-sm hover:border-gold disabled:opacity-50">
-          <RefreshCw className={'h-4 w-4 ' + (inventory.isFetching ? 'animate-spin' : '')} />
-          {inventory.isFetching ? '刷新中…' : '刷新'}
+        <button type="button" onClick={refresh} disabled={refreshing} className="inline-flex w-fit items-center gap-1 rounded border border-border bg-white px-3 py-2 text-sm hover:border-gold disabled:opacity-50">
+          <RefreshCw className={'h-4 w-4 ' + (refreshing ? 'animate-spin' : '')} />
+          {refreshing ? '刷新中…' : '刷新'}
         </button>
       </header>
 
-      {data?.stats && <InventoryStats data={data} />}
+      {data?.stats && <InventoryStats data={data} accessoryCost={accessoryCost} accessoriesFailed={accessories.isError} />}
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
         <section className="min-w-0 overflow-hidden rounded-md border border-border bg-white shadow-sm">
           <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-4">
-            <div><h2 className="font-display text-lg font-semibold">现货库存</h2><p className="mt-0.5 text-xs text-muted">按品牌查看当前可用数量与账面成本。</p></div>
-            <span className="shrink-0 text-xs text-muted">显示 {cigars.length} 款</span>
+            <div><h2 className="font-display text-lg font-semibold">现货库存</h2><p className="mt-0.5 text-xs text-muted">查看雪茄和配件的可售数量与账面成本。</p></div>
+            <span className="shrink-0 text-xs text-muted">显示 {cigars.length + accessoryRows.length} 款</span>
           </div>
-          <InventoryFilters brands={brandOptions} brandFilter={brandFilter} search={search} onBrandChange={setBrandFilter} onSearchChange={setSearch} onClear={() => { setBrandFilter(''); setSearch(''); }} />
-          {cigars.length === 0
-            ? <div className="px-5 py-10"><EmptyState title={brandFilter || search ? '没有匹配的库存记录' : '暂无库存'} /></div>
-            : <InventoryList cigars={cigars} />}
+          <div role="group" aria-label="商品类型" className="flex gap-1 border-b border-border px-4 py-2">
+            {(Object.entries(stockTypes) as [StockType, string][]).map(([type, label]) => (
+              <button key={type} type="button" aria-pressed={type === stockType} onClick={() => setStockType(type)}
+                className={'rounded px-3 py-1.5 text-sm ' + (type === stockType ? 'bg-accent text-white' : 'text-muted hover:bg-cream')}>{label}</button>
+            ))}
+          </div>
+          <InventoryFilters brands={brandOptions} brandFilter={brandFilter} showBrand={stockType !== 'accessory'} search={search} onBrandChange={setBrandFilter} onSearchChange={setSearch} onClear={() => { setBrandFilter(''); setSearch(''); }} />
+          {cigars.length > 0 && <InventoryList cigars={cigars} />}
+          {accessoryRows.length > 0 && <AccessoryStockList items={accessoryRows} />}
+          {stockType !== 'cigar' && accessories.isPending && <p className="p-4 text-sm text-muted">正在读取配件库存…</p>}
+          {cigars.length === 0 && accessoryRows.length === 0 && (stockType === 'cigar' || accessories.isSuccess) &&
+            <div className="px-5 py-10"><EmptyState title={brandFilter || search ? '没有匹配的库存记录' : '暂无库存'} /></div>}
+          {accessories.isError && <div className="border-t border-border p-4 text-sm">
+            <span role="status" className="text-muted">配件库存加载失败</span>
+            <button type="button" onClick={() => void accessories.refetch()} className="ml-2 text-accent hover:underline">重试</button>
+          </div>}
         </section>
 
         <aside className="grid gap-4">
@@ -128,13 +160,18 @@ export default function InventoryWorkbenchPage() {
   );
 }
 
-function InventoryStats({ data }: { data: InventoryResponse }) {
+function InventoryStats({ data, accessoryCost, accessoriesFailed }: { data: InventoryResponse; accessoryCost: number | null; accessoriesFailed: boolean }) {
   const stats = data.stats;
   const cells = [
     { label: '库存品牌', value: String(stats.brand_count), note: '当前有货品牌' },
     { label: '库存款式', value: String(stats.cigar_count), note: '按雪茄款式合并' },
     { label: '可售现货', value: wholeNumber(stats.total_qty) + ' 支', note: '包含整盒与单支' },
-    { label: '库存账面成本', value: '¥ ' + wholeNumber(stats.total_cost), note: '按实际采购批次汇总', accent: true },
+    {
+      label: '库存账面成本',
+      value: accessoryCost == null ? '—' : '¥ ' + (stats.total_cost + accessoryCost).toLocaleString('zh-CN', { maximumFractionDigits: 2 }),
+      note: accessoryCost == null ? (accessoriesFailed ? '配件库存读取失败' : '正在汇总配件库存') : '含雪茄与配件',
+      accent: true,
+    },
   ];
   return (
     <section data-guide="inventory-stats" className="mb-7 grid grid-cols-2 overflow-hidden rounded-md border border-border bg-white shadow-sm lg:grid-cols-4">
@@ -152,6 +189,7 @@ function InventoryStats({ data }: { data: InventoryResponse }) {
 function InventoryFilters({
   brands,
   brandFilter,
+  showBrand,
   search,
   onBrandChange,
   onSearchChange,
@@ -159,25 +197,61 @@ function InventoryFilters({
 }: {
   brands: Array<{ key: string; name: string; logo_url: string | null }>;
   brandFilter: string;
+  showBrand: boolean;
   search: string;
   onBrandChange: (value: string) => void;
   onSearchChange: (value: string) => void;
   onClear: () => void;
 }) {
   return (
-    <div data-guide="inventory-filters" className="grid gap-2 border-b border-border bg-[#FFFDFA] p-4 sm:grid-cols-[190px_minmax(220px,1fr)_auto]">
-      <select data-guide="inventory-brand-filter" value={brandFilter} onChange={event => onBrandChange(event.target.value)} className="rounded border border-border bg-white px-3 py-2 text-sm outline-none focus:border-gold">
+    <div data-guide="inventory-filters" className={'grid gap-2 border-b border-border bg-[#FFFDFA] p-4 ' + (showBrand ? 'sm:grid-cols-[190px_minmax(220px,1fr)_auto]' : 'sm:grid-cols-[1fr_auto]')}>
+      {showBrand && <select aria-label="雪茄品牌" data-guide="inventory-brand-filter" value={brandFilter} onChange={event => onBrandChange(event.target.value)} className="rounded border border-border bg-white px-3 py-2 text-sm outline-none focus:border-gold">
         <option value="">全部品牌</option>
         {brands.map(brand => <option key={brand.key} value={brand.key}>{brand.name}</option>)}
-      </select>
+      </select>}
       <label className="relative">
         <span className="sr-only">搜索库存</span>
         <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted" />
-        <input data-guide="inventory-search" value={search} onChange={event => onSearchChange(event.target.value)} placeholder="搜索品牌或款式" className="w-full rounded border border-border bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-gold" />
+        <input data-guide="inventory-search" value={search} onChange={event => onSearchChange(event.target.value)} placeholder={showBrand ? '搜索品牌、款式或配件货号' : '搜索中文名、俄文名或货号'} className="w-full rounded border border-border bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-gold" />
       </label>
-      <button type="button" onClick={onClear} disabled={!brandFilter && !search} className="rounded border border-border bg-white px-3 py-2 text-sm hover:border-gold disabled:cursor-not-allowed disabled:opacity-40">清除筛选</button>
+      <button type="button" onClick={onClear} disabled={(!showBrand || !brandFilter) && !search} className="rounded border border-border bg-white px-3 py-2 text-sm hover:border-gold disabled:cursor-not-allowed disabled:opacity-40">清除筛选</button>
     </div>
   );
+}
+
+function AccessoryStockList({ items }: { items: Accessory[] }) {
+  const [viewed, setViewed] = useState<number | null>(null);
+  return <section aria-label="配件库存" className="border-t border-border bg-cream px-3 pb-3">
+    <h3 className="p-3 font-display text-base font-semibold">配件库存</h3>
+    <div className="grid items-start gap-3 sm:grid-cols-2">
+      {Object.entries(accessoryCategories).map(([category, label]) => {
+        const group = items.filter(item => item.category === category);
+        return group.length > 0 && <section key={category} className="overflow-hidden rounded-md border border-border bg-white shadow-sm">
+          <h4 className="border-b border-border bg-[#F5EFE8] px-4 py-2 text-sm font-semibold">{label}</h4>
+          <ul className="divide-y divide-border">
+            {group.map(item => <li key={item.id} className="p-3 text-xs">
+              <div className="flex items-start gap-2">
+              <AccessoryPhoto item={item} />
+              <div className="min-w-0 flex-1">
+                <p className="break-words text-sm font-semibold">{item.name}</p>
+                {item.name_ru && <p className="break-words text-muted">{item.name_ru}</p>}
+                {item.article && <p className="break-words text-muted">货号 {item.article}</p>}
+                <p className="mt-1 text-muted">在手 {item.on_hand_quantity} {item.unit} · 已预留 {item.reserved_quantity} {item.unit}</p>
+              </div>
+              <div className="shrink-0 text-right">
+                <p className="font-semibold">可售 {item.total_stock} {item.unit}</p>
+                <p className="mt-1 text-muted">成本 ¥{item.total_cost.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}</p>
+              </div>
+              </div>
+              <button type="button" className="ml-14 mt-1 py-1 text-accent underline underline-offset-2" aria-expanded={viewed === item.id}
+                onClick={() => setViewed(viewed === item.id ? null : item.id)}>查看毛利与出入库流水</button>
+              {viewed === item.id && <AccessoryHistory viewed={item.id} onClose={() => setViewed(null)} />}
+            </li>)}
+          </ul>
+        </section>;
+      })}
+    </div>
+  </section>;
 }
 
 function InventoryList({ cigars }: { cigars: InventoryItem[] }) {

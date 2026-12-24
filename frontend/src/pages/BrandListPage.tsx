@@ -1,3 +1,4 @@
+import AccessoryCatalog from '../features/accessories/AccessoryCatalog';
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -30,7 +31,10 @@ export default function BrandListPage() {
 
   if (isLoading) return <LoadingState text={text.loadingBrands} />;
   if (error) return <ErrorState message={text.loadError} retryLabel={text.retry} onRetry={() => refetch()} />;
-  if (!data || data.sections.length === 0) return <EmptyState title={text.noBrands} description={text.waitingForData} />;
+  if (!data || data.sections.length === 0) return <>
+    <AccessoryCatalog />
+    <EmptyState title={text.noBrands} description={text.waitingForData} />
+  </>;
 
   const filteredSections = data.sections.map(section => ({
     ...section,
@@ -59,6 +63,8 @@ export default function BrandListPage() {
           />
         </div>
       </div>
+
+      <AccessoryCatalog />
 
       {/* Sections */}
       {filteredSections.length === 0 ? (

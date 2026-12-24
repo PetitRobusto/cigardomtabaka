@@ -10,7 +10,10 @@ import type { PreorderSource, SalesOrder, SalesOrderPayload } from '../../types'
 import PaymentDialog from '../privnote/PaymentDialog';
 import { CustomerAutocomplete } from '../search';
 import { formatCny, validateMoneyInput } from './salesState';
-import { preorderItems, preorderProductName, preorderUnitQuantity, type PreorderSelection } from './preorderState';
+import { AccessoryPhoto } from '../AccessoryPicker';
+import AccessoryPrices from './AccessoryPrices';
+import { accessoryDefaultPrice, saleUnit } from './salesProducts';
+import { preorderItems, preorderPackaging, preorderProductName, preorderUnitQuantity, type PreorderSelection } from './preorderState';
 import PreorderProductSearch from './PreorderProductSearch';
 
 export default function PreorderOrderModal({ purchaseId, onClose, onCreated }: {
@@ -48,7 +51,7 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
   const { customer, selectCustomer, shipping } = useDraftCustomer();
   const book = usePriceBook();
   const [rows, setRows] = useState<PreorderSelection[]>(() => source.items.map(item => ({
-    selected: false, quantity: '1', unitPrice: boxDefault(book, item.cigar_id, item.sale_unit, item.box_size),
+    selected: false, quantity: '1', unitPrice: item.cigar_id == null ? accessoryDefaultPrice(item) : boxDefault(book, item.cigar_id, item.sale_unit, item.box_size),
   })));
   const [transport, setTransport] = useState('0');
   const [note, setNote] = useState('');
@@ -78,16 +81,23 @@ function PreorderForm({ source, busy, error, onSave, onClose }: {
       {!rows.some(row => row.selected) && <p className="text-xs text-muted">搜索并添加采购商品后，填写本次预售数量和售价。</p>}
       {source.items.map((item, index) => {
         if (!rows[index].selected) return null;
-        const unit = item.sale_unit === 'box' ? '盒' : '支';
+        const unit = saleUnit(item);
+        const itemName = preorderProductName(item);
+        const packaging = preorderPackaging(item);
+        const label = item.accessory_id != null ? itemName : `${item.cigar_name} ${item.box_size || '散支'}`;
         const remaining = preorderUnitQuantity(item, item.remaining_quantity);
-        return <section key={`${item.cigar_id}-${item.sale_unit}-${item.box_size}`} className="rounded border border-border p-3">
-          <div className="flex items-start justify-between gap-2 text-sm font-semibold"><span>{preorderProductName(item)}{item.sale_unit === 'box' ? ` · ${item.box_size} 支/盒` : ' · 散支'}</span><button type="button" disabled={busy} aria-label={`移除 ${preorderProductName(item)} ${item.box_size || '散支'}`} onClick={() => update(index, { selected: false })} className="text-xs font-normal text-muted hover:text-accent">移除</button></div>
+        return <section key={`${item.sale_unit}-${item.accessory_id ?? item.cigar_id}-${item.box_size}`} className="rounded border border-border p-3">
+          <div className="flex items-start justify-between gap-2 text-sm font-semibold"><div className="flex items-center gap-2">
+            {item.accessory_id != null && <AccessoryPhoto item={{ ...item, name: itemName }} />}
+            <span>{itemName} · {packaging}</span>
+          </div><button type="button" disabled={busy} aria-label={`移除 ${itemName} ${item.accessory_id != null ? packaging : item.box_size || '散支'}`} onClick={() => update(index, { selected: false })} className="text-xs font-normal text-muted hover:text-accent">移除</button></div>
           <p className="my-2 text-xs leading-relaxed text-muted">采购 {preorderUnitQuantity(item, item.purchase_quantity)} {unit} · 已确认预售 {preorderUnitQuantity(item, item.committed_quantity)} {unit} · 剩余可预售 {remaining} {unit}</p>
           <div className="grid grid-cols-2 gap-3">
-            <label className="text-xs text-muted">本次预售（{unit}）<input aria-label={`${item.cigar_name} ${item.box_size || '散支'} 数量`} type="number" min="1" max={remaining} step="1" value={rows[index].quantity} disabled={!rows[index].selected} onChange={event => update(index, { quantity: event.target.value })} className="mt-1.5 w-full min-w-0 rounded border border-border px-3 py-2 text-sm text-fg disabled:bg-cream" /></label>
-            <div><label className="text-xs text-muted">单价 CNY / {unit}<input aria-label={`${item.cigar_name} ${item.box_size || '散支'} 单价`} type="number" min="0" step="0.01" value={rows[index].unitPrice} disabled={!rows[index].selected} onChange={event => update(index, { unitPrice: event.target.value })} className="mt-1.5 w-full min-w-0 rounded border border-border px-3 py-2 text-sm text-fg disabled:bg-cream" /></label>
-              {item.sale_unit === 'box' && item.box_size && <BoxPrices id={item.cigar_id} size={item.box_size} price={rows[index].unitPrice}
+            <label className="text-xs text-muted">本次预售（{unit}）<input aria-label={`${label} 数量`} type="number" min="1" max={remaining} step="1" value={rows[index].quantity} disabled={!rows[index].selected} onChange={event => update(index, { quantity: event.target.value })} className="mt-1.5 w-full min-w-0 rounded border border-border px-3 py-2 text-sm text-fg disabled:bg-cream" /></label>
+            <div><label className="text-xs text-muted">单价 CNY / {unit}<input aria-label={`${label} 单价`} type="number" min="0" step="0.01" value={rows[index].unitPrice} disabled={!rows[index].selected} onChange={event => update(index, { unitPrice: event.target.value })} className="mt-1.5 w-full min-w-0 rounded border border-border px-3 py-2 text-sm text-fg disabled:bg-cream" /></label>
+              {item.sale_unit === 'box' && item.box_size && item.cigar_id != null && <BoxPrices id={item.cigar_id} size={item.box_size} price={rows[index].unitPrice}
                 change={unitPrice => update(index, { unitPrice })} />}
+              {item.accessory_id != null && <AccessoryPrices item={item} onChange={unitPrice => update(index, { unitPrice })} />}
             </div>
           </div>
         </section>;

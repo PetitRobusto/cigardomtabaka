@@ -1,11 +1,19 @@
 import type { ConfirmedOrderItemInput, PreorderSource, SalesOrder, SalesOrderPayload, SearchCigarResult } from '../../types';
+import type { Accessory } from '../AccessoryPicker';
+import { accessoryDefaultPrice, saleProductName, type AccessoryReferencePrices } from './salesProducts';
 import { cigarSearchDisplayName } from '../../utils/cigarSearchDisplay';
 
-export interface DraftProduct {
+export interface DraftProduct extends AccessoryReferencePrices {
   itemId?: number;
-  cigarId: number;
+  cigarId: number | null;
+  accessoryId?: number;
+  unitLabel?: string;
+  article?: string;
+  sku?: string;
+  thumb_url?: string | null;
+  image_url?: string | null;
   name: string;
-  saleUnit: 'box' | 'stick';
+  saleUnit: 'box' | 'stick' | 'piece';
   boxSize: string;
   quantity: string;
   unitPrice: string;
@@ -28,8 +36,15 @@ export function canEditItems(order: SalesOrder): boolean {
 export function draftProducts(order: SalesOrder): DraftProduct[] {
   return order.items.map(item => ({
     itemId: item.id,
-    cigarId: item.cigar_id, name: cigarSearchDisplayName({ name: item.cigar_name, brand: item.cigar_brand ?? '', brand_cn: item.cigar_brand_cn }),
-    saleUnit: item.sale_unit === 'box' ? 'box' : 'stick',
+    cigarId: item.cigar_id,
+    accessoryId: item.accessory_id ?? undefined,
+    unitLabel: item.unit_label,
+    article: item.article,
+    sku: item.sku,
+    thumb_url: item.thumb_url,
+    image_url: item.image_url,
+    name: item.accessory_id != null ? saleProductName(item) : cigarSearchDisplayName({ name: item.cigar_name, brand: item.cigar_brand ?? '', brand_cn: item.cigar_brand_cn }),
+    saleUnit: item.accessory_id != null ? 'piece' : item.sale_unit === 'box' ? 'box' : 'stick',
     boxSize: String(item.box_size ?? ''),
     quantity: String(item.sale_unit === 'box' ? item.sale_quantity : item.quantity),
     unitPrice: String(item.unit_price),
@@ -49,10 +64,24 @@ export function catalogProduct(cigar: SearchCigarResult): DraftProduct {
     quantity: '1', unitPrice: '', fulfillmentType: 'in_stock' };
 }
 
+export function catalogAccessory(item: Accessory): DraftProduct {
+  return {
+    cigarId: null, accessoryId: item.id, name: item.name, unitLabel: item.unit || '件',
+    article: item.article, sku: item.sku, thumb_url: item.thumb_url, image_url: item.image_url,
+    saleUnit: 'piece', boxSize: '', quantity: '1', unitPrice: accessoryDefaultPrice(item),
+    wholesale_price: item.wholesale_price, retail_price: item.retail_price, fulfillmentType: 'in_stock',
+  };
+}
+
 export function sourceProduct(source: PreorderSource, item: PreorderSource['items'][number]): DraftProduct {
-  return { cigarId: item.cigar_id, name: cigarSearchDisplayName({ name: item.cigar_name, brand: item.cigar_brand ?? '', brand_cn: item.cigar_brand_cn }), saleUnit: item.sale_unit,
-    boxSize: String(item.box_size ?? ''), quantity: '1', unitPrice: '', fulfillmentType: 'preorder',
-    sourceId: source.purchase_order_id, sourceNumber: source.order_number };
+  return {
+    cigarId: item.cigar_id, accessoryId: item.accessory_id ?? undefined, unitLabel: item.unit_label,
+    article: item.article, sku: item.sku, thumb_url: item.thumb_url, image_url: item.image_url,
+    name: item.accessory_id != null ? saleProductName(item) : cigarSearchDisplayName({ name: item.cigar_name, brand: item.cigar_brand ?? '', brand_cn: item.cigar_brand_cn }),
+    saleUnit: item.sale_unit, boxSize: String(item.box_size ?? ''), quantity: '1',
+    unitPrice: accessoryDefaultPrice(item), wholesale_price: item.wholesale_price, retail_price: item.retail_price,
+    fulfillmentType: 'preorder', sourceId: source.purchase_order_id, sourceNumber: source.order_number,
+  };
 }
 
 export function moneyCents(value: string): number | null {
@@ -104,20 +133,30 @@ export function confirmedItems(order: SalesOrder, rows: DraftProduct[]): Confirm
 }
 
 function validatedItems(order: SalesOrder, rows: DraftProduct[]) {
-  const items = rows.map((row, index) => {
+  const items = rows.map((row, index): SalesOrderPayload['items'][number] => {
     const count = positiveInteger(row.quantity);
     const size = row.saleUnit === 'box' ? positiveInteger(row.boxSize) : 1;
     if (count === null || size === null) {
-      throw new Error(`第 ${index + 1} 项：数量和盒规必须是正整数`);
+      throw new Error(`第 ${index + 1} 项：${row.saleUnit === 'box' ? '数量和盒规' : '数量'}必须是正整数`);
     }
     if (count * size > 2_147_483_647) throw new Error('商品数量超出可记录范围');
     const cents = moneyCents(row.unitPrice);
     if (cents === null) throw new Error(`第 ${index + 1} 项：请填写非负、最多两位小数的售价`);
-    return { cigar_id: row.cigarId, sale_unit: row.saleUnit, quantity: count * size,
+    const data = {
+      quantity: count * size,
+      unit_price: (cents / 100).toFixed(2),
+      fulfillment_type: row.fulfillmentType,
+      source_purchase_order_id: row.fulfillmentType === 'preorder' ? row.sourceId : undefined,
+    };
+    if (row.accessoryId != null) {
+      return { ...data, accessory_id: row.accessoryId, sale_unit: 'piece', sale_quantity: count };
+    }
+    if (row.cigarId == null || row.saleUnit === 'piece') throw new Error(`第 ${index + 1} 项：请重新选择商品`);
+    return {
+      ...data, cigar_id: row.cigarId, sale_unit: row.saleUnit,
       sale_quantity: row.saleUnit === 'box' ? count : undefined,
       box_size: row.saleUnit === 'box' ? size : undefined,
-      unit_price: (cents / 100).toFixed(2), fulfillment_type: row.fulfillmentType,
-      source_purchase_order_id: row.fulfillmentType === 'preorder' ? row.sourceId : undefined };
+    };
   });
   if (draftAmounts(order, rows).total === null) throw new Error('订单金额超出可保存范围（含客户人肉费最高 9,999,999,999.99 元）');
   return items;

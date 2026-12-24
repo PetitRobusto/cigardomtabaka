@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import type { MonthlyBusinessRankingRow, MonthlyBusinessReport } from '../../types';
 import { formatSignedCny } from '../sales/salesState';
 import { DonutBreakdown } from './MonthlyReportCharts';
-import { formatCostCny } from './monthlyReportFormat';
+import { formatCostCny, formatSalesUnits } from './monthlyReportFormat';
 
 type RankingGroup = 'brands' | 'products' | 'customers';
 type RankingSort = 'sales_profit_cny' | 'net_sales_revenue_cny' | 'quantity';
@@ -10,23 +10,28 @@ type RankingSort = 'sales_profit_cny' | 'net_sales_revenue_cny' | 'quantity';
 const groupLabels: Record<RankingGroup, string> = { brands: '品牌', products: '商品', customers: '客户' };
 const sortLabels: Record<RankingSort, string> = { sales_profit_cny: '销售利润', net_sales_revenue_cny: '净销售收入', quantity: '销量' };
 
+function rankValue(row: MonthlyBusinessRankingRow, sort: RankingSort) {
+  return sort === 'quantity' ? row.quantity || row.piece_quantity || 0 : Number(row[sort]);
+}
+
 export default function ContributionRankingPanel({ report }: { report: MonthlyBusinessReport }) {
   const [group, setGroup] = useState<RankingGroup>('brands');
   const [sort, setSort] = useState<RankingSort>('sales_profit_cny');
   const [showAll, setShowAll] = useState(false);
   const rows = useMemo(() => [...report.rankings[group]].sort((left, right) => {
-    const difference = Number(right[sort]) - Number(left[sort]);
+    const difference = rankValue(right, sort) - rankValue(left, sort);
     return difference || left.name.localeCompare(right.name, 'zh-CN');
   }), [group, report, sort]);
   const visibleRows = showAll ? rows : rows.slice(0, 6);
-  const maxValue = Math.max(0, ...rows.map(row => Math.abs(Number(row[sort]))));
+  const maxValue = Math.max(0, ...rows.map(row => Math.abs(rankValue(row, sort))));
   const totals = rows.reduce((result, row) => ({
     revenue: result.revenue + Number(row.net_sales_revenue_cny),
     quantity: result.quantity + Number(row.quantity),
+    piece_quantity: result.piece_quantity + (row.piece_quantity ?? 0),
     productCost: result.productCost + Math.abs(Number(row.product_cost_cny)),
     humanCost: result.humanCost + Math.abs(Number(row.human_cost_cny)),
     profit: result.profit + Number(row.sales_profit_cny),
-  }), { revenue: 0, quantity: 0, productCost: 0, humanCost: 0, profit: 0 });
+  }), { revenue: 0, quantity: 0, piece_quantity: 0, productCost: 0, humanCost: 0, profit: 0 });
 
   return (
     <div className="space-y-6">
@@ -63,9 +68,9 @@ export default function ContributionRankingPanel({ report }: { report: MonthlyBu
         <h2 className="font-display text-lg font-semibold">{groupLabels[group]}排行速览</h2>
         <p className="mt-1 text-[11px] text-muted">按{sortLabels[sort]}，精确数值见下方明细</p>
         {rows.length ? <div className="mt-4 space-y-2.5">{rows.slice(0, 6).map(row => {
-          const value = Number(row[sort]);
+          const value = rankValue(row, sort);
           const width = maxValue > 0 ? Math.max(2, Math.abs(value) / maxValue * 100) : 0;
-          return <div key={String(row.key)} className="grid grid-cols-[minmax(90px,140px)_minmax(90px,1fr)_100px] items-center gap-3 text-xs"><span className="truncate">{row.name}</span><span className="h-3.5 overflow-hidden rounded-sm bg-[#F1ECE5]"><span className="block h-full rounded-sm bg-accent/80" style={{ width: `${width}%` }} /></span><span className="text-right font-mono">{sort === 'quantity' ? `${row.quantity} 支` : formatSignedCny(value)}</span></div>;
+          return <div key={String(row.key)} className="grid grid-cols-[minmax(90px,140px)_minmax(90px,1fr)_100px] items-center gap-3 text-xs"><span className="truncate">{row.name}</span><span className="h-3.5 overflow-hidden rounded-sm bg-[#F1ECE5]"><span className="block h-full rounded-sm bg-accent/80" style={{ width: `${width}%` }} /></span><span className="text-right font-mono">{sort === 'quantity' ? formatSalesUnits(row) : formatSignedCny(value)}</span></div>;
         })}</div> : <EmptyRanking group={groupLabels[group]} />}
       </section>
 
@@ -85,7 +90,7 @@ export default function ContributionRankingPanel({ report }: { report: MonthlyBu
             <table className="w-full min-w-[760px] text-xs">
               <thead className="bg-[#FCFBF9] text-muted"><tr><Th>名称</Th><Th numeric>净销售收入</Th><Th numeric>销量</Th><Th numeric>商品成本</Th><Th numeric>人肉成本</Th><Th numeric>销售利润</Th><Th numeric>利润率</Th></tr></thead>
               <tbody>{visibleRows.map(row => <RankingRow key={String(row.key)} row={row} />)}</tbody>
-              <tfoot className="border-t border-border bg-[#FCFBF9] font-semibold"><tr><Td>合计</Td><Td numeric>{formatSignedCny(totals.revenue)}</Td><Td numeric>{totals.quantity} 支</Td><Td numeric>{formatCostCny(totals.productCost)}</Td><Td numeric>{formatCostCny(totals.humanCost)}</Td><Td numeric>{formatSignedCny(totals.profit)}</Td><Td numeric>{totals.revenue > 0 ? `${(totals.profit / totals.revenue * 100).toFixed(1)}%` : '—'}</Td></tr></tfoot>
+              <tfoot className="border-t border-border bg-[#FCFBF9] font-semibold"><tr><Td>合计</Td><Td numeric>{formatSignedCny(totals.revenue)}</Td><Td numeric>{formatSalesUnits(totals)}</Td><Td numeric>{formatCostCny(totals.productCost)}</Td><Td numeric>{formatCostCny(totals.humanCost)}</Td><Td numeric>{formatSignedCny(totals.profit)}</Td><Td numeric>{totals.revenue > 0 ? `${(totals.profit / totals.revenue * 100).toFixed(1)}%` : '—'}</Td></tr></tfoot>
             </table>
           </div>
           {!showAll && rows.length > 6 && <div className="border-t border-border p-3 text-center"><button type="button" onClick={() => setShowAll(true)} className="rounded border border-border bg-white px-4 py-2 text-xs font-semibold hover:border-gold">查看更多（剩余 {rows.length - 6} 条）</button></div>}
@@ -101,7 +106,7 @@ export default function ContributionRankingPanel({ report }: { report: MonthlyBu
 }
 
 function RankingRow({ row }: { row: MonthlyBusinessRankingRow }) {
-  return <tr className="border-t border-border"><Td>{row.name}</Td><Td numeric>{formatSignedCny(row.net_sales_revenue_cny)}</Td><Td numeric>{row.quantity} 支</Td><Td numeric>{formatCostCny(row.product_cost_cny)}</Td><Td numeric>{formatCostCny(row.human_cost_cny)}</Td><Td numeric strong>{formatSignedCny(row.sales_profit_cny)}</Td><Td numeric>{row.sales_profit_rate == null ? '—' : `${(Number(row.sales_profit_rate) * 100).toFixed(1)}%`}</Td></tr>;
+  return <tr className="border-t border-border"><Td>{row.name}</Td><Td numeric>{formatSignedCny(row.net_sales_revenue_cny)}</Td><Td numeric>{formatSalesUnits(row)}</Td><Td numeric>{formatCostCny(row.product_cost_cny)}</Td><Td numeric>{formatCostCny(row.human_cost_cny)}</Td><Td numeric strong>{formatSignedCny(row.sales_profit_cny)}</Td><Td numeric>{row.sales_profit_rate == null ? '—' : `${(Number(row.sales_profit_rate) * 100).toFixed(1)}%`}</Td></tr>;
 }
 
 function Th({ numeric = false, children }: { numeric?: boolean; children: React.ReactNode }) {

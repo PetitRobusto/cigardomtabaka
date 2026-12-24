@@ -21,7 +21,7 @@ def build_inventory_data():
     """从 PurchaseBatch 构建盒装库存结构化数据"""
     batches = list(
         PurchaseBatch.objects
-        .filter(remaining__gt=0)
+        .filter(cigar_id__isnull=False, remaining__gt=0)
         .select_related('cigar', 'purchase_order_item')
         .order_by('cigar__brand', 'cigar__english_name')
     )

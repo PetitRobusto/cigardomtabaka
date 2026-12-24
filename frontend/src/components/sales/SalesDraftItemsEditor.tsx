@@ -3,10 +3,13 @@ import { BoxPrices } from '../../features/pricing/StaffPrices';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiErrorMessage, changeSalesItems, updateSalesOrder } from '../../api';
 import type { SalesOrder } from '../../types';
+import AccessoryPicker, { AccessoryPhoto } from '../AccessoryPicker';
+import AccessoryPrices from './AccessoryPrices';
+import { saleUnit } from './salesProducts';
 import { formatCny } from './salesState';
 import DraftProductPicker from './DraftProductPicker';
 import DraftNavigationGuard from './DraftNavigationGuard';
-import { confirmedItems, draftAmounts, draftGoodsCents, draftItemsPayload, draftProducts, type DraftProduct } from './salesDraftItems';
+import { catalogAccessory, confirmedItems, draftAmounts, draftGoodsCents, draftItemsPayload, draftProducts, type DraftProduct } from './salesDraftItems';
 
 export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStateChange }: {
   order: SalesOrder; onSaved: (order: SalesOrder) => void; onCancel: () => void;
@@ -33,7 +36,8 @@ export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStat
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   const update = (index: number, patch: Partial<DraftProduct>) => setRows(current => current.map((row, i) => i === index ? { ...row, ...patch } : row));
   const selectProduct = (product: DraftProduct) => {
-    const row = { ...product, unitPrice: boxDefault(book, product.cigarId, product.saleUnit, Number(product.boxSize)) };
+    const row = product.cigarId === null ? product
+      : { ...product, unitPrice: boxDefault(book, product.cigarId, product.saleUnit, Number(product.boxSize)) };
     setRows(current => picker === 'add' ? [...current, row] : current.map((item, index) => index === picker ? row : item));
     setPicker(null);
   };
@@ -61,34 +65,44 @@ export default function SalesDraftItemsEditor({ order, onSaved, onCancel, onStat
     <fieldset disabled={busy} className="min-w-0 space-y-3">
       {rows.map((row, index) => {
         const line = draftGoodsCents([row]);
-        const unit = row.saleUnit === 'box' ? '盒' : '支';
+        const unit = saleUnit({ sale_unit: row.saleUnit, unit_label: row.unitLabel });
         return <section key={index} aria-label={`商品 ${index + 1}`} className="grid grid-cols-2 gap-3 rounded border border-border p-3 xl:grid-cols-[minmax(160px,2fr)_minmax(120px,1fr)_80px_100px_90px]">
-          <div className="col-span-2 min-w-0 xl:col-span-1"><strong className="block break-words text-sm">{row.name}</strong>
+          <div className="col-span-2 min-w-0 xl:col-span-1">
+            <div className="flex items-center gap-2">
+              {row.accessoryId != null && <AccessoryPhoto item={row} />}
+              <div><strong className="block break-words text-sm">{row.name}</strong>
+                {row.accessoryId != null && <span className="text-xs text-muted">{row.article || row.sku}</span>}
+              </div>
+            </div>
             <p className="mt-1 text-xs text-muted">{row.fulfillmentType === 'preorder' ? `预售 · ${row.sourceNumber || (row.sourceId ? `采购单 #${row.sourceId}` : '历史预售 · 未关联采购来源')}` : '现货'}</p>
             <div className="mt-2 flex gap-4 text-xs">{!confirmed && <button type="button" onClick={() => setPicker(index)} className="text-accent underline">替换商品</button>}<button type="button" onClick={() => { setRows(current => current.filter((_, i) => i !== index)); setPicker(null); }} className="text-muted">移除</button></div>
           </div>
-          <div className="min-w-0 text-xs text-muted">包装
+          <div className="min-w-0 text-xs text-muted">{row.saleUnit === 'piece' ? '单位' : '包装'}
             {(row.packagingOptions?.length ?? 0) > 1 ? <select aria-label="选择库存规格" value={`${row.saleUnit}:${row.boxSize}`} onChange={event => {
               const packaging = row.packagingOptions?.find(option => `${option.saleUnit}:${option.boxSize}` === event.target.value);
-              if (packaging) update(index, {
+              if (packaging && row.cigarId != null) update(index, {
                 ...packaging, quantity: '1',
                 unitPrice: boxDefault(book, row.cigarId, packaging.saleUnit, Number(packaging.boxSize)),
               });
-            }} className={inputClass}>{row.packagingOptions?.map(option => <option key={`${option.saleUnit}:${option.boxSize}`} value={`${option.saleUnit}:${option.boxSize}`}>{option.saleUnit === 'box' ? `${option.boxSize} 支/盒` : '散支'}</option>)}</select> : <strong className="mt-2 block font-normal text-fg">{row.saleUnit === 'box' ? `${row.boxSize} 支/盒` : '散支'}</strong>}
-            {!confirmed && <span className="mt-1 block">{(row.packagingOptions?.length ?? 0) > 1 ? '按现有库存规格选择' : '换包装请点「替换商品」'}</span>}
+            }} className={inputClass}>{row.packagingOptions?.map(option => <option key={`${option.saleUnit}:${option.boxSize}`} value={`${option.saleUnit}:${option.boxSize}`}>{option.saleUnit === 'box' ? `${option.boxSize} 支/盒` : '散支'}</option>)}</select> : <strong className="mt-2 block font-normal text-fg">{row.saleUnit === 'box' ? `${row.boxSize} 支/盒` : row.saleUnit === 'piece' ? unit : '散支'}</strong>}
+            {!confirmed && row.saleUnit !== 'piece' && <span className="mt-1 block">{(row.packagingOptions?.length ?? 0) > 1 ? '按现有库存规格选择' : '换包装请点「替换商品」'}</span>}
           </div>
           <label className="block min-w-0 text-xs text-muted">数量（{unit}）<input inputMode="numeric" value={row.quantity} onChange={event => update(index, { quantity: event.target.value })} className={inputClass} /></label>
           {confirmed && row.itemId
             ? <div className="text-xs text-muted">单价（元/{unit}）<strong className="mt-3 block font-mono text-fg">{formatCny(Number(row.unitPrice))}</strong></div>
             : <div><label className="block min-w-0 text-xs text-muted">单价（元/{unit}）<input inputMode="decimal" value={row.unitPrice} placeholder="填写售价" onChange={event => update(index, { unitPrice: event.target.value })} className={inputClass} /></label>
-            {row.saleUnit === 'box' && <BoxPrices id={row.cigarId} size={Number(row.boxSize)} price={row.unitPrice}
+            {row.saleUnit === 'box' && row.cigarId != null && <BoxPrices id={row.cigarId} size={Number(row.boxSize)} price={row.unitPrice}
               change={unitPrice => update(index, { unitPrice })} />}
+            {row.saleUnit === 'piece' && <AccessoryPrices item={row} onChange={unitPrice => update(index, { unitPrice })} />}
           </div>}
           <div className="min-w-0 text-xs text-muted">小计<strong className="mt-3 block break-all font-mono text-sm text-fg">{line === null ? '待填写' : formatCny(line / 100)}</strong></div>
         </section>;
       })}
       {!rows.length && <p className="rounded border border-dashed border-border p-4 text-sm text-muted">至少添加一款商品后才能保存。</p>}
-      {picker !== null ? <DraftProductPicker confirmed={confirmed} key={picker} initial={picker === 'add' ? undefined : rows[picker]} disabled={busy} onSelect={selectProduct} onClose={() => setPicker(null)} /> : <button type="button" onClick={() => setPicker('add')} className="rounded border border-border px-3 py-2 text-sm">＋ 添加商品</button>}
+      {picker !== null ? <DraftProductPicker confirmed={confirmed} key={picker} initial={picker === 'add' ? undefined : rows[picker]} disabled={busy} onSelect={selectProduct} onClose={() => setPicker(null)} /> : <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => setPicker('add')} className="rounded border border-border px-3 py-2 text-sm">＋ 添加商品</button>
+        <AccessoryPicker purpose="sale" disabled={busy} onSelect={item => setRows(current => [...current, catalogAccessory(item)])} />
+      </div>}
     </fieldset>
     <footer className="sticky bottom-0 z-10 flex flex-wrap items-end justify-between gap-3 rounded border border-border bg-[#FFFDFA] p-3">
       <div className="space-y-1 text-xs"><p>商品金额 <strong className="font-mono">{goods === null ? '待填写' : formatCny(goods / 100)}</strong> · 客户人肉费 {formatCny((transport ?? 0) / 100)}</p><p>订单合计 <strong className="font-mono text-base">{total === null ? '待填写' : formatCny(total / 100)}</strong> <span role="status" className="text-muted">{dirty ? '未保存' : '未修改'}</span></p></div>

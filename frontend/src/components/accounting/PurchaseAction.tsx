@@ -1,3 +1,4 @@
+import { AccessoryPhoto } from '../AccessoryPicker';
 import DateField from '../DateField';
 import { accountOption } from './accountLabel';
 import { useMemo, useState } from 'react';
@@ -66,8 +67,9 @@ function formatCents(value: bigint): string {
 
 function itemTotal(item: PurchaseOrderAction['items'][number]): string {
   const stickMode = item.purchase_unit === 'stick';
-  const price = decimalCents(stickMode ? item.unit_price_rub_per_stick : item.unit_price_rub_per_box);
-  const quantity = stickMode ? (item.quantity_sticks ?? item.quantity) : item.box_quantity;
+  const accessory = item.accessory_id != null;
+  const price = decimalCents(accessory ? item.unit_price_rub_per_piece : stickMode ? item.unit_price_rub_per_stick : item.unit_price_rub_per_box);
+  const quantity = accessory ? item.quantity : stickMode ? (item.quantity_sticks ?? item.quantity) : item.box_quantity;
   // 待复核的数量不能参与采购总额推算。
   if (price === null || quantity === null || quantity === undefined || !Number.isInteger(quantity) || quantity < 0) return "—";
   return formatCents(price * BigInt(quantity));
@@ -172,12 +174,12 @@ export default function PurchaseAction({
     const input = inputFor(purchase.id);
     const state = stateFor(purchase.id);
     const boxes = purchase.items.reduce<number | null>((sum, item) => {
-      if (item.purchase_unit === 'stick') return sum;
+      if (item.accessory_id != null || item.purchase_unit === 'stick') return sum;
       if (sum === null || item.box_quantity === null || item.box_quantity === undefined || item.packaging_status === 'review_required' || item.review_required) return null;
       return sum + item.box_quantity;
     }, 0);
     const boxesLabel = boxes === null ? '待复核' : `${boxes} 盒`;
-    const packagingReviewRequired = purchase.items.some(item => item.packaging_status === 'review_required' || item.review_required || (item.purchase_unit === 'stick' ? item.quantity_sticks == null && item.quantity == null : item.box_quantity == null));
+    const packagingReviewRequired = purchase.items.some(item => item.accessory_id == null && (item.packaging_status === 'review_required' || item.review_required || (item.purchase_unit === 'stick' ? item.quantity_sticks == null && item.quantity == null : item.box_quantity == null)));
     const accountId = selectActiveAccountId(rubAccounts, input.accountId);
     const calculatedTotal = purchase.items.reduce<bigint | null>((sum, item) => {
       const row = decimalCents(itemTotal(item));
@@ -198,13 +200,18 @@ export default function PurchaseAction({
         <div className="mt-3 divide-y divide-[#E8E0D6]">
           {purchase.items.map((item, index) => (
             <div key={item.id || `${purchase.id}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-              <span>{item.cigar_name || `雪茄 #${item.cigar_id}`}</span>
-              <span className="text-[#8A7E6E]">{item.packaging_status === 'review_required' || item.review_required ? '待复核' : item.purchase_unit === 'stick' ? `${item.quantity_sticks ?? item.quantity ?? '待补'} 支 × ${money(item.unit_price_rub_per_stick, 'RUB')}（按支，到货入散支库存）` : item.box_quantity == null ? '待复核' : `${item.box_quantity} 盒 × ${money(item.unit_price_rub_per_box, 'RUB')}（每盒 ${item.box_size} 支）`}</span>
+              <span className="flex items-center gap-2">
+                {item.accessory_id != null && <AccessoryPhoto item={item} />}
+                {item.name || item.cigar_name || (item.accessory_id != null ? `配件 #${item.accessory_id}` : `雪茄 #${item.cigar_id}`)}
+              </span>
+              <span className="text-[#8A7E6E]">{item.accessory_id != null
+                ? `${item.quantity ?? '待补'} ${item.unit_label || '件'} × ${money(item.unit_price_rub_per_piece, 'RUB')}`
+                : item.packaging_status === 'review_required' || item.review_required ? '待复核' : item.purchase_unit === 'stick' ? `${item.quantity_sticks ?? item.quantity ?? '待补'} 支 × ${money(item.unit_price_rub_per_stick, 'RUB')}（按支，到货入散支库存）` : item.box_quantity == null ? '待复核' : `${item.box_quantity} 盒 × ${money(item.unit_price_rub_per_box, 'RUB')}（每盒 ${item.box_size} 支）`}</span>
             </div>
           ))}
         </div>
         <div className="mt-2 flex flex-wrap gap-3 text-xs text-[#8A7E6E]">
-          <span>canonical 盒数：{boxesLabel}</span>
+          {purchase.items.some(item => item.accessory_id == null) && <span>canonical 盒数：{boxesLabel}</span>}
           <span>付款金额：按采购单 RUB 合计</span>
           {packagingReviewRequired && <span role="status" className="text-[#7A1F2E]">包装待复核，请先核对包装信息再付款或确认到货</span>}
         </div>

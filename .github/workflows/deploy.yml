@@ -118,6 +118,17 @@ jobs:
               sudo -u www-data env DJANGO_DEBUG=False venv/bin/python manage.py migrate cigars 0050 --noinput
             fi
 
+            ACCESSORY_MIGRATION=cigars/migrations/0051_unified_accessories.py
+            if git cat-file -e "$DEPLOY_SHA:$ACCESSORY_MIGRATION" 2>/dev/null && ! git cat-file -e "HEAD:$ACCESSORY_MIGRATION" 2>/dev/null; then
+              DEPLOY_STAGE=expand-accessories
+              if [ -e "$ACCESSORY_MIGRATION" ]; then
+                test "$(git hash-object "$ACCESSORY_MIGRATION")" = "$(git rev-parse "$DEPLOY_SHA:$ACCESSORY_MIGRATION")"
+              else
+                git restore --source="$DEPLOY_SHA" --worktree -- "$ACCESSORY_MIGRATION"
+              fi
+              sudo -u www-data env DJANGO_DEBUG=False venv/bin/python manage.py migrate cigars 0051 --noinput
+            fi
+
             # Keep the old Web process on its cached pages while preparing the
             # new generation. Do not let an old worker load a new renderer.
             DEPLOY_STAGE=pause-storefront-worker

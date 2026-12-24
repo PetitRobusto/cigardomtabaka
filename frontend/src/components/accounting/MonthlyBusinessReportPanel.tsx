@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import type { MonthlyBusinessComparisonMetric, MonthlyBusinessReport, MonthlyReportPostingGroup } from '../../types';
 import { formatCny, formatSignedCny } from '../sales/salesState';
-import { formatCostCny } from './monthlyReportFormat';
+import { formatCostCny, formatSalesUnits } from './monthlyReportFormat';
 
 interface Props {
   report?: MonthlyBusinessReport;
@@ -273,14 +273,14 @@ function CustomerContribution({ rows }: { rows: MonthlyBusinessReport['rankings'
 }
 
 function RankingPreviewCard({ label, rows, totalCount }: { label: string; rows: MonthlyBusinessReport['rankings']['brands']; totalCount: number }) {
-  return <ReportCard><div className="mb-3 flex items-baseline justify-between gap-2"><h3 className="font-display text-base font-semibold">{label}贡献</h3><span className="text-[11px] text-muted">共 {totalCount} 项</span></div>{rows.length ? <div className="divide-y divide-dashed divide-border">{rows.map((row, index) => <div key={String(row.key)} className="grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-2 py-3 first:pt-0 last:pb-0"><span className="font-mono text-xs text-gold">{String(index + 1).padStart(2, '0')}</span><div className="min-w-0"><p className="truncate text-sm font-medium">{row.name}</p><p className="mt-0.5 text-[10px] text-muted">收入 {formatSignedCny(row.net_sales_revenue_cny)} · {row.quantity} 支</p></div><div className="text-right"><p className="font-mono text-sm font-semibold">{formatSignedCny(row.sales_profit_cny)}</p><p className="mt-0.5 font-mono text-[10px] text-muted">{row.sales_profit_rate == null ? '—' : `${(Number(row.sales_profit_rate) * 100).toFixed(1)}%`}</p></div></div>)}</div> : <p className="py-6 text-center text-sm text-muted">暂无{label}贡献数据。</p>}</ReportCard>;
+  return <ReportCard><div className="mb-3 flex items-baseline justify-between gap-2"><h3 className="font-display text-base font-semibold">{label}贡献</h3><span className="text-[11px] text-muted">共 {totalCount} 项</span></div>{rows.length ? <div className="divide-y divide-dashed divide-border">{rows.map((row, index) => <div key={String(row.key)} className="grid grid-cols-[24px_minmax(0,1fr)_auto] items-center gap-2 py-3 first:pt-0 last:pb-0"><span className="font-mono text-xs text-gold">{String(index + 1).padStart(2, '0')}</span><div className="min-w-0"><p className="truncate text-sm font-medium">{row.name}</p><p className="mt-0.5 text-[10px] text-muted">收入 {formatSignedCny(row.net_sales_revenue_cny)} · {formatSalesUnits(row)}</p></div><div className="text-right"><p className="font-mono text-sm font-semibold">{formatSignedCny(row.sales_profit_cny)}</p><p className="mt-0.5 font-mono text-[10px] text-muted">{row.sales_profit_rate == null ? '—' : `${(Number(row.sales_profit_rate) * 100).toFixed(1)}%`}</p></div></div>)}</div> : <p className="py-6 text-center text-sm text-muted">暂无{label}贡献数据。</p>}</ReportCard>;
 }
 
 function InventoryWarnings({ report }: { report: MonthlyBusinessReport }) {
   const warnings = report.inventory.warnings;
   if (warnings.status === 'unavailable') return <p className="mt-4 border-t border-dashed border-border pt-3 text-[11px] text-muted">库存预警：{warnings.reason}</p>;
   if (!warnings.items.length) return <p className="mt-4 border-t border-dashed border-border pt-3 text-[11px] text-success">近 90 天未发现高成本无动销或库存偏高商品。</p>;
-  return <div className="mt-4 border-t border-dashed border-border pt-3"><h3 className="mb-2 text-xs font-semibold text-muted">库存预警</h3><div className="space-y-1.5">{warnings.items.map(item => <div key={item.cigar_id} className="flex flex-wrap justify-between gap-2 rounded bg-orange-50 px-3 py-2 text-xs text-orange-800"><span>{item.name} · {item.warning_type === 'no_movement_90d' ? '90 天无动销' : '预计库存超过 180 天'}</span><span className="font-mono">占用 {formatCostCny(item.inventory_cost_cny)}</span></div>)}</div></div>;
+  return <div className="mt-4 border-t border-dashed border-border pt-3"><h3 className="mb-2 text-xs font-semibold text-muted">库存预警</h3><div className="space-y-1.5">{warnings.items.map(item => <div key={item.cigar_id ?? 'accessory:' + item.accessory_id} className="flex flex-wrap justify-between gap-2 rounded bg-orange-50 px-3 py-2 text-xs text-orange-800"><span>{item.name} · {item.warning_type === 'no_movement_90d' ? '90 天无动销' : '预计库存超过 180 天'}</span><span className="font-mono">占用 {formatCostCny(item.inventory_cost_cny)}</span></div>)}</div></div>;
 }
 
 function MonthlyReportSkeleton() {

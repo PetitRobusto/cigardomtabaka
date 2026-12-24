@@ -1,7 +1,8 @@
 """JSON serializers for accounting action endpoints."""
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
+from cigars.accessories import accessory_fields
 from cigars.constants import BRAND_CN_MAP
 from cigars.packaging import declared_box_sizes
 
@@ -23,7 +24,21 @@ def _purchase_items(order):
     cache = getattr(order, '_prefetched_objects_cache', {})
     if 'items' in cache:
         return sorted(cache['items'], key=lambda item: item.pk)
-    return order.items.select_related('cigar').order_by('id')
+    return order.items.select_related('cigar', 'accessory').prefetch_related('accessory__images').order_by('id')
+
+
+def included_vat_rub(items):
+    # Supplier quotes are gross. Round the included tax per invoice line.
+    total = Decimal('0.00')
+    for item in items:
+        if item.packaging_status == item.PackagingStatus.REVIEW_REQUIRED:
+            return None
+        quantity = item.box_quantity if item.purchase_unit == 'box' else item.quantity
+        price = getattr(item, f'unit_price_rub_per_{item.purchase_unit}')
+        if quantity is None or price is None:
+            return None
+        total += (price * quantity * 22 / 122).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    return total
 
 
 def serialize_purchase_order(order):
@@ -48,6 +63,7 @@ def serialize_purchase_order(order):
                     and item.box_quantity is None
                     and item.unit_price_rub_per_stick is not None
                 )
+                or (item.purchase_unit == 'piece' and item.quantity > 0 and item.unit_price_rub_per_piece is not None)
                 or (
                     item.purchase_unit == item.PurchaseUnit.BOX
                     and item.box_size
@@ -68,6 +84,7 @@ def serialize_purchase_order(order):
         'version': order.version,
         'business_date': order.draft_business_date,
         'rub_total': order.rub_total,
+        **({'included_vat_rub': included_vat_rub(items)} if any(i.accessory_id for i in items) else {}),
         'paid_cny_cost': order.paid_cny_cost,
         'paid_at': order.paid_at,
         'received_at': max(
@@ -80,18 +97,20 @@ def serialize_purchase_order(order):
         'items': [
             {
                 'id': item.pk, 'cigar_id': item.cigar_id,
-                'cigar_name': getattr(item.cigar, 'name', None),
+                **(accessory_fields(item.accessory) if item.accessory_id else {}),
+                'cigar_name': item.accessory.name if item.accessory_id else getattr(item.cigar, 'name', None),
                 'cigar_english_name': getattr(item.cigar, 'english_name', None),
                 'brand': getattr(item.cigar, 'brand', None),
                 'brand_cn': BRAND_CN_MAP.get(getattr(item.cigar, 'brand', ''), ''),
                 'release_type_cn': getattr(item.cigar, 'release_type_cn', None),
                 'is_regular': not bool(getattr(item.cigar, 'release_type', None)),
-                'packaging_sizes': declared_box_sizes(item.cigar.packagings),
+                'packaging_sizes': [] if item.accessory_id else declared_box_sizes(item.cigar.packagings),
                 'purchase_unit': item.purchase_unit,
                 'box_size': item.box_size, 'box_quantity': item.box_quantity,
                 'quantity': item.quantity,
                 'unit_price_rub_per_box': item.unit_price_rub_per_box,
                 'unit_price_rub_per_stick': item.unit_price_rub_per_stick,
+                **({'unit_price_rub_per_piece': item.unit_price_rub_per_piece} if item.accessory_id else {}),
                 'packaging_status': item.packaging_status,
                 'batches': [
                     {

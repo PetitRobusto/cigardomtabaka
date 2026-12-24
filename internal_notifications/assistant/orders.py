@@ -92,12 +92,16 @@ def item_line(order, item):
     shipped = sum(a.quantity for a in allocations if a.status in ('fulfilled', 'returned'))
     reserved = sum(a.quantity for a in allocations if a.status == 'reserved')
     size = item.box_size if item.sale_unit == 'box' else None
-    unit = '盒' if size else '支'
-    cigar = item.cigar
-    name = branded_name(cigar.name or cigar.english_name, cigar.brand)
-    edition = ' · '.join(filter(None, (cigar.release_type_cn or cigar.release_type, cigar.release_name)))
-    if edition:
-        name += f' · {edition}'
+    if item.accessory_id:
+        unit = item.accessory.unit
+        name = f'{item.accessory.name} · {item.accessory.article or item.accessory.sku}'
+    else:
+        unit = '盒' if size else '支'
+        cigar = item.cigar
+        name = branded_name(cigar.name or cigar.english_name, cigar.brand)
+        edition = ' · '.join(filter(None, (cigar.release_type_cn or cigar.release_type, cigar.release_name)))
+        if edition:
+            name += f' · {edition}'
     source = item.source_purchase_order
     if item.fulfillment_type == 'preorder' and source and (
         source.status != PurchaseOrder.Status.RECEIVED or source.deleted_at
@@ -110,7 +114,7 @@ def item_line(order, item):
     if order.payment_status == 'refund_pending':
         state = REFUND
     factor = size or 1
-    return Line((item.cigar_id, size), name, unit, item.quantity // factor, shipped // factor, reserved // factor, state)
+    return Line((item.cigar_id or -item.accessory_id, size), name, unit, item.quantity // factor, shipped // factor, reserved // factor, state)
 
 
 def orders():

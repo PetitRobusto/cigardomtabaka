@@ -27,7 +27,7 @@ from accounting.guards import Day1IncompleteError, require_day1_completed
 from cigars.audit import AgentContext
 from cigars.inventory import InventoryError, receive_stock, reverse_purchase_receipt
 from cigars.models import (
-    Cigar, PurchaseBatch, PurchaseOrder, PurchaseOrderItem, StockMovement,
+    Accessory, same_product, Cigar, PurchaseBatch, PurchaseOrder, PurchaseOrderItem, StockMovement,
     Supplier, User,
 )
 
@@ -132,6 +132,9 @@ def _purchase_item_payload(item):
         'packaging_status': item.packaging_status,
         'legacy_snapshot_status': item.legacy_snapshot_status,
     }
+    if item.accessory_id:
+        payload.update(accessory_id=item.accessory_id, purchase_unit='piece', quantity=item.quantity,
+                       unit_price_rub_per_piece=str(item.unit_price_rub_per_piece))
     if item.purchase_unit == PurchaseOrderItem.PurchaseUnit.STICK:
         payload.update({
             'purchase_unit': item.purchase_unit,
@@ -369,6 +372,9 @@ def _draft_fingerprint_item(row):
         'packaging_status': row['packaging_status'],
         'legacy_snapshot_status': row['legacy_snapshot_status'],
     }
+    if row.get('accessory_id'):
+        payload.update(accessory_id=row['accessory_id'], purchase_unit='piece', quantity=row['sticks'],
+                       unit_price_rub_per_piece=str(row['unit_price_rub_per_piece']))
     if row['purchase_unit'] == PurchaseOrderItem.PurchaseUnit.STICK:
         payload.update({
             'purchase_unit': row['purchase_unit'],
@@ -390,6 +396,28 @@ def _draft_payload(*, items, operator, business_date, expected_version=None,
         if not isinstance(raw, dict):
             raise PurchaseActionError('invalid_items', {'item_index': index, 'item': '必须是对象'})
         try:
+            if raw.get('purchase_unit') == 'piece':
+                if any(raw.get(k) not in (None, '') for k in (
+                        'cigar_id', 'quantity_sticks', 'box_quantity', 'box_size', 'unit_price_rub_per_box',
+                        'unit_price_rub_per_stick', 'unit_price_rub', 'unit_price_cny')):
+                    raise PurchaseActionError('invalid_packaging', {'item_index': index})
+                accessory_id = _positive_int(raw.get('accessory_id'), 'accessory_id')
+                if not Accessory.objects.filter(pk=accessory_id).exists():
+                    raise PurchaseActionError('accessory_not_found', {'item_index': index})
+                units = _draft_integer(raw.get('quantity'), 'quantity') or 0
+                price = raw.get('unit_price_rub_per_piece')
+                price = None if price in (None, '') else _money_decimal(price, 'unit_price_rub_per_piece', nonnegative=True)
+                normalized.append(dict(
+                    accessory_id=accessory_id, cigar_id=None, purchase_unit='piece', sticks=units,
+                    box_size=None, box_quantity=None, unit_price_rub_per_box=None, unit_price_rub_per_stick=None,
+                    unit_price_rub_per_piece=price, unit_price_rub=None, unit_price_cny=None,
+                    rub_subtotal=(price or Decimal('0.00')) * units,
+                    packaging_status='normalized' if units and price is not None else 'review_required',
+                    legacy_snapshot_status='unrepresentable',
+                ))
+                continue
+            if raw.get('accessory_id') is not None or raw.get('unit_price_rub_per_piece') is not None:
+                raise PurchaseActionError('invalid_packaging', {'item_index': index})
             cigar_id = _positive_int(raw.get('cigar_id'), 'cigar_id')
             purchase_unit = _normalise_purchase_unit(raw.get('purchase_unit'))
             box_size = _draft_integer(raw.get('box_size'), 'box_size')
@@ -604,6 +632,8 @@ def _create_locked(*, supplier_id, items, business_date, operator, idempotency_k
         PurchaseOrderItem.objects.create(
             purchase_order=order,
             cigar_id=row['cigar_id'],
+            accessory_id=row.get('accessory_id'),
+            unit_price_rub_per_piece=row.get('unit_price_rub_per_piece'),
             quantity=row['sticks'],
             box_size=row['box_size'],
             box_quantity=row['box_quantity'],
@@ -712,6 +742,8 @@ def update_purchase_order_draft(*, purchase_order_id, items, expected_version,
             PurchaseOrderItem.objects.create(
                 purchase_order=order,
                 cigar_id=row['cigar_id'],
+                accessory_id=row.get('accessory_id'),
+                unit_price_rub_per_piece=row.get('unit_price_rub_per_piece'),
                 quantity=row['sticks'],
                 box_size=row['box_size'],
                 box_quantity=row['box_quantity'],
@@ -829,7 +861,12 @@ def _canonical_order_rows(order):
     for item in order.items.select_related('cigar').order_by('id'):
         if item.packaging_status == PurchaseOrderItem.PackagingStatus.REVIEW_REQUIRED:
             raise PurchaseActionError('packaging_review_required', {'item_id': item.pk})
-        if item.purchase_unit == PurchaseOrderItem.PurchaseUnit.STICK:
+        if item.purchase_unit == PurchaseOrderItem.PurchaseUnit.PIECE:
+            if not item.accessory_id or item.quantity <= 0 or item.unit_price_rub_per_piece is None:
+                raise PurchaseActionError('packaging_review_required', {'item_id': item.pk})
+            quantity = item.quantity
+            subtotal = Decimal(quantity) * item.unit_price_rub_per_piece
+        elif item.purchase_unit == PurchaseOrderItem.PurchaseUnit.STICK:
             if (
                 item.quantity <= 0
                 or item.box_size is not None
@@ -999,16 +1036,16 @@ def _receipt_replay_facts(*, order, transaction_obj, key, business_date, operato
         packaging_valid = (
             batch.box_size is None
             and batch.original_box_quantity == 0
-            and batch.original_stick_quantity == quantity
+            and batch.original_stick_quantity == (0 if item.accessory_id else quantity)
             and batch.physical_box_quantity == 0
             and batch.available_box_quantity == 0
-        ) if item.purchase_unit == PurchaseOrderItem.PurchaseUnit.STICK else (
+        ) if item.purchase_unit in ('stick', 'piece') else (
             batch.box_size == item.box_size
             and batch.original_box_quantity == item.box_quantity
             and batch.original_stick_quantity == 0
         )
         common_valid = (
-            batch.cigar_id == item.cigar_id
+            same_product(batch, item)
             and batch.quantity == quantity
             and batch.original_cost_cny == actual
             and batch.unit_cost_cny == unit_cost
@@ -1033,7 +1070,7 @@ def _receipt_replay_facts(*, order, transaction_obj, key, business_date, operato
             return False
         movement = movements_by_batch[batch.pk][0]
         if not (
-            movement.cigar_id == item.cigar_id
+            same_product(movement, item)
             and movement.quantity == quantity
             and movement.operator_id == operator_id
             and movement.idempotency_key == key

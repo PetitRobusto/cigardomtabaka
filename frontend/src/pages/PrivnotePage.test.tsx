@@ -9,12 +9,17 @@ const mocks = vi.hoisted(() => ({
   createPrivnote: vi.fn(),
   fetchPaymentMethods: vi.fn(),
   fetchQuoteProducts: vi.fn(),
+  fetchAccessories: vi.fn(),
   fetchEligiblePaymentOrders: vi.fn(),
   uploadPrivnoteImage: vi.fn(),
   createPrivnoteQrImage: vi.fn(),
   setMeta: vi.fn(),
 }));
 
+vi.mock("../features/accessories/catalog", async importOriginal => ({
+  ...await importOriginal<typeof import("../features/accessories/catalog")>(),
+  fetchAccessories: mocks.fetchAccessories,
+}));
 vi.mock("../api", () => ({
   createPrivnote: mocks.createPrivnote,
   fetchPaymentMethods: mocks.fetchPaymentMethods,
@@ -87,6 +92,7 @@ beforeEach(() => {
     },
   ]);
   mocks.fetchQuoteProducts.mockReset().mockResolvedValue([]);
+  mocks.fetchAccessories.mockReset().mockResolvedValue([]);
   mocks.uploadPrivnoteImage.mockReset();
   mocks.createPrivnoteQrImage.mockReset().mockResolvedValue("data:image/png;base64,qr");
 });
@@ -220,4 +226,22 @@ it('切回完整目录时不提交仅在定制报价中出现的盒规改价', a
   expect(screen.queryByLabelText('雪茄 25 支报价')).toBeNull();
   await createAndExpectLink();
   expect(mocks.createPrivnote.mock.calls[0][0].has('custom_prices')).toBe(false);
+});
+
+it('配件报价默认关闭，按配件独立编号选择后写入报价请求', async () => {
+  mocks.fetchAccessories.mockResolvedValue([
+    { id: 7, name: '雪茄剪', name_ru: 'Гильотина', sku: 'CUT-7', article: '77', unit: '把', wholesale_price: 45.50, is_active: true },
+    { id: 8, name: '已停用打火机', unit: '件', wholesale_price: 40, is_active: false },
+  ]);
+  renderPage();
+  expect((screen.getByRole('radio', { name: '不展示' }) as HTMLInputElement).checked).toBe(true);
+  expect(mocks.fetchAccessories).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('radio', { name: '选择配件' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /雪茄剪/ }));
+  expect(screen.queryByText('已停用打火机')).toBeNull();
+  await createAndExpectLink();
+  const form = mocks.createPrivnote.mock.calls[0][0] as FormData;
+  expect(form.get('accessory_mode')).toBe('custom');
+  expect(form.get('accessory_ids')).toBe('[7]');
+  expect(form.get('selected_ids')).toBe('[]');
 });

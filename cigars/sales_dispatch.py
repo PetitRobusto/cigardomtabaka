@@ -9,6 +9,7 @@ from accounting.models import FundAccount, LedgerPosting, LedgerTransaction
 from accounting.services import PostingInput, _acquire_sqlite_writer_gate, _post_transaction_once
 from . import inventory
 from .constants import BRAND_CN_MAP
+from .accessories import accessory_fields
 from .models import SalesOrder
 from .preorders import reserve_preorders_for_shipment
 from .receipt_totals import received_amount
@@ -54,12 +55,20 @@ def _shipped(item):
     return sum(a.quantity for a in item.allocations.all() if a.status == "fulfilled")
 
 
+def _line_product(item):
+    if item.accessory_id:
+        return dict(**accessory_fields(item.accessory), brand=item.accessory.get_category_display(),
+                    unit=item.accessory.unit)
+    return dict(brand=BRAND_CN_MAP.get(item.cigar.brand) or item.cigar.brand,
+                name=item.cigar.name or item.cigar.english_name, unit="盒" if item.sale_unit == "box" else "支")
+
+
 def _size(item):
     return item.box_size if item.sale_unit == "box" else 1
 
 
 def _rows(order):
-    items = list(order.items.select_for_update().select_related("cigar").prefetch_related("allocations"))
+    items = list(order.items.select_for_update().select_related("cigar", "accessory").prefetch_related("allocations", "accessory__images"))
     if (not items or sum(i.revenue for i in items) != order.goods_amount_cny
             or order.goods_amount_cny + order.customer_transport_fee_cny != order.amount_due_cny):
         raise OrderServiceError("订单金额与明细不一致，请核对")
@@ -233,9 +242,9 @@ def dispatch(*, order_id, revision, rows, day, operator, context, expense=None, 
         _save_totals(order, previous + goods + fee, order.fifo_cost_cny + result.total_cost_cny, complete)
     batch = _event(order, operator, context, day, goods=str(goods), fee=str(fee), ledger_id=ledger_id,
         charge_before=before, payer=order.transport_payer, order_fee=str(order.customer_transport_fee_cny),
-        single=single, lines=[{"brand": BRAND_CN_MAP.get(items[pk].cigar.brand) or items[pk].cigar.brand,
-            "specification": sales_item_spec(items[pk]), "id": pk, "name": items[pk].cigar.name or items[pk].cigar.english_name,
-            "quantity": qty // _size(items[pk]), "unit": "盒" if items[pk].sale_unit == "box" else "支",
+        single=single, lines=[{**_line_product(items[pk]),
+            "specification": sales_item_spec(items[pk]), "id": pk,
+            "quantity": qty // _size(items[pk]),
             "unit_price": str(items[pk].unit_price), "cost": str(costs[pk])} for pk, qty in selected.items()])
     if not single:
         # 整单一次出库已由 ship_sales_order 通知。分批出库含末批都在这里登记。
@@ -316,7 +325,8 @@ def adjust_remainder(*, order_id, revision, rows, day, operator, context):
         raise OrderServiceError("余货没有变化")
     if order.payment_submissions.filter(status="pending").exists():
         raise OrderServiceError("请先处理待核实的付款凭证")
-    added = [_new_quantity(items[pk], requested[pk]) for pk in changed if requested[pk]]
+    added = [_new_quantity(items[pk], requested[pk], previous_units=pending[pk])
+             for pk in changed if requested[pk]]
     previous_due = order.amount_due_cny
     try:
         inventory.release_order(order=order, item_ids=changed, operator=operator, context=context, note="调整余货")
@@ -361,7 +371,7 @@ def adjust_remainder(*, order_id, revision, rows, day, operator, context):
         if fee > 0:
             ledger_id = _post_income(order, day, operator, context, order.amount_due_cny - fee, 0, fee, 0).pk
         _save_totals(order, order.amount_due_cny, order.fifo_cost_cny, True)
-    summary = "、".join(f"{items[pk].cigar.name or items[pk].cigar.english_name} 余量 {pending[pk]} → {requested[pk]}"
+    summary = "、".join(f"{_line_product(items[pk])['name']} 余量 {pending[pk]} → {requested[pk]}"
                        for pk in changed)
     if complete:
         summary += f"，余货已取消，确认剩余人肉费 ¥{fee:.2f}"

@@ -1,3 +1,4 @@
+import AccessoryCatalog from '../accessories/AccessoryCatalog';
 import { useRef, useState } from 'react';
 import { ChevronRight, History, Plus, Search, X, Boxes, PackageSearch, Tags, CirclePause, Sheet, ReceiptText } from 'lucide-react';
 import PaymentDialog from '../../components/privnote/PaymentDialog';
@@ -131,6 +132,7 @@ export default function PricingTable({ data, demo }: { data: Directory; demo?: D
       </nav>
       {tab === 0 && <button className={action} onClick={() => { setCatalogQuery(''); setAddError(''); setDialog({ kind: 'new' }); }}><Plus size={16} />新增规格</button>}
     </header>
+    {!demo && <AccessoryCatalog />}
     {demo?.(enabled, freightFen, tab, started)}
     {tab === 0 && <>
       <section aria-label="规格统计" className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-4">

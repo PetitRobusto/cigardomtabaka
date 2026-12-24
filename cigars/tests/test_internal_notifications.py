@@ -51,7 +51,8 @@ class BusinessNotificationTest(TestCase):
         message = business.dispatch_message(batch)
         self.assertIn("本次发出 2盒 + 3支", message)
         self.assertIn("高希霸 &lt;经典款&gt;", message)
-        self.assertIn("散支 × 3支", message)
+        self.assertIn("<b>2. 高希霸 &lt;经典款&gt; × 3支</b>\n散支", message)
+        self.assertLess(message.index("本次发出"), message.index("SO-000123"))
         self.assertIn("经办 A&amp;B", message)
         self.assertNotIn("hidden-", message)
 
@@ -71,8 +72,9 @@ class BusinessNotificationTest(TestCase):
         self.assertIn("待出库提醒", message)
         self.assertIn("张 &amp; 李", message)
         self.assertIn("<code>SO-000123</code>", message)
-        self.assertIn("<b>商品明细</b>\n• <b>高希霸 &lt;经典款&gt;</b> ×", message)
-        self.assertIn("2盒（10支/盒）", message)
+        self.assertIn("<b>待发 2盒</b>\n\n<b>1. 高希霸 &lt;经典款&gt; × 2盒</b>\n10支装", message)
+        self.assertLess(message.index("10支装"), message.index("───"))
+        self.assertLess(message.index("───"), message.index("SO-000123"))
         self.assertIn("¥1,234.50", message)
         self.assertEqual(send_mock.call_args.kwargs["reply_markup"]["inline_keyboard"][0][-1]["url"],
                          "https://example.test/sales?order=123")

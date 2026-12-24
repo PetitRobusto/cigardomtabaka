@@ -3,7 +3,7 @@ from cigars.display_names import branded_name
 from cigars.search import CigarSearchEngine
 from privnote.helpers import get_brand_info_map
 from privnote.services.stock_quote import inventory_rows
-from .ui import Screen, paginate
+from .ui import DIVIDER, Screen, paginate
 
 
 def brands(page=0):
@@ -17,17 +17,18 @@ def brands(page=0):
 
 
 def _rows(inventory, labels):
+    n = 0
     for cigar, sizes in inventory:
         name = branded_name(cigar.name or cigar.english_name, cigar.brand, labels[cigar.brand]['name'])
         edition = ' · '.join(filter(None, (cigar.release_type_cn or cigar.release_type, cigar.release_name)))
         if edition:
             name += f' · {edition}'
         for size in sorted(sizes, key=lambda s: s or 0, reverse=True):
+            n += 1
             physical, available = sizes[size]
             unit = '盒' if size else '支'
             spec = f'{size}支装' if size else '散支'
-            yield (f'{name} · {spec}\n在手 {physical}{unit} · 已预留 {physical - available}{unit} '
-                   f'· 可售 {available}{unit}', None)
+            yield f'{n}. {name} · {spec}', (physical, available, unit)
 
 
 def listing(query='', brand=None, page=0):
@@ -40,9 +41,15 @@ def listing(query='', brand=None, page=0):
     labels = get_brand_info_map({c.brand for c, _ in inventory})
     rows, page, count = paginate(_rows(inventory, labels), page, 6)
     scope = query or (labels[brand]['name'] if brand in labels else brand) or '全部品牌'
-    body = '\n\n'.join(text for text, _ in rows) or '暂无匹配库存'
-    screen = Screen(f'🔒 内部库存 · {scope} · {len(inventory)} 款\n'
-                    f'按名称或简称查库存，例如 /stock D4\n\n{body}', private=True)
+    screen = Screen('', private=True).formatted(f'🔒 内部库存 · {scope} · {len(inventory)} 款')
+    screen.text += '\n按名称或简称查库存，例如 /stock D4'
+    if not rows:
+        screen.text += '\n\n暂无匹配库存'
+    for index, (name, (physical, available, unit)) in enumerate(rows):
+        screen.text += f'\n{DIVIDER}\n\n' if index else '\n\n'
+        screen.formatted(name)
+        screen.text += f'\n在手 {physical}{unit} · 已预留 {physical - available}{unit} · '
+        screen.formatted(f'可售 {available}{unit}')
     route = ('stock', query, brand)
     screen.pages(page, count, route)
     screen.row(('选择品牌', ('stock_brands',)), ('全部库存', ('stock',)))

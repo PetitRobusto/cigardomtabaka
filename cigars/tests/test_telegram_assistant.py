@@ -148,7 +148,7 @@ class TelegramAssistantTests(TestCase):
         base, ship = self.prepare_dispatch()
         order = SalesOrder.objects.get()
         self.message('/pending')
-        self.click(button(self.api.call_args.kwargs, order.order_number), ephemeral_message_id=75)
+        self.click(button(self.api.call_args.kwargs, '1. 接口客户'), ephemeral_message_id=75)
         empty = self.api.call_args.kwargs
         self.assertIn('暂无收货地址', empty['text'])
         self.assertNotIn('copy_text', str(empty))
@@ -358,12 +358,27 @@ class TelegramAssistantTests(TestCase):
             confirm_sales_order(sales_order_id=order.pk, operator=self.operator)
         self.assertEqual(orders.pending_counts(), (2, 0))
         text = orders.pending().text
-        self.assertLess(text.index(f'\n{one.pk} '), text.index(f'\n{two.pk} '))
+        self.assertLess(text.index('1. 散客  ·  1盒 + 2支'), text.index('2. 散客  ·  2支'))
+        self.assertIn(one.order_number, text)
+        self.assertIn(two.order_number, text)
+        self.assertNotIn('SO-', str(orders.pending().rows))
+        self.assertIn('───', text)
+        self.assertIn('25支装', text)
+        self.assertIn('散支', text)
         self.assertIn('待到货', text)
         self.assertIn('未发 1盒 + 4支', text)
         self.assertNotIn('备货', text)
         self.assertNotIn('可发', text)
         self.assertIn('未发 4支 · 已预留 4支', orders.pending('sku').text)
+
+    def test_quote_includes_long_brand_headings_in_page_limit(self):
+        groups = [dict(brand_cn=str(n) + '牌' * 99, items=[dict(name='品' * 167, box_size=25,
+                       box_price=100, available_boxes=1)]) for n in range(10)]
+        with patch.object(catalog, 'live_quote', return_value={'brand_groups': groups}):
+            pages = [catalog.quote('w', page=n).text for n in range(2)]
+        self.assertIn('第 1/2 页', pages[0])
+        self.assertTrue(all(len(text) <= 4096 for text in pages))
+        self.assertEqual(''.join(pages).count('可售 1盒'), 10)
 
     def test_first_page_brand_filter_and_forwardable_quote(self):
         for size in range(10, 22):
@@ -616,7 +631,17 @@ class TelegramAssistantTests(TestCase):
         payload = self.api.call_args.kwargs
         self.assertIn('12/02 01:15', payload['text'])
         self.assertEqual(payload['entities'][0]['type'], 'pre')
-        self.assertIn('12/02 04:30', orders.pending().text)
+        pending = orders.pending()
+        self.assertIn('12/02 04:30', pending.text)
+        encoded = pending.text.encode('utf-16-le')
+        self.assertEqual([e['type'] for e in pending.entities], ['bold', 'bold', 'pre'])
+        for entity, start in zip(pending.entities, ['🚚 待发货', '1. 客户👍<示例>', '商品'], strict=True):
+            offset = entity['offset'] * 2
+            block = encoded[offset:offset + entity['length'] * 2].decode('utf-16-le')
+            self.assertTrue(block.startswith(start))
+        self.assertIn('3盒', block)
+        self.assertIn('接口雪茄', block)
+        self.assertNotIn('未发货', block)
         detail = orders.detail(SalesOrder.objects.get().pk)
         self.assertIn('下单 2026-12-02 01:15', detail.text)
         self.assertIn('确认 2026-12-02 04:30', detail.text)
@@ -626,6 +651,19 @@ class TelegramAssistantTests(TestCase):
             offset = entity['offset'] * 2
             block = encoded[offset:offset + entity['length'] * 2].decode('utf-16-le')
             self.assertTrue(block.startswith(start))
+
+    def test_pending_limits_long_names_without_losing_quantity_or_edition(self):
+        self.prepare_dispatch()
+        SalesOrder.objects.update(customer_name='老客\n' + '甲' * 4200)
+        Cigar.objects.filter(pk=self.cigar.pk).update(name='雪茄' * 70, release_type_cn='限量版', release_name='2025')
+        listing = orders.pending()
+        detail = orders.detail(SalesOrder.objects.get().pk, tab='remaining')
+        for screen in (listing, detail, orders.pending('sku')):
+            self.assertLessEqual(len(screen.text), 4096)
+            self.assertIn('3盒', screen.text)
+        self.assertNotIn('老客\n', listing.text)
+        self.assertIn('限量版 · 2025 × 3盒', detail.text)
+        self.assertIn('限量版 · 2025', orders.pending('sku').text)
 
     def test_both_pending_routes_open_remaining_items_and_refresh_after_completion(self):
         base, payload = self.prepare_dispatch()
@@ -638,9 +676,15 @@ class TelegramAssistantTests(TestCase):
             return self.api.call_args.kwargs['text']
 
         self.message('/pending', ephemeral_message_id=71)
-        first = tap(order.order_number)
+        listing = self.api.call_args.kwargs
+        self.assertNotIn(order.order_number, str(listing))
+        self.assertIn('接口雪茄', listing['text'])
+        self.assertIn('25支装', listing['text'])
+        self.assertNotIn('3盒', listing['text'])
+        first = tap('1. 接口客户 · 2盒')
         self.assertIn('待发商品', first)
-        self.assertIn('接口雪茄 · 25支装 · 未发 2盒', first)
+        self.assertIn('接口雪茄 × 2盒\n25支装 · 已预留 2盒', first)
+        self.assertLess(first.index('接口雪茄'), first.index(order.order_number))
         self.assertNotIn('订单总额', first)
         self.assertNotIn('3盒', first)
         self.assertIn('订单总额', tap('订单概览'))
@@ -648,9 +692,9 @@ class TelegramAssistantTests(TestCase):
         tap('返回待发货')
         tap('按商品汇总')
         breakdown = tap('1.')
-        self.assertEqual(tap(order.order_number), first)
+        self.assertEqual(tap('接口客户 × 2盒'), first)
         self.assertEqual(tap('返回待发货'), breakdown)
-        tap(order.order_number)
+        tap('接口客户 × 2盒')
         payload['expected_revision'] = partial['price_revision']
         payload['items'][0]['quantity'] = 2
         self.assertEqual(self.request('post', base+'dispatch/', payload, 'last').status_code, 200)
@@ -667,11 +711,11 @@ class TelegramAssistantTests(TestCase):
         partial = SalesOrder.objects.get()
         self.create_batch(quantity=14)
         fresh = []
-        for _ in range(6):
-            order = create_sales_order_draft(items=self.body()['items'], operator=self.operator)
+        for i in range(6):
+            order = create_sales_order_draft(items=self.body()['items'], operator=self.operator, customer_name=f'新客{i}')
             confirm_sales_order(sales_order_id=order.pk, operator=self.operator)
             fresh.append(order)
-        draft = create_sales_order_draft(items=self.body()['items'], operator=self.operator)
+        create_sales_order_draft(items=self.body()['items'], operator=self.operator, customer_name='草稿客户')
 
         def tap(label):
             self.click(button(self.api.call_args.kwargs, label), ephemeral_message_id=75)
@@ -687,21 +731,23 @@ class TelegramAssistantTests(TestCase):
         listing = tap('全部待发货')
         self.assertIn('第 1/2 页', listing['text'])
         self.assertIn('未发 2盒 + 12支', listing['text'])
-        self.assertIn(fresh[-1].order_number, str(listing['reply_markup']))
-        self.assertNotIn(draft.order_number, str(listing['reply_markup']))
-        self.assertNotIn(partial.order_number, str(listing['reply_markup']))
-        self.assertIn(partial.order_number, str(tap('下一页')['reply_markup']))
+        self.assertIn('1. 新客5', str(listing['reply_markup']))
+        self.assertNotIn('草稿客户', str(listing))
+        self.assertNotIn(partial.customer_name, str(listing))
+        self.assertIn('7. 接口客户', str(tap('下一页')['reply_markup']))
         self.assertIn('未发货 · 6 单', tap('未发货')['text'])
         second = tap('下一页')
-        self.assertNotIn(partial.order_number, str(second['reply_markup']))
-        self.assertIn('未发 2支', tap(fresh[0].order_number)['text'])
+        self.assertNotIn(partial.customer_name, str(second))
+        detail = tap('6. 新客0')['text']
+        self.assertIn('未发 2支', detail)
+        self.assertIn(fresh[0].order_number, detail)
         self.assertEqual(tap('返回待发货')['text'], second['text'])
         self.assertEqual(tap('刷新')['text'], second['text'])
         self.assertIn('员工工作台', tap('主菜单')['text'])
         remaining = tap('部分发货')
         self.assertIn('部分发货 · 1 单 · 未发 2盒', remaining['text'])
-        self.assertIn(partial.order_number, str(remaining['reply_markup']))
-        self.assertNotIn(fresh[0].order_number, str(remaining['reply_markup']))
+        self.assertIn(partial.customer_name, str(remaining['reply_markup']))
+        self.assertNotIn('新客', str(remaining))
 
     def test_pending_filters_finished_lines_and_excludes_nonconfirmed_orders(self):
         self.prepare_dispatch()
@@ -732,10 +778,12 @@ class TelegramAssistantTests(TestCase):
 
         self.message('/pending', ephemeral_message_id=71)
         listing = self.api.call_args.kwargs['text']
-        first = tap(order.order_number)
+        self.assertIn('另有 4 项', listing)
+        first = tap('1. 散客')
         second = tap('下一页')
         self.assertIn('第 2/2 页', second)
         self.assertIn('待发商品 · 未发 7盒', second)
+        self.assertIn('7. ', second)
         for size in range(10, 17):
             self.assertEqual((first + second).count(f'{size}支装'), 1)
         self.assertEqual(tap('刷新'), second)
@@ -768,7 +816,9 @@ class TelegramAssistantTests(TestCase):
             self.assertIn('部分发货' if left else '全部发完', text)
             self.assertIn(f'本次发出 {units}盒', text)
             self.assertIn('接口雪茄', text)
-            self.assertIn(f'25 支/盒 × {units}盒', text)
+            self.assertIn('25支装', text)
+            self.assertIn(f'接口雪茄 × {units}盒</b>', text)
+            self.assertLess(text.index('接口雪茄'), text.index(order.order_number))
             self.assertNotIn('× 5盒', text)
             self.assertNotIn('成本', text)
             if left:

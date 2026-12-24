@@ -5,7 +5,7 @@ from django.conf import settings
 
 from privnote.helpers import get_brand_info_map, privnote_public_url
 from privnote.services.stock_quote import DURATIONS, TIERS, create_stock_quote, inventory_rows, live_quote
-from .ui import Screen, money, paginate
+from .ui import DIVIDER, Screen, money, paginate
 
 
 @dataclass(frozen=True)
@@ -73,28 +73,31 @@ def _price(value):
 
 
 def _quote_rows(data):
+    n = 0
     for group in data['brand_groups']:
         for item in group['items']:
+            n += 1
             if size := item['box_size']:
                 label = f"{size}支装 · {_price(item['box_price'])}/盒 · 可售 {item['available_boxes']}盒"
             else:
                 label = f"散支 · 询价 · 可售 {item['available_sticks']}支"
-            yield f"{item['name']} · {label}", group['brand_cn']
+            yield f"{n}. {item['name']}\n{label}", group['brand_cn']
 
 
 def quote(tier, brand=None, page=0):
     data = live_quote(tier, brand, images=False)
-    rows, page, count = paginate(_quote_rows(data), page)
-    lines = [f'现货{TIERS[tier]}价 · 人民币 · 运费另计']
+    # Each item can start a new brand section, including after a page break.
+    rows, page, count = paginate(_quote_rows(data), page, heading_size=lambda name: len(name) + len(DIVIDER) + 4)
+    screen = Screen('').formatted(f'现货{TIERS[tier]}价 · 人民币 · 运费另计')
     last = None
     for text, name in rows:
         if last != name:
-            lines.append(f'\n【{name}】')
+            screen.text += f'\n{DIVIDER}\n'
+            screen.formatted(f'【{name}】')
             last = name
-        lines.append(text)
+        screen.text += f'\n\n{text}'
     if not rows:
-        lines.append('暂无可售现货')
-    screen = Screen('\n'.join(lines))
+        screen.text += '\n暂无可售现货'
     route = ('quote', tier, brand)
     screen.pages(page, count, route)
     screen.row(('🔄 刷新', (*route, page)), ('生成完整链接', ('link', Options(tier, brand))))

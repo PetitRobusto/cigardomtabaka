@@ -13,7 +13,7 @@ from accounting.business_time import moscow_business_date
 from cigars.display_names import branded_name
 from cigars.receipt_totals import received_amount
 from .assistant.orders import customer, fulfillment, item_line, order_time, payment, quantities
-from .assistant.ui import notification_buttons
+from .assistant.ui import DIVIDER, notification_buttons
 from .transport import dispatch, send_evidence_image, send_text
 
 
@@ -41,21 +41,33 @@ def _operator_name(operator) -> str:
         return "未知"
 
 
-def _item_lines(items) -> list[str]:
-    lines = []
-    values = list(items)
-    for item in values[:20]:
+def _item_lines(items):
+    for item in items:
         cigar = getattr(item, "cigar", None)
         name = getattr(cigar, "name", "") or getattr(cigar, "english_name", "") or f"商品#{item.cigar_id}"
         name = branded_name(name, getattr(cigar, "brand", ""))
         if item.sale_unit == "box" and item.sale_quantity and item.box_size:
-            amount = f"{item.sale_quantity}盒（{item.box_size}支/盒）"
+            yield name, f"{item.box_size}支装", item.sale_quantity, "盒"
         else:
-            amount = f"{item.quantity}支"
-        lines.append(f"• <b>{_value(name)}</b> × {_value(amount)}")
-    if len(values) > 20:
-        lines.append(f"• 另有 {len(values) - 20} 项")
-    return lines
+            yield name, "散支", item.quantity, "支"
+
+
+def _shipment(title, customer_name, action, items, footer):
+    totals = Counter()
+    for _, _, quantity, unit in items:
+        totals[unit] += quantity
+    header = f"{title} · <b>{_value(customer_name, max_chars=100)}</b>"
+    if items:
+        header += f"\n<b>{action} {quantities(totals)}</b>"
+    message = header
+    footer = f"\n{DIVIDER}\n\n{footer}"
+    for n, (name, spec, quantity, unit) in enumerate(items, 1):
+        row = f"\n\n<b>{n}. {_value(name)} × {quantity}{_value(unit)}</b>\n{_value(spec)}"
+        if n > 20 or len(message + row + footer) > 3900:
+            message += f"\n\n另有 {len(items) - n + 1} 项，商品明细较长，请在网站查看"
+            break
+        message += row
+    return message + footer
 
 
 def _order_snapshot(order, operator, *, items=None, account_name="", amount=None, reason="", business_date=None):
@@ -83,27 +95,22 @@ def _render_order(kind: str, snapshot: dict) -> str:
         "received": "💰 <b>收款成功</b>",
         "cancelled": "🛑 <b>订单已取消 · 停止发货</b>",
     }
-    lines = [
-        f"{titles[kind]} · <code>{_value(snapshot['order_number'])}</code>",
-        f"下单 {snapshot['created']}（莫斯科）",
-        f"{_value(snapshot['customer_name'], max_chars=100)} · {_value(snapshot['progress'])}",
-    ]
-    details = ""
+    reference = f"<code>{_value(snapshot['order_number'])}</code> · 下单 {snapshot['created']}（莫斯科）"
+    footer = f"业务日 {snapshot['day']} · 经办 {_value(snapshot['operator'], max_chars=100)}"
+    if kind in ('waiting_shipment', 'shipped'):
+        action = '待发' if kind == 'waiting_shipment' else '本次发出'
+        return _shipment(titles[kind], snapshot['customer_name'], action, snapshot['items'], '\n'.join([
+            _value(snapshot['progress']),
+            f"应收 {_money(snapshot['amount_due'])} · 累计实收 {_money(snapshot['paid'])}",
+            '', reference, footer,
+        ]))
+    lines = [f"{titles[kind]} · {_value(snapshot['customer_name'], max_chars=100)}", ""]
     if kind == "received":
         lines.append(f"本次实收 <b>{_money(snapshot['amount'])}</b> · 入账账户 {_value(snapshot['account_name'], max_chars=100)}")
         lines.append(f"累计实收 {_money(snapshot['paid'])} / 应收 {_money(snapshot['amount_due'])}")
     elif kind == "cancelled":
         lines.append("已释放预留" + (f" · 取消原因 {_value(snapshot['reason'], max_chars=160)}" if snapshot['reason'] else ""))
-    else:
-        lines.append(f"应收 <b>{_money(snapshot['amount_due'])}</b> · 累计实收 {_money(snapshot['paid'])}")
-        if snapshot["items"]:
-            details = "\n".join(["<b>商品明细</b>", *snapshot["items"]])
-    header = "\n".join(lines)
-    footer = f"{snapshot['day']} · 经办 {_value(snapshot['operator'], max_chars=100)}"
-    message = "\n\n".join(section for section in (header, details, footer) if section)
-    if len(message) <= 4000:
-        return message
-    return "\n\n".join([header, "商品明细较长，请在网站查看", footer])
+    return '\n'.join([*lines, _value(snapshot['progress']), DIVIDER, '', reference, footer])
 
 
 def _after_commit(job, chat_id: str) -> None:
@@ -119,32 +126,31 @@ def _schedule_message(order, message, *, waiting_shipment=False):
 def dispatch_message(batch):
     """Use the event for this shipment and fresh allocations for the remaining units."""
     order = batch.sales_order
-    sent, remaining = Counter(), Counter()
+    remaining = Counter()
     details = []
     for row in batch.metadata["lines"]:
-        sent[row["unit"]] += row["quantity"]
         name = branded_name(row["name"], row["brand"])
-        details.append(f'• <b>{_value(name)}</b> · {_value(row["specification"])} × {row["quantity"]}{_value(row["unit"])}')
+        # sales_item_spec ends with packaging. Keep the full dimensions in shipment history.
+        spec = row["specification"]
+        package = spec.rsplit(" · ", 1)[-1]
+        if package == "散支" or package.endswith(" 支/盒"):
+            spec = package.replace(" 支/盒", "支装")
+        details.append((name, spec, row["quantity"], row["unit"]))
     if order.fulfillment_status == "confirmed":
         for item in order.items.select_related("cigar", "source_purchase_order").prefetch_related("allocations"):
             line = item_line(order, item)
             if line.left > 0:
                 remaining[line.unit] += line.left
     title = "部分发货" if remaining else "全部发完"
-    progress = f"<b>本次发出 {quantities(sent)}</b>"
+    footer = []
     if remaining:
-        progress += f" · 剩余待发 {quantities(remaining)}"
-    header = "\n".join([
-        f"🚚 <b>{title}</b> · <code>{_value(order.order_number)}</code>",
-        f"出库 {order_time(batch)}（莫斯科）",
-        f"{_value(customer(order), max_chars=100)} · {_value(payment(order))}",
-        progress,
+        footer.append(f"<b>剩余待发 {quantities(remaining)}</b>")
+    footer.extend([
+        _value(payment(order)), "",
+        f"<code>{_value(order.order_number)}</code> · 出库 {order_time(batch)}（莫斯科）",
+        f'业务日 {_value(batch.metadata["business_date"])} · 经办 {_value(batch.operator.display_name, max_chars=100)}',
     ])
-    footer = f'业务日 {_value(batch.metadata["business_date"])} · 经办 {_value(batch.operator.display_name, max_chars=100)}'
-    message = "\n".join([header, *details, footer])
-    if len(message) > 4000:
-        return "\n".join([header, "商品明细较长，请点「查看订单」查看出库记录", footer])
-    return message
+    return _shipment(f"🚚 <b>{title}</b>", customer(order), "本次发出", details, "\n".join(footer))
 
 
 def schedule_dispatch_notification(batch):

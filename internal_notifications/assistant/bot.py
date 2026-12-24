@@ -11,7 +11,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from accounting.business_time import MOSCOW_TIME_ZONE
 from cigars.models import User
 from . import catalog, orders, stock
-from .ui import CopyText, Screen, group_entry, notification_action
+from .ui import DIVIDER, CopyText, Screen, group_entry, notification_action
 
 GROUP_IDLE_SECONDS = 120
 
@@ -35,12 +35,12 @@ ROUTES = {
 def menu():
     unshipped, partial = orders.pending_counts()
     total = unshipped + partial
-    summary = (f'🚚 待发货 {total} 单\n未发货 {unshipped} 单  ·  部分发货 {partial} 单'
-               if total else '当前没有待发货订单')
     updated = timezone.localtime(timezone.now(), MOSCOW_TIME_ZONE)
-    title = 'CDM 助手 · 员工工作台'
-    screen = Screen(f'{title}\n莫斯科时间 {updated:%m/%d %H:%M}\n\n{summary}', private=True)
-    screen.entities.append({'type': 'bold', 'offset': 0, 'length': len(title)})
+    screen = Screen('', private=True).formatted('CDM 助手 · 员工工作台')
+    screen.text += f'\n莫斯科时间 {updated:%m/%d %H:%M}\n{DIVIDER}\n\n'
+    screen.formatted(f'🚚 待发货 {total} 单' if total else '当前没有待发货订单')
+    if total:
+        screen.text += f'\n未发货 {unshipped} 单  ·  部分发货 {partial} 单'
     screen.row(('🚚 全部待发货', ('pending',)), ('📦 按商品汇总', ('pending', 'sku')))
     screen.row(('查看未发货', ('pending', 'unshipped')), ('查看部分发货', ('pending', 'partial')))
     screen.row(('📋 查看订单', ('recent',)), ('🔎 按单号查询', ('ask', 'order')))

@@ -6,6 +6,26 @@ from unicodedata import east_asian_width
 from django.conf import settings
 from django.utils.crypto import constant_time_compare, salted_hmac
 
+DIVIDER = '────────────────'
+
+
+def _width(value):
+    return sum(2 if east_asian_width(ch) in ('F', 'W') else 1 for ch in value)
+
+
+def _wrap(value, width):
+    while _width(value) > width:
+        end = width
+        while _width(value[:end]) > width:
+            end -= 1
+        # Prefer a word boundary between brand and model when possible.
+        space = value.rfind(' ', 0, end + 1)
+        if space > 0 and _width(value[:space]) >= width // 2:
+            end = space
+        yield value[:end]
+        value = value[end:].lstrip()
+    yield value
+
 
 def money(value):
     amount = Decimal(value)
@@ -90,26 +110,36 @@ class Screen:
     prompt: str = ''
     entities: list = field(default_factory=list)
 
-    def table(self, headers, rows):
-        """Telegram preformatted columns, with entity ranges in UTF-16 units."""
-        def width(value):
-            return sum(2 if east_asian_width(ch) in ('F', 'W') else 1 for ch in value)
+    def formatted(self, text, kind='bold'):
+        """Telegram entity offsets and lengths count UTF-16 code units."""
+        self.entities.append({'type': kind, 'offset': len(self.text.encode('utf-16-le')) // 2,
+                              'length': len(text.encode('utf-16-le')) // 2})
+        self.text += text
+        return self
 
-        cells = [headers, *rows]
-        widths = [max(map(width, column)) for column in zip(*cells)]
+    def table(self, headers, rows, *, wrap_first=None):
+        cells = [headers]
+        for row in rows:
+            if wrap_first:
+                parts = iter(_wrap(' '.join(row[0].split()), wrap_first))
+                cells.append((next(parts), *row[1:]))
+                cells.extend((part, *([''] * (len(row) - 1))) for part in parts)
+            else:
+                cells.append(row)
+        widths = [max(map(_width, column)) for column in zip(*cells)]
+        if wrap_first:
+            widths[0] = wrap_first
         lines = []
-        for row in cells:
+        for index, row in enumerate(cells):
             line = []
             for i, value in enumerate(row):
-                padding = ' ' * (widths[i] - width(value))
+                padding = ' ' * (widths[i] - _width(value))
                 line.append(value + padding if i == 0 else padding + value)
-            lines.append('  '.join(line))
-        block = '\n'.join(lines)
-        self.text += '\n\n'
-        self.entities.append({'type': 'pre', 'offset': len(self.text.encode('utf-16-le')) // 2,
-                              'length': len(block.encode('utf-16-le')) // 2})
-        self.text += block
-        return self
+            lines.append('  '.join(line).rstrip())
+            if index == 0:
+                lines.append('  '.join('-' * width for width in widths))
+        self.text += '\n'
+        return self.formatted('\n'.join(lines), 'pre')
 
     def row(self, *buttons):
         if buttons:
@@ -128,16 +158,17 @@ class Screen:
         return self
 
 
-def paginate(rows, page, limit=10):
+def paginate(rows, page, limit=10, *, heading_size=None):
     """Keep each block and its associated button together; leave space for headings."""
     pages = [[]]
     length = 0
     for text, target in rows:
-        if len(pages[-1]) == limit or length + len(text) + 2 > 3000:
+        size = len(text) + 2 + (heading_size(target) if heading_size else 0)
+        if pages[-1] and (len(pages[-1]) == limit or length + size > 3000):
             pages.append([])
             length = 0
         pages[-1].append((text, target))
-        length += len(text) + 2
+        length += size
     page = min(page, len(pages) - 1)
     return pages[page], page, len(pages)
 

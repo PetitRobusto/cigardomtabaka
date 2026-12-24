@@ -118,7 +118,6 @@ export interface CigarListItem {
   release_type_cn?: string;
   sources: {
     source_id: number;
-    product_name?: string;
     source_name: string;
     source_short_name?: string;
     source_slug: string;

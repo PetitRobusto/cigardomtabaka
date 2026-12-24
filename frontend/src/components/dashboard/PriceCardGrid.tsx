@@ -4,11 +4,10 @@ import type { CigarListItem } from '../../types';
 
 interface PriceCardGridProps {
   cigars: CigarListItem[];
-  singleSource?: boolean;
   onCardClick: (cigar: CigarListItem) => void;
 }
 
-export function PriceCardGrid({ cigars, singleSource, onCardClick }: PriceCardGridProps) {
+export function PriceCardGrid({ cigars, onCardClick }: PriceCardGridProps) {
   return (
     <motion.div
       data-guide="prices-list"
@@ -20,7 +19,6 @@ export function PriceCardGrid({ cigars, singleSource, onCardClick }: PriceCardGr
           <PriceCard
             key={cigar.cigar_id}
             cigar={cigar}
-            singleSource={singleSource}
             index={i}
             onClick={() => onCardClick(cigar)}
           />

@@ -89,15 +89,9 @@ export default function Dashboard() {
     [cigars, activeBrand, query, status]
   );
 
-  const manage = <div className="mb-4 flex flex-wrap items-center gap-3">
+  const manage = <div className="mb-4 flex items-center justify-between">
     <h1 className="font-display text-2xl font-semibold">价格追踪</h1>
-    <select aria-label="价格来源" value={source} onChange={event => updateFilter('source', event.target.value)}
-      className="max-w-full rounded-lg border border-border bg-white px-3 py-2 text-sm font-semibold text-accent">
-      <option value="">全部来源</option>
-      {source && !sources.some(s => s.slug === source) && <option value={source}>{source}</option>}
-      {sources.map(s => <option key={s.slug} value={s.slug}>{s.short_name || s.name}</option>)}
-    </select>
-    <button className="ml-auto rounded bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover" onClick={() => navigate('/prices/manage')}>商品定价</button>
+    <button className="rounded bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-hover" onClick={() => navigate('/prices/manage')}>商品定价</button>
   </div>;
   if (isLoading) return <>{manage}<LoadingState text="加载价格数据…" /></>;
   if (error) return <>{manage}<ErrorState message="数据加载失败，请刷新重试" onRetry={() => refetch()} /></>;
@@ -119,12 +113,18 @@ export default function Dashboard() {
           />
         )}
         <div className="mb-5 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-white p-3 shadow-sm">
+          <select aria-label="价格来源" value={source} onChange={event => updateFilter('source', event.target.value)}
+            className="max-w-full rounded-lg border border-border bg-white px-3 py-2 text-sm font-semibold text-accent">
+            <option value="">全部来源</option>
+            {source && !sources.some(s => s.slug === source) && <option value={source}>{source}</option>}
+            {sources.map(s => <option key={s.slug} value={s.slug}>{s.short_name || s.name}</option>)}
+          </select>
           <input
             aria-label="搜索雪茄、品牌或品型"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索款式 / 品牌 / 品型"
-            className="min-w-[220px] flex-1 rounded-lg border border-border bg-cream px-3 py-2 text-sm outline-none focus:border-gold"
+            className="min-w-[140px] flex-1 md:min-w-[220px] rounded-lg border border-border bg-cream px-3 py-2 text-sm outline-none focus:border-gold"
           />
           {([['all', '全部'], ['in', '在售'], ['out', '缺货'], ['unverified', '待核实'], ['delisted', '含已下架'], ['invalid', '无有效价格']] as const).map(([value, label]) => (
             <button
@@ -142,7 +142,6 @@ export default function Dashboard() {
         {!filtered.length && <EmptyState title="暂无匹配的报价" description="请调整来源、品牌、状态或搜索词" />}
         <PriceCardGrid
           cigars={filtered}
-          singleSource={!!source}
           onCardClick={(cigar) => {
             const slug = generateCigarSlugFromParts(cigar.cigar_brand, cigar.cigar_name_en || cigar.cigar_name);
             navigate({ pathname: `/prices/cigar/${cigar.cigar_id}/${slug}`, search: params.toString() });

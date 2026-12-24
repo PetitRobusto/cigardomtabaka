@@ -97,11 +97,11 @@ class PriceDetailContractTests(TestCase):
         self.assertEqual(len(listing[0]['sources']), 1)
         self.assertFalse(listing[0]['in_stock'])
         self.assertEqual(listing[0]['sources'][0]['price'], 64)
-        self.assertEqual(listing[0]['sources'][0]['product_name'], 'Mini Tin 5×20')
         self.assertTrue(self.request('list_aggregated').data[0]['in_stock'])
         variants = self.request(source=nyon.slug).data['variants']
         self.assertEqual(len(variants), 1)
         self.assertEqual(variants[0]['original_price'], 82.5)
+        self.assertEqual(variants[0]['product_name'], 'Mini Tin 5×20')
         self.assertEqual(len(variants[0]['points']), 2)
         self.assertEqual(len(self.request().data['variants']), 4)
         self.assertEqual(self.request('list_aggregated', source='missing').data, [])

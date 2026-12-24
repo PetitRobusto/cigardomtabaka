@@ -2,16 +2,14 @@ import { motion } from 'framer-motion';
 import { BRAND_LOGO_LOCAL } from '../../utils/priceData';
 import type { CigarListItem } from '../../types';
 import { average, eligibleQuote, needsStockCheck, unitPrice } from '../../utils/offerPricing';
-import { money } from '../detail/rebuild/detailFormatters';
 
 interface PriceCardProps {
   cigar: CigarListItem;
-  singleSource?: boolean;
   index: number;
   onClick: () => void;
 }
 
-export function PriceCard({ cigar, singleSource, index, onClick }: PriceCardProps) {
+export function PriceCard({ cigar, index, onClick }: PriceCardProps) {
   const active = cigar.sources.filter(eligibleQuote);
   const avg = average(active.map(source => unitPrice(source.price_cny, source.box_size)!));
   const brandLogo = BRAND_LOGO_LOCAL[cigar.cigar_brand] || '';
@@ -112,25 +110,19 @@ export function PriceCard({ cigar, singleSource, index, onClick }: PriceCardProp
               ¥{avg.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
             </span>
           ) : (
-            <span className="text-sm font-medium text-muted">暂无报价</span>
+            <span className="text-sm font-medium text-muted">{cigar.in_stock ? '待核实' : '暂无报价'}</span>
           )}
         </div>
 
-        {singleSource ? <div className="space-y-1 border-t border-border pt-2 text-xs">
-          {cigar.sources.map((s, i) => (
-            <div key={i} className="flex flex-wrap items-baseline gap-x-2">
-              {s.product_name && cigar.sources.some(other => other !== s && other.box_size === s.box_size) &&
-                <span className="w-full break-words">{s.product_name}</span>}
-              <span className="text-muted">{s.box_size ? s.box_size + '支' : '盒规待核'}</span>
-              <strong className="tabular-nums">{money(s.price, s.currency)}</strong>
-              {s.original_price && s.price && s.original_price > s.price
-                ? <del className="text-muted">{money(s.original_price, s.currency)}</del> : null}
-              <span className="ml-auto text-muted">{s.delisted ? '已下架' : s.stale ? '待核实' : !s.in_stock ? '售罄' : s.anomaly ? '异常' : ''}</span>
-            </div>
-          ))}
-        </div> : <div className="flex items-center gap-1.5 text-[0.7rem] text-muted">
-          <span className="font-semibold text-accent">{new Set(active.map(s => s.source_slug)).size}</span>
-          <span>个网站有有效在售价</span>
+        {/* 来源计数 — 只计算在售的唯一网站 */}
+        <div className="flex items-center gap-1.5 text-[0.7rem] text-muted">
+          {cigar.in_stock && !active.length ? (
+            <span>{cigar.sources.some(s => s.in_stock && s.anomaly?.exclude_from_aggregate)
+              ? '价格异常，未计入均价' : '暂无法折算单支价'}</span>
+          ) : <>
+            <span className="font-semibold text-accent">{new Set(active.map(s => s.source_slug)).size}</span>
+            <span>个网站有有效在售价</span>
+          </>}
           {cigar.sources.some(s => s.delisted) && (
             <span className="ml-1 px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-bold text-[0.6rem] border border-gray-300">
               含已下架
@@ -141,7 +133,7 @@ export function PriceCard({ cigar, singleSource, index, onClick }: PriceCardProp
               折
             </span>
           )}
-        </div>}
+        </div>
       </div>
     </motion.div>
   );

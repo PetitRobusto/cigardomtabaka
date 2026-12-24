@@ -400,7 +400,6 @@ class PriceSnapshotViewSet(viewsets.ReadOnlyModelViewSet):
                 'source_name': snap.source.name,
                 'source_short_name': snap.source.short_name or snap.source.name,
                 'source_slug': snap.source.slug,
-                'product_name': product_name(snap),
                 'price': snap.price,
                 'original_price': snap.original_price,
                 'price_cny': price_cny,

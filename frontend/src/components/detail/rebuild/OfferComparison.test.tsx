@@ -22,17 +22,19 @@ describe('rebuilt detail presentation', () => {
     expect(detail(60)).not.toContain('<del>');
   });
 
-  it('distinguishes two offers with the same stick count on a single-source card', () => {
+  it('keeps multi-pack prices in the detail view and shows only one unit average per card', () => {
     const source = { source_id: 1, source_slug: 'lcdh_nyon', source_name: 'Nyon', price: 64, original_price: 82.5,
       currency: 'CHF', price_cny: 496, box_size: 15, in_stock: true, url: '' };
-    const html = renderToStaticMarkup(<PriceCard singleSource index={0} onClick={() => {}} cigar={{
+    const html = renderToStaticMarkup(<PriceCard index={0} onClick={() => {}} cigar={{
       cigar_id: 1, cigar_name: '中文', cigar_name_en: 'English', cigar_brand: '', cigar_brand_cn: '',
       cigar_image_url: '', in_stock: true, avg_per_stick_cny: 33,
-      sources: [{ ...source, product_name: 'Robustos 5×3' }, { ...source, product_name: 'Robustos Tubos 5×3' }],
+      sources: [source, { ...source, box_size: 25, price: 100, price_cny: 775, original_price: null }],
     }} />);
-    expect(html).toContain('Robustos 5×3');
-    expect(html).toContain('Robustos Tubos 5×3');
-    expect(html).toContain('CHF 82.5');
+    expect(html.match(/¥/g)).toHaveLength(1);
+    expect(html).toContain('¥32.04');
+    expect(html).not.toContain('CHF');
+    expect(html).not.toContain('15支');
+    expect(html).not.toContain('25支');
   });
 
   it('shows distinct product, status, raw currency, record count and real exchange configuration', () => {

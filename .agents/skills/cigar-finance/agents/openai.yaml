@@ -1,4 +1,4 @@
 interface:
   display_name: "雪茄店财务查询"
-  short_description: "核对销售待收、实际回款和月度净利润，追溯已售商品的采购批次"
+  short_description: "核对待收与回款、换汇与借款、分红和月度利润，追溯已售商品采购批次"
   default_prompt: "请用 $cigar-finance 查目前总待收，分清已发未收和未发待收，并用白话解释本月净利润。"

@@ -140,8 +140,10 @@ it('在客户资料中新增首条默认地址并切换默认', async () => {
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   }
   fireEvent.click(screen.getByText('保存地址'));
-  await screen.findByText(home.address);
+  const makeDefault = await screen.findByRole<HTMLButtonElement>('button', { name: '设为默认' });
+  await waitFor(() => expect(makeDefault.disabled).toBe(false));
+  expect(screen.getByText(home.address)).toBeTruthy();
   expect(addCustomerAddress).toHaveBeenCalledWith(7, { ...fields, is_default: true });
-  fireEvent.click(screen.getByText('设为默认'));
+  fireEvent.click(makeDefault);
   await waitFor(() => expect(editCustomerAddress).toHaveBeenCalledWith(7, office, { is_default: true }));
 });

@@ -153,7 +153,7 @@ def run_scrape_sync(source_slug: str) -> dict:
     return store_scrape(source, items, observed_at=timezone.now(), run_delisting=scraper.catalog_complete)
 
 
-def store_scrape(source, items, *, observed_at, run_delisting, require_all=False):
+def store_scrape(source, items, *, observed_at, run_delisting, require_all=False, nyon_batch=None):
     """Apply the same watermark and coverage checks to browser and file observations."""
     source_slug = source.slug
     from .ingestion import ingest_items
@@ -174,8 +174,8 @@ def store_scrape(source, items, *, observed_at, run_delisting, require_all=False
         source.refresh_from_db()
         if not source.active or (source.last_scraped and source.last_scraped > observed_at):
             return {'source': source_slug, 'error': 'inactive or superseded scrape'}
-        previous_count = (source.config or {}).get('_catalog_size', 0)
-        if not previous_count and source.last_scraped:
+        previous_count = (source.config or {}).get('_nyon_size' if nyon_batch else '_catalog_size', 0)
+        if not nyon_batch and not previous_count and source.last_scraped:
             previous = PriceSnapshot.objects.filter(source=source, scraped_at=source.last_scraped)
             previous_count = sum(not (raw or {}).get('delisted')
                                  for raw in previous.values_list('raw_data', flat=True))
@@ -183,7 +183,7 @@ def store_scrape(source, items, *, observed_at, run_delisting, require_all=False
         if len(items) < minimum:
             return {'source': source_slug, 'error': f'catalog incomplete ({len(items)} rows, previous {previous_count})'}
         result = ingest_items(source, items, mode='scrape', observed_at=observed_at,
-                              run_delisting=run_delisting)
+                              run_delisting=run_delisting, nyon_batch=nyon_batch)
         valid = len(result.snapshot_ids) - result.delisted - result.repeated_delistings
         if valid < minimum or (require_all and (result.errors or valid != len(items))):
             transaction.set_rollback(True)

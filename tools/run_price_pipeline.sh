@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # Run in the project root. All stages inherit the same locked file description.
 set -eu
+python=.venv/bin/python
+if [[ "$1" == nyon ]]; then
+    # The scheduler allows 900 s. Only the short import and push share the hourly lock.
+    umask 077
+    work=$(mktemp -d)
+    trap 'rm -f -- "$work/catalog.json"; rmdir -- "$work"' EXIT
+    timeout -k 3 680 "$python" -u tools/collect_nyon.py --tracker --output "$work/catalog.json"
+    set -- nyon-catalog "$work/catalog.json"
+fi
 case "$1" in
     hourly) seconds=240; scrape=(--exclude lcdh_nyon); push=(-a --after-scrape) ;;
-    nyon) seconds=900; scrape=(-s lcdh_nyon); push=(-s lcdh_nyon) ;;
-    nyon-catalog) seconds=900; scrape=(-s lcdh_nyon --nyon-catalog "${2:?missing Nyon catalog}"); push=(-s lcdh_nyon) ;;
+    nyon-catalog) seconds=50; scrape=(-s lcdh_nyon --nyon-catalog "${2:?missing Nyon catalog}"); push=(-s lcdh_nyon) ;;
     *) exit 2 ;;
 esac
 exec 9>>tools/.scrape_status.json.lock
@@ -12,7 +20,6 @@ flock -n 9 || { echo 'Price pipeline already running' >&2; exit 1; }
 export PRICE_PIPELINE_LOCK=9 DJANGO_DEBUG=True
 read -r PRICE_PIPELINE_RUN_ID < /proc/sys/kernel/random/uuid
 export PRICE_PIPELINE_RUN_ID
-python=.venv/bin/python
 collected=0
 sent=0
 cleaned=0

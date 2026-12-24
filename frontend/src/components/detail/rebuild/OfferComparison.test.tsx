@@ -33,6 +33,7 @@ describe('rebuilt detail presentation', () => {
     expect(html.match(/¥/g)).toHaveLength(1);
     expect(html).toContain('¥32.04');
     expect(html).not.toContain('CHF');
+    expect(html).not.toContain('>折<');
     expect(html).not.toContain('15支');
     expect(html).not.toContain('25支');
   });

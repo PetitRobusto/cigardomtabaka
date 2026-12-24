@@ -1,7 +1,7 @@
 import json
 from io import StringIO
 from datetime import timedelta
-from unittest.mock import MagicMock, Mock, call
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from django.core.management import call_command
@@ -11,14 +11,23 @@ from django.utils import timezone
 from cigars.models import Cigar
 from price_tracker.models import PriceSnapshot, PriceSource
 from price_tracker.nyon_catalog import ingest_export, parse_export
-from price_tracker.nyon_matching import NyonIndex
+from price_tracker.nyon_matching import NyonIndex, link_matches
+from price_tracker.nyon_pages import PER_PAGE, page_digest
+from price_tracker.nyon_batch import manifest
 from price_tracker.scrapers.lcdh_nyon import BASE_URL, LCDHNyonScraper
 from tools.collect_nyon import BASE, collect
 
 
 def row(n=1, **changes):
     return {**dict(name='Cohiba Club (5 x 20)', price='CHF 132.50', in_stock=True,
-                   url=f'{BASE_URL}/en/boutique/cigares-cubains/cohiba/club-{n}/'), **changes}
+                   url=f'{BASE_URL}/en/boutique/cigares-cubains/cohiba/{n}/cohiba-club-5x20/'), **changes}
+
+
+def checkpoint(start, rows, total=None):
+    total = total or len(rows)
+    return json.dumps(dict(started_at=start, total=total, rows=rows, pages=[
+        page_digest(start, total, pos // PER_PAGE + 1, rows[pos:pos + PER_PAGE])
+        for pos in range(0, len(rows), PER_PAGE)]))
 
 
 def browser_page():
@@ -35,16 +44,15 @@ def browser_page():
     return manager, page
 
 
-def test_resume_and_retry_same_page_without_replaying_completed_catalog(tmp_path):
+def test_resume_without_replaying_completed_catalog(tmp_path):
     path = tmp_path / 'nyon.json'
     path.write_text(json.dumps([row(i) for i in range(168)]))
     browser, page = browser_page()
     page.url = BASE + 'page/8/'
-    page.inner_text.side_effect = ['Access denied Error code: 1015', 'Products']
     page.evaluate.return_value = [row(168)]
     collect(path, 169, browser)
-    assert [c.args[0] for c in page.goto.call_args_list] == [page.url, page.url]
-    assert page.wait_for_timeout.call_args_list == [call(12000), call(2000), call(420000), call(2000)]
+    assert [c.args[0] for c in page.goto.call_args_list] == [page.url]
+    page.wait_for_timeout.assert_called_once_with(12000)
     rows = json.loads(path.read_text())
     assert len(rows) == 169 and rows[-1]['brand'] == 'cohiba'
     collect(path, 169, browser)
@@ -80,7 +88,7 @@ def test_failure_leaves_last_good_page(tmp_path, failure):
     with pytest.raises((ValueError, RuntimeError)):
         collect(path, 26, browser)
     assert path.read_text() == data
-    assert page.goto.call_count == (3 if failure == 'limited' else 1)
+    assert page.goto.call_count == 1
 
 
 @pytest.fixture
@@ -218,7 +226,14 @@ def test_tracker_checkpoint_preserves_first_timestamp(tmp_path):
     browser, page = browser_page()
     path = tmp_path / 'catalog.json'
     start = timezone.now().isoformat()
-    path.write_text(json.dumps(dict(started_at=start, total=25, rows=[row(i) for i in range(24)])))
+    path.write_text(checkpoint(start, [row(i) for i in range(24)], 25))
+    current = MagicMock()
+    current.first.inner_text.return_value = '2'
+    count = MagicMock()
+    count.first.inner_text.return_value = 'Showing 25 of 25 results'
+    elements = {'.woocommerce-pagination .current': current, '.woocommerce-result-count': count,
+                '.woocommerce-pagination a.next': Mock(count=Mock(return_value=0))}
+    page.locator.side_effect = lambda selector: elements.get(selector, MagicMock())
     page.url = BASE + 'page/2/'
     page.evaluate.return_value = [row(24)]
     collect(path, 25, browser, tracker=True)
@@ -248,7 +263,7 @@ def test_ingest_verified_only_rechecks_on_push_and_preserves_unseen(tmp_path, mo
     from tools import push_prices
 
     source = PriceSource.objects.create(name='Nyon', slug='lcdh_nyon', currency='CHF', active=True,
-                                        config={'minimum_items': 1})
+                                        config={'minimum_items': 1, 'nyon_minimum_items': 1})
     good = Cigar.objects.create(brand='Cohiba', english_name='Club', status='Current', packagings='[20]')
     wrong = Cigar.objects.create(brand='Cohiba', english_name='Mini', status='Current', packagings='[20]')
     old = PriceSnapshot.objects.create(source=source, cigar=wrong, url=row()['url'], box_size=100,
@@ -256,13 +271,13 @@ def test_ingest_verified_only_rechecks_on_push_and_preserves_unseen(tmp_path, mo
     path = tmp_path / 'catalog.json'
     observed = timezone.now()
     rows = [row(), row(2, name='Cohiba Club – The Vault 2020 (100)')]
-    path.write_text(json.dumps(dict(started_at=observed.isoformat(), rows=rows, total=2)))
+    path.write_text(checkpoint(observed.isoformat(), rows))
     first = ingest_export(path)
     assert first['matched'] == 1 and first['marked_oos'] == 0 and not first['catalog_complete']
     assert first['withheld'] == {'版本待核': 1}
     rows[0]['price'] = 'CHF 132.51'
     observed = timezone.now()
-    path.write_text(json.dumps(dict(started_at=observed.isoformat(), rows=rows, total=2)))
+    path.write_text(checkpoint(observed.isoformat(), rows))
     replay = ingest_export(path)
     assert replay['created'] == 0
     monkeypatch.setattr(push_prices, 'API_KEY', 'offline')
@@ -278,6 +293,7 @@ def test_ingest_verified_only_rechecks_on_push_and_preserves_unseen(tmp_path, mo
         return push_bulk(request, nyon_catalog=True)
 
     assert json.loads(receive().content)['ok']
+    assert batch['items'][0]['price'] == 132.51
     del batch['items'][0]['raw_data']['nyon_target']
     assert receive().status_code == 400
     old.refresh_from_db()
@@ -291,12 +307,175 @@ def test_ingest_verified_only_rechecks_on_push_and_preserves_unseen(tmp_path, mo
     for mode in ('scrape', 'push'):
         refused = ingest_items(source, legacy, mode=mode)
         assert refused.error_summary == {'nyon_evidence_required': 1} and not refused.snapshot_ids
-    pushed = ScrapedItem(name=snap.raw_data['_match_name'], box_size=100, price=snap.price,
+    pushed = ScrapedItem(name=snap.raw_data['_match_name'], box_size=100, price=132.51,
                          currency='CHF', url=snap.url, raw_data=snap.raw_data)
-    assert ingest_items(source, [pushed], mode='push', observed_at=observed).matched == 1
+    assert ingest_items(source, [pushed], mode='push', observed_at=observed, nyon_batch=source.config['_nyon_batch']).matched == 1
     pushed.price = 150
-    assert ingest_items(source, [pushed], mode='push', observed_at=observed).matched == 0
-    pushed.price = snap.price
+    assert ingest_items(source, [pushed], mode='push', observed_at=observed, nyon_batch=source.config['_nyon_batch']).matched == 0
+    pushed.price = 132.51
     pushed.raw_data['nyon_target'][1] = 'Mini'
-    assert ingest_items(source, [pushed], mode='push', observed_at=observed).matched == 0
+    assert ingest_items(source, [pushed], mode='push', observed_at=observed, nyon_batch=source.config['_nyon_batch']).matched == 0
     assert PriceSnapshot.objects.count() == 2
+
+@pytest.mark.parametrize('name,slug,ok', [
+    ('Cohiba Siglo 1 (5×5)', 'cohiba-siglo-1-5x5', True),
+    ('Cohiba Siglo 1 (5×5)', 'cohiba-siglo-2-slb-25', False),
+    ('Cohiba Siglo 1 (5×5)', 'cohiba-siglo-11-5x5', False),
+    ('Cohiba Siglo 1 (5×5)', 'cohiba-siglo-1-10', False),
+    ('Cohiba Siglo 1 (5×5)', 'cohiba-siglo-1-reserva-5x5', False),
+    ('Cohiba Club (5×20)', 'cohiba-club-20', True),
+])
+def test_full_link_identity(scraper, name, slug, ok):
+    (item,), _ = parse_export(scraper, [row(name=name, url=BASE_URL + '/en/boutique/' + slug + '/')])
+    assert link_matches(item) is ok
+
+
+@pytest.mark.parametrize('brand,product,slug', [
+    ('Montecristo', 'Puritos', 'montecristo-puritos'),
+    ('Partagas', 'Serie Puritos', 'partagas-serie-puritos'),
+])
+def test_puritos_exception_requires_exact_source_and_split(scraper, brand, product, slug):
+    path = f'{brand.lower()}/{brand.lower()}-linea-clasica/{slug}-10x5/'
+    url = BASE_URL + '/en/boutique/cigares-cubains/' + path
+    cigar = Cigar(brand=brand, english_name=product, status='Current', packagings='[]')
+    index = NyonIndex([cigar])
+    for pack, link, expected in [('10×5', url, cigar), ('5×10', url, None),
+                                 ('10×5', url.replace('-10x5/', '-other/'), None)]:
+        (item,), _ = parse_export(scraper, [row(name=f'{brand} {product} ({pack})', url=link)])
+        assert index.resolve(item)[0] is expected
+
+
+def test_collector_discovers_total_and_rejects_modified_checkpoint(tmp_path):
+    browser, page = browser_page()
+    page.url = BASE
+    count = MagicMock()
+    count.first.inner_text.return_value = 'Showing all 2 results'
+    page.locator.side_effect = lambda sel: count if 'result-count' in sel else page.locator.return_value
+    page.locator.return_value.count.return_value = 0
+    page.evaluate.return_value = [row(1), row(2)]
+    path = tmp_path / 'new.json'
+    collect(path, browser_factory=browser, tracker=True)
+    data = json.loads(path.read_text())
+    assert data['total'] == 2 and len(data['pages']) == 1
+    data['rows'][0]['in_stock'] = False
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='缺页'):
+        ingest_export(path)
+    with pytest.raises(ValueError, match='缺页'):
+        collect(path, browser_factory=browser, tracker=True)
+    browser.assert_called_once()
+
+
+@pytest.mark.parametrize('status', [403, 429, 503, 200])
+def test_missing_page_evidence_or_denial_stops_before_checkpoint(tmp_path, status):
+    browser, page = browser_page()
+    page.goto.return_value.status = status
+    page.url = BASE
+    path = tmp_path / 'new.json'
+    with pytest.raises(RuntimeError):
+        collect(path, 25, browser, tracker=True)
+    page.goto.assert_called_once()
+    assert not path.exists()
+
+
+@pytest.mark.django_db
+def test_atomic_nyon_set_crosses_500_and_rejects_conflicts(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from django.test import RequestFactory
+    from price_tracker.push_api import push_bulk, _parse_push_item
+    from tools import push_prices
+
+    sender = PriceSource.objects.create(name='Nyon', slug='lcdh_nyon', currency='CHF')
+    Cigar.objects.create(brand='Cohiba', english_name='Club', status='Current', packagings='[20]')
+    path = tmp_path / 'data.json'
+    now = timezone.now() - timedelta(seconds=8)
+    path.write_text(checkpoint(now.isoformat(), [row(i) for i in range(501)]))
+    run = ingest_export(path)
+    assert run['created'] == 501
+    monkeypatch.setenv('PRICE_PUSH_API_KEY', 'offline')
+    monkeypatch.setattr(push_prices, 'API_KEY', 'offline')
+    post = Mock(return_value=Mock(status_code=404))
+    push_prices.push_source(sender.slug, dict(run, success=True), post=post)
+    post.assert_called_once()
+    batch = post.call_args.kwargs['json']
+    assert batch['nyon_batch']['count'] == len(batch['items']) == 501
+    sender.refresh_from_db()
+    # Independent receiver with no previously accepted observation.
+    sender.slug = 'offline_sender'
+    sender.save()
+    receiver = PriceSource.objects.create(name='Receiver', slug='lcdh_nyon', currency='CHF')
+
+    def receive(body, dedicated=True):
+        request = RequestFactory().post('/', body, content_type='application/json', HTTP_X_API_KEY='offline')
+        response = push_bulk(request, nyon_catalog=dedicated)
+        return json.loads(response.content)
+
+    def rehash(body):
+        body['nyon_batch'] = manifest([_parse_push_item(i, receiver) for i in body['items']])
+
+    assert 'error' in receive(batch, False)
+    short = deepcopy(batch)
+    short['items'] = short['items'][:1]
+    rehash(short)
+    assert not receive(short)['ok']
+    assert not receiver.snapshots.exists()
+    assert receive(batch)['created'] == 501
+    assert receive(batch)['skipped'] == 501
+    for failure in ('subset', 'duplicate', 'stock', 'model', 'time', 'price', 'delist', 'pack', 'baseline'):
+        body = deepcopy(batch)
+        last = body['items'][-1]
+        if failure != 'time':
+            body['observed_at'] = (now + timedelta(seconds=2)).isoformat()
+        if failure == 'subset':
+            body['items'].pop()
+        elif failure == 'duplicate':
+            last['url'] = body['items'][0]['url'].rstrip('/')
+        elif failure == 'stock':
+            last['in_stock'] = False
+            rehash(body)
+        elif failure in ('model', 'time'):
+            last['url'] = last['url'].replace('cohiba-club-', 'cohiba-mini-') if failure == 'model' else last['url'].replace('/500/', '/700/')
+            rehash(body)
+        elif failure == 'price':
+            last['price'] = 132.51
+        elif failure == 'delist':
+            last['raw_data']['delisted'] = True
+        elif failure == 'pack':
+            last['box_price'] = 400
+        elif failure == 'baseline':
+            body['items'] = body['items'][:400]
+            rehash(body)
+        assert not receive(body).get('ok'), failure
+        receiver.refresh_from_db()
+        assert receiver.last_scraped == now
+        assert receiver.snapshots.filter(scraped_at=now).count() == receiver.snapshots.count() == 501
+
+
+@pytest.mark.django_db
+def test_verified_anomaly_uses_one_rate_without_repricing_history(monkeypatch):
+    from price_tracker.anomaly import detect_and_mark_group
+    source = PriceSource.objects.create(name='Nyon', slug='lcdh_nyon')
+    cigar = Cigar.objects.create(brand='Cohiba', english_name='Club')
+    other = PriceSource.objects.create(name='Reference', slug='reference')
+    for _ in range(12):
+        other.snapshots.create(cigar=cigar, box_size=20, price=100, currency='CHF', price_cny=950)
+    # Even a large number of unverified legacy prices must not bias the verified set.
+    for _ in range(60):
+        source.snapshots.create(cigar=cigar, box_size=20, price=50, currency='CHF', price_cny=475)
+
+    def verified(price):
+        return source.snapshots.create(cigar=cigar, box_size=20, price=price, currency='CHF',
+                                       price_cny=price * 7, raw_data={'nyon_target': ['Cohiba']},
+                                       is_anomalous=True)
+    ordinary = verified(109)
+    sale = verified(50)
+    monkeypatch.setattr('price_tracker.pricing.current_rates', lambda: {'CNY': 1})
+    detect_and_mark_group(cigar.pk, 20)
+    ordinary.refresh_from_db()
+    assert ordinary.is_anomalous
+    monkeypatch.setattr('price_tracker.pricing.current_rates', lambda: {'CHF': 8})
+    detect_and_mark_group(cigar.pk, 20)
+    ordinary.refresh_from_db()
+    sale.refresh_from_db()
+    assert not ordinary.is_anomalous and ordinary.price_cny == 763
+    assert sale.is_anomalous and sale.price_cny == 350

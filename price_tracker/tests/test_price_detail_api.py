@@ -103,7 +103,13 @@ class PriceDetailContractTests(TestCase):
         self.assertEqual(variants[0]['original_price'], 82.5)
         self.assertEqual(variants[0]['product_name'], 'Mini Tin 5×20')
         self.assertEqual(len(variants[0]['points']), 2)
-        self.assertEqual(len(self.request().data['variants']), 4)
+        self.assertEqual(len(self.request().data['variants']), 2)
+        self.assertEqual(len(self.request('list_aggregated').data[0]['sources']), 2)
+        self.assertEqual(len(self.request('latest').data), 2)
+        selected = self.request('latest', source=nyon.slug).data
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]['price'], 64)
+        self.assertEqual(selected[0]['record_count'], 2)
         self.assertEqual(self.request('list_aggregated', source='missing').data, [])
 
     def test_unknown_box_is_never_inferred(self):

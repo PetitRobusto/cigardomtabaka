@@ -109,6 +109,66 @@ def _target(brand, product):
     return _ALIASES.get(brand, {}).get(model, model), None
 
 
+
+# Reviewed differences between the title and the final WooCommerce slug.
+# Keep the brand and model number in every exception.
+_SLUG_LABELS = {
+    'montecristominitinlimitededition2025collection': 'montecristominitincollectionlimitededition2025',
+    'ramonallonesphoenicio40thanniverlebanon2019vintage': 'ramonallonesphoenicio40thanniverliban2019vintage',
+    'partagasclubseries': 'partagasserieclub',
+    'quinterolondonextra': 'quinterolondresextra',
+    'bolivarregentesedicionlimitada2021': 'bolivarregenteseditionlimitada2021',
+    'elreydelmundohalfcup': 'elreydelmundodemitasse',
+    'gloriacubanagoldmedalno4': 'gloriacubanamedailledorno4',
+    'hupmannconnossieurno1slb': 'hupmannconnoisseurno1slb',
+    'hupmannconnossieurblcdh': 'hupmannconnossieurb',
+    'hoyodemonterreythemayorshoyoslb': 'hoyodemonterreydumaire',
+    'hoyodemonterreyeleganteslcdh': 'hoyodemonterreyeleganteslacasadelhabano',
+    'hoyodemonterreyepicureno1tubos': 'hoyodemepicureno1at',
+    'hoyodemonterreyhoyoderiosecotubos': 'hoyodemonterreylehoyoderiosecotubos',
+    'hoyodemonterreylehoyodesanjuanslb': 'lehoyodesanjuanslb',
+    'hoyodemonterreytheslbdeputyshoyo': 'lehoyodudeputeslb',
+    'joselpiedrasmallcaballeroscase': 'joselpiedrapetitcaballeros',
+    'joselpiedrasmallcazadorescase': 'joselpiedrapetitcazadores',
+    'montecristomediacoronatin': 'montecristomediascoronastin',
+    'partagaslcdhexclusivesalomones': 'partagassalomones',
+    'ramonallonesallonesno2edicionlimitada2019': 'ramonallonesallonesno2',
+    'romeoyjulietacazadoresa/f': 'romeoyjulietacazadoresaf',
+    'romeoyjulietawidechurchill': 'romeowidechurchills',
+    'sancristobaldelahabanaprado': 'sancristobaldelahabanoprado',
+}
+
+
+def link_matches(item):
+    """Compare entire slugs at token boundaries, including the pack when present."""
+    title = item.raw_data['title_original']
+    name, pack = title.rsplit(' (', 1)
+    label = key(name)
+    names = {label, _SLUG_LABELS.get(label, label)}
+    names.add(label.removesuffix('case'))
+    if label.endswith('tubos'):
+        names.add(label.removesuffix('tubos') + 'at')
+        names.add(label + 'at')
+    for src, dest in [('romeoyjulieta', 'romeo'), ('cohibabehike', 'cohibabhk'),
+                      ('florderafaelgonzalez', 'rafaelgonzalez')]:
+        names.update(dest + n[len(src):] for n in list(names) if n.startswith(src))
+    pack = re.sub(r'\s+', '', pack[:-1].lower().replace('×', 'x'))
+    suffixes = {pack, str(item.box_size)}
+    if 'x' in pack:
+        inner = pack.split('x')[1]
+        suffixes.update({inner, inner + pack})
+    slug = item.url.rstrip('/').rsplit('/', 1)[-1]
+    # Some legacy permalinks have no quantity, or a WP duplicate suffix.
+    if key(slug) in names:
+        return True
+    for match in re.finditer('-', slug):
+        if key(slug[:match.start()]) in names:
+            tail = slug[match.end():]
+            if key(tail) in suffixes or (tail.endswith('-2') and key(tail[:-2]) in suffixes):
+                return True
+    return False
+
+
 def _pack(cigar, item):
     pack = cigar.packagings
     if isinstance(pack, str):
@@ -118,6 +178,15 @@ def _pack(cigar, item):
             return None
     if isinstance(pack, dict) and not isinstance(pack.get('box_sizes'), list):
         return None
+    # Exact 10 x 5 card + permalink and reviewed local history. Neither
+    # label grants a general 50-stick pack to other vendors or releases.
+    if (cigar.status == 'Current' and not cigar.release_type and item.box_size == 50
+            and item.raw_data['title_original'].endswith(' (10×5)')
+            and (*identity(cigar), item.url.split('/en/boutique/')[-1]) in {
+                ('montecristo', 'puritos', 'cigares-cubains/montecristo/montecristo-linea-clasica/montecristo-puritos-10x5/'),
+                ('partagas', 'seriepuritos', 'cigares-cubains/partagas/partagas-linea-clasica/partagas-serie-puritos-10x5/'),
+            }):
+        return '多盒装'
     sizes = declared_box_sizes(pack)
     if not sizes:
         return None

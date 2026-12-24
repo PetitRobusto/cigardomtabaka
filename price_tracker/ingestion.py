@@ -47,6 +47,7 @@ def ingest_items(
     *,
     mode: str,
     run_delisting: bool = True,
+    nyon_batch: dict | None = None,
     today: date | None = None,
     observed_at: datetime | None = None,
 ) -> IngestionResult:
@@ -68,6 +69,12 @@ def ingest_items(
             if not all(tagged):
                 _record_error(result, 'nyon_evidence_required')
                 return result
+            from .nyon_batch import validate_batch
+            try:
+                nyon_batch = validate_batch(source, item_list, observed_at, nyon_batch)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                _record_error(result, 'invalid_nyon_batch')
+                return result
             verified_nyon = True
             run_delisting = False
     missing_identity = False
@@ -77,7 +84,7 @@ def ingest_items(
     urls = None
     latest = None
     counts = Counter()
-    bounded = ((mode == 'push' and len(item_list) <= 500)
+    bounded = (verified_nyon or (mode == 'push' and len(item_list) <= 500)
                or (mode == 'scrape' and len(item_list) <= 2000 and all(i.url for i in item_list)))
     if bounded and connection.in_atomic_block:
         try:
@@ -181,7 +188,8 @@ def ingest_items(
                 # A previously unchanged legacy price still needs the new
                 # evidence when the sender serializes this snapshot for push.
                 if verified_nyon:
-                    for field in ('nyon_target', 'brand', 'product', 'title_original', 'price_original',
+                    anomaly_groups.add((cigar.id, box_size))
+                    for field in ('nyon_target', 'brand', 'product', 'title_original', 'price_original', 'stock_original',
                                   'original_price_text', 'display_currency', 'display_price'):
                         raw[field] = item.raw_data.get(field)
                 raw.setdefault('_event_at', existing.scraped_at.isoformat())
@@ -268,6 +276,8 @@ def ingest_items(
                 config['_catalog_size'] = count
         if verified_nyon:
             config['_nyon_verified'] = True
+            config['_nyon_batch'] = nyon_batch
+            config['_nyon_size'] = max(config.get('_nyon_size', 0), len(item_list))
         if config != source.config and (mode == 'scrape' or verified_nyon):
             source.config = config
             fields.append('config')

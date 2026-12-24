@@ -170,7 +170,16 @@ sys.exit(int(os.environ.get(sys.argv[0], '0')))
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:2] == ['tools/scrape.py --exclude lcdh_nyon',
                                              'tools/push_prices.py -a --after-scrape']
-    assert 'tools/push_prices.py -s lcdh_nyon' in run('nyon').stdout
+    (tmp_path / 'tools/collect_nyon.py').write_text(
+        "import sys; print(' '.join(sys.argv)); assert '--tracker' in sys.argv")
+    scheduled = run('nyon')
+    assert scheduled.returncode == 0, scheduled.stderr
+    assert 'tools/collect_nyon.py --tracker --output' in scheduled.stdout
+    assert 'tools/scrape.py -s lcdh_nyon --nyon-catalog' in scheduled.stdout
+    assert 'tools/push_prices.py -s lcdh_nyon' in scheduled.stdout
+    (tmp_path / 'tools/collect_nyon.py').write_text("import sys; sys.exit(1)")
+    blocked = run('nyon')
+    assert blocked.returncode != 0 and 'push_prices.py' not in blocked.stdout
     assert run('nyon-catalog').returncode != 0
     catalog = run('nyon-catalog', path='catalog.json')
     assert catalog.returncode == 0

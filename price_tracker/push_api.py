@@ -15,6 +15,7 @@ from django.views.decorators.http import require_POST
 
 from price_tracker.ingestion import ingest_items
 from price_tracker.models import PriceSource
+from price_tracker.nyon_batch import MAX_OFFERS
 from price_tracker.scraper import ScrapedItem
 
 logger = logging.getLogger(__name__)
@@ -58,15 +59,18 @@ def push_bulk(request, *, nyon_catalog=False):
         return JsonResponse({'error': 'source_slug is required'}, status=400)
     if not isinstance(items_data, list):
         return JsonResponse({'error': 'items must be a list'}, status=400)
-    if len(items_data) > 500:
-        return JsonResponse({'error': 'Too many items (max 500)'}, status=400)
+    limit = MAX_OFFERS if nyon_catalog else 500
+    if len(items_data) > limit:
+        return JsonResponse({'error': f'Too many items (max {limit})'}, status=400)
+    if nyon_catalog and not isinstance(body.get('nyon_batch'), dict):
+        return JsonResponse({'error': 'Missing Nyon manifest'}, status=400)
 
     try:
         observed = parse_datetime(body.get('observed_at', ''))
     except (ValueError, TypeError):
         observed = None
     if not observed or timezone.is_naive(observed) or not (
-        -timedelta(minutes=1) <= timezone.now() - observed <= timedelta(minutes=45)
+        (timedelta() if nyon_catalog else -timedelta(minutes=1)) <= timezone.now() - observed <= timedelta(minutes=45)
     ):
         return JsonResponse({'error': 'Invalid or expired observation'}, status=400)
     if not items_data or any(not isinstance(row, dict) or type(row.get('in_stock')) is not bool
@@ -79,6 +83,9 @@ def push_bulk(request, *, nyon_catalog=False):
 
     for row in items_data:
         raw = row.get('raw_data') or {}
+        if (not nyon_catalog and source_slug == 'lcdh_nyon' and isinstance(raw, dict)
+                and 'nyon_target' in raw):
+            return JsonResponse({'error': 'Use verified Nyon endpoint'}, status=400)
         if nyon_catalog and (source_slug != 'lcdh_nyon' or not isinstance(raw, dict) or 'nyon_target' not in raw):
             return JsonResponse({'error': 'Verified Nyon catalog required'}, status=400)
         if (not isinstance(raw, dict) or (row['in_stock'] and raw.get('delisted'))
@@ -94,7 +101,8 @@ def push_bulk(request, *, nyon_catalog=False):
         source.refresh_from_db()
         if observed and source.last_scraped and observed < source.last_scraped:
             return JsonResponse({'error': 'Superseded observation'}, status=409)
-        result = ingest_items(source, items, mode='push', run_delisting=False, observed_at=observed)
+        result = ingest_items(source, items, mode='push', run_delisting=False, observed_at=observed,
+                              nyon_batch=body.get('nyon_batch') if nyon_catalog else None)
         if result.errors or result.matched != len(items):
             transaction.set_rollback(True)
             result.created = 0

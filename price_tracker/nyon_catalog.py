@@ -9,10 +9,9 @@ from django.utils import timezone
 
 from .match_cache import MatchCache
 from .matcher import _basic_normalize
-from .nyon_matching import NyonIndex
+from .nyon_matching import NyonIndex, link_matches
 from .offers import prepare_offer
 from .scrapers.lcdh_nyon import BASE_URL, BRAND_CATEGORIES, LCDHNyonScraper
-from .snapshot_decision import same_money
 
 
 _BRANDS = {_basic_normalize(name): name for name in BRAND_CATEGORIES.values()}
@@ -49,6 +48,7 @@ def parse_export(scraper, rows):
         if url.rstrip('/') in seen:
             raise ValueError(f'第 {n} 条商品链接重复')
         seen.add(url.rstrip('/'))
+        url = url.rstrip('/') + '/'
         price = ' '.join(row['price'].split())
         if not price:
             excluded['无标价'] += 1
@@ -76,7 +76,7 @@ def parse_export(scraper, rows):
             'title': f'{brand} {model}', 'price': price, 'originalPrice': original,
             'url': url, 'inStock': row['in_stock'],
         }, brand)
-        item.raw_data.update(title_original=title, price_original=row['price'])
+        item.raw_data.update(title_original=title, price_original=row['price'], stock_original=row['in_stock'])
         if not item.price or (original and item.original_price <= item.price):
             raise ValueError(f'第 {n} 条价格无效')
         if prepare_offer(scraper.source, item):
@@ -99,6 +99,8 @@ def preview_export(source, rows):
     offers = []
     for item in items:
         cigar, reason = index.resolve(item)
+        if cigar and not link_matches(item):
+            cigar, reason = None, '商品链接待核'
         if cigar and not cache.accepts_replacement(item, cigar, scraper._catalog):
             cigar, reason = None, '历史链接冲突'
         if cigar:
@@ -107,19 +109,26 @@ def preview_export(source, rows):
     return offers, excluded
 
 
+def original_card(item):
+    raw = item.raw_data
+    return dict(name=raw.get('title_original'), price=raw.get('price_original'),
+                in_stock=raw.get('stock_original'), url=item.url)
+
+
 def verified_target(item, cache, matcher):
     """Recheck the original card before URL cache lookup, including during push."""
     raw = item.raw_data
-    rows = [dict(name=raw.get('title_original'), price=raw.get('price_original'),
-                 in_stock=item.in_stock, url=item.url)]
-    parsed, _ = parse_export(LCDHNyonScraper(matcher.source), rows)
+    if (raw.get('stock_original') is not item.in_stock or item.box_price is not None
+            or raw.get('box_info') or raw.get('delisted')):
+        return None
+    parsed, _ = parse_export(LCDHNyonScraper(matcher.source), [original_card(item)])
     if not parsed:
         return None
     expected = parsed[0]
     if any(getattr(expected, field) != getattr(item, field)
-           for field in ('name', 'box_size', 'currency')):
+           for field in ('name', 'box_size', 'currency', 'price', 'original_price', 'url')):
         return None
-    if not same_money(expected.price, item.price) or not same_money(expected.original_price, item.original_price):
+    if not link_matches(expected):
         return None
     if any(raw.get(k) != expected.raw_data[k] for k in ('product', 'brand')):
         return None
@@ -128,6 +137,8 @@ def verified_target(item, cache, matcher):
     cigar, _ = matcher._nyon_index.resolve(expected)
     if (cigar and _signature(cigar) == raw['nyon_target']
             and cache.accepts_replacement(expected, cigar, matcher._catalog)):
+        # Never accept caller-supplied lifecycle flags or event dates.
+        item.raw_data = dict(expected.raw_data, nyon_target=_signature(cigar))
         return cigar
     return None
 
@@ -136,6 +147,7 @@ def ingest_export(path):
     """Only a complete timestamped collection can enter the normal scrape pipeline."""
     from .models import PriceSource
     from .scraper import store_scrape
+    from .nyon_batch import manifest
 
     payload = json.loads(Path(path).read_text(encoding='utf-8'))
     if not isinstance(payload, dict) or not isinstance(payload.get('rows'), list):
@@ -148,10 +160,13 @@ def ingest_export(path):
     observed = datetime.fromisoformat(payload.get('started_at', ''))
     if timezone.is_naive(observed) or not timedelta() <= timezone.now() - observed <= timedelta(minutes=45):
         raise ValueError('尼翁采集时间无效或超过 45 分钟')
+    from .nyon_pages import check_pages
+    check_pages(payload)
     source = PriceSource.objects.get(slug='lcdh_nyon', active=True)
     offers, excluded = preview_export(source, rows)
     verified = [item for item, cigar, _ in offers if cigar]
     excluded.update(reason for _, cigar, reason in offers if not cigar)
-    result = store_scrape(source, verified, observed_at=observed, run_delisting=False, require_all=True)
+    result = store_scrape(source, verified, observed_at=observed, run_delisting=False,
+                          require_all=True, nyon_batch=manifest(verified))
     result['withheld'] = dict(excluded)
     return result

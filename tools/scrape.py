@@ -275,7 +275,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='爬取价格数据到本地DB')
     parser.add_argument('--source', '-s', help='只爬指定源')
     parser.add_argument('--exclude', action='append', default=[], help='排除指定源，可重复')
+    parser.add_argument('--nyon-catalog', type=Path, help='使用本轮带采集时间的尼翁目录')
     args = parser.parse_args()
+    if args.nyon_catalog and (args.source != 'lcdh_nyon' or args.exclude):
+        parser.error('--nyon-catalog 只能搭配 -s lcdh_nyon')
 
     from tools.price_lock import run_lock
     with run_lock(STATUS_FILE):
@@ -284,7 +287,11 @@ if __name__ == '__main__':
             free = _check_disk()
             if free is not None and free < MIN_FREE_GB:
                 sys.exit('Insufficient disk space')
-            r = scrape_source(args.source)
+            if args.nyon_catalog:
+                from price_tracker.nyon_catalog import ingest_export
+                r = ingest_export(args.nyon_catalog)
+            else:
+                r = scrape_source(args.source)
             _write_scrape_status({args.source: r})
             print({k: v for k, v in r.items() if k != 'snapshot_ids'})
             sys.exit(1 if 'error' in r else 0)

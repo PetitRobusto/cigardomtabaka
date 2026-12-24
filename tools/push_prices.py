@@ -93,6 +93,13 @@ def push_source(source_slug, run=None, *, status=None, post=None):
     if not API_KEY:
         return {'error': 'PRICE_PUSH_API_KEY missing'}
 
+    # Older v2 servers silently ignore the identity evidence. A separate
+    # path makes them reject this batch before writing any prices.
+    api_url = API_URL
+    if source_slug == 'lcdh_nyon' and ((source.config or {}).get('_nyon_verified')
+                                      or any('nyon_target' in item['raw_data'] for item in items)):
+        api_url += 'nyon/'
+
     totals = dict(received=0, matched=0, created=0, skipped=0, errors=0)
     for start in range(0, len(items), 500):
         if not timedelta(0) <= timezone.now() - observed <= timedelta(minutes=45):
@@ -101,7 +108,7 @@ def push_source(source_slug, run=None, *, status=None, post=None):
             return {'error': 'Superseded scrape'}
         batch = items[start:start + 500]
         payload = {'source_slug': source_slug, 'items': batch, 'observed_at': observed.isoformat()}
-        digest = hashlib.sha256(json.dumps([API_URL, payload], sort_keys=True).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps([api_url, payload], sort_keys=True).encode()).hexdigest()
         label = f'[{source_slug}] {start // 500 + 1}/{(len(items) + 499) // 500}'
         if status is not None and run.get('acknowledged', {}).get(digest) == len(batch):
             for key in ('received', 'matched', 'skipped'):
@@ -111,7 +118,7 @@ def push_source(source_slug, run=None, *, status=None, post=None):
         started = monotonic()
         print(f'{label} sending {len(batch)}', flush=True)
         response = (post or requests.post)(
-            API_URL, json=payload,
+            api_url, json=payload,
             headers={'X-API-Key': API_KEY}, timeout=120, allow_redirects=False,
         )
         if response.status_code == 404:

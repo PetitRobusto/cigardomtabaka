@@ -158,6 +158,9 @@ def _unique_cigar(brand, name, status='Current'):
 
 def match_offer(source, item, cache, matcher):
     raw = item.raw_data
+    if source.slug == 'lcdh_nyon' and 'nyon_target' in raw:
+        from .nyon_catalog import verified_target
+        return verified_target(item, cache, matcher)
     target = exact_target(source.slug, item.name)
     if target:
         brand, model = target

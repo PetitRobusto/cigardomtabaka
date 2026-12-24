@@ -59,6 +59,17 @@ def ingest_items(
     today = today or timezone.localdate(observed_at)
     if source.last_scraped and observed_at < source.last_scraped:
         raise ValueError('stale observation')
+    verified_nyon = False
+    if source.slug == 'lcdh_nyon':
+        tagged = [isinstance(i.raw_data, dict) and 'nyon_target' in i.raw_data for i in item_list]
+        if any(tagged) or (source.config or {}).get('_nyon_verified'):
+            # Once switched, an old cron run must not restore a fuzzy URL
+            # mapping or mark the intentionally withheld releases as gone.
+            if not all(tagged):
+                _record_error(result, 'nyon_evidence_required')
+                return result
+            verified_nyon = True
+            run_delisting = False
     missing_identity = False
     matcher = BaseScraper(source)
     # The API and the local scraper lock the source before ingestion.
@@ -167,6 +178,12 @@ def ingest_items(
                 result.skipped += 1
                 existing = decision.latest
                 raw = dict(existing.raw_data or {})
+                # A previously unchanged legacy price still needs the new
+                # evidence when the sender serializes this snapshot for push.
+                if verified_nyon:
+                    for field in ('nyon_target', 'brand', 'product', 'title_original', 'price_original',
+                                  'original_price_text', 'display_currency', 'display_price'):
+                        raw[field] = item.raw_data.get(field)
                 raw.setdefault('_event_at', existing.scraped_at.isoformat())
                 raw['_match_name'] = item.name
                 if use_preload and raw == existing.raw_data:
@@ -240,15 +257,18 @@ def ingest_items(
     if result.snapshot_ids:
         result.observed_at = observed_at
         fields = ['last_scraped']
+        config = dict(source.config or {})
         if mode == 'scrape':
             # Carry a complete baseline through partial runs. The snapshot
             # timestamps for unchanged offers move forward on every sighting.
-            config = dict(source.config or {})
             if result.complete or not config.get('_catalog_since'):
                 config['_catalog_since'] = observed_at.isoformat()
             count = len(result.snapshot_ids) - result.delisted - result.repeated_delistings
             if result.complete or count > config.get('_catalog_size', 0):
                 config['_catalog_size'] = count
+        if verified_nyon:
+            config['_nyon_verified'] = True
+        if config != source.config and (mode == 'scrape' or verified_nyon):
             source.config = config
             fields.append('config')
         source.last_scraped = observed_at

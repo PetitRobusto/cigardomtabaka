@@ -1,6 +1,7 @@
 """Read public catalog evidence without ingestion, push or source configuration."""
 import asyncio
 import json
+from collections import Counter
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
@@ -43,15 +44,16 @@ class Command(BaseCommand):
             raise CommandError('未配置 lcdh_nyon 来源')
         try:
             rows = json.loads(Path(path).read_text(encoding='utf-8'))
+            if isinstance(rows, dict):
+                rows = rows.get('rows')
             offers, excluded = preview_export(source, rows)
         except (OSError, ValueError) as exc:
             raise CommandError(str(exc)) from exc
-        exact = [i for i, _, label in offers if label == '同名同规']
-        unmatched = sum(c is None for _, c, _ in offers)
+        matched = [i for i, c, _ in offers if c]
+        counts = Counter(reason for _, _, reason in offers)
         self.stdout.write(f'lcdh_nyon 只读核对 {len(rows)} 条，解析 {len(offers)} 条，'
-                          f'同名同规 {len(exact)} 条，其中有货 {sum(i.in_stock for i in exact)} 条，'
-                          f'待复核 {len(offers) - len(exact) - unmatched} 条，'
-                          f'未匹配 {unmatched} 条，排除 {dict(excluded)}')
+                          f'通过 {len(matched)} 条，其中有货 {sum(i.in_stock for i in matched)} 条，'
+                          f'待复核 {len(offers) - len(matched)} 条，排除 {dict(excluded)}，分类 {dict(counts)}')
         for item, cigar, label in offers:
             target = f'{cigar.pk} {cigar.brand} {cigar.english_name}' if cigar else ''
             edition = ' / '.join(filter(None, [cigar.status, cigar.release_type, cigar.release_name])) if cigar else ''

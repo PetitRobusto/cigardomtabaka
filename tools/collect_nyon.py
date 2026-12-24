@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 BASE = 'https://la-casa-del-habano-nyon.com/en/categorie-produit/cigares-cubains/'
@@ -79,8 +80,16 @@ def save(path, rows):
             Path(f.name).unlink(missing_ok=True)
 
 
-def collect(path, total, browser_factory=None):
-    rows = json.loads(path.read_text(encoding='utf-8')) if path.exists() else []
+def collect(path, total, browser_factory=None, *, tracker=False):
+    payload = json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
+    if tracker:
+        if payload is None:
+            payload = dict(started_at=datetime.now(timezone.utc).isoformat(), total=total, rows=[])
+        if not isinstance(payload, dict) or payload.get('total') != total or not payload.get('started_at'):
+            raise ValueError('请为本轮带时间戳的采集使用新文件')
+        rows = payload.get('rows')
+    else:
+        rows = payload if path.exists() else []
     validate(rows)
     if total < 1 or len(rows) > total or (len(rows) < total and len(rows) % PER_PAGE):
         raise ValueError('目录数量与断点不符，请核对总数和已完成页')
@@ -104,7 +113,7 @@ def collect(path, total, browser_factory=None):
                 category = re.search(r'/cigares-cubains/([^/]+)/', row['url'])
                 row['brand'] = category[1] if category else ''
             rows.extend(batch)
-            save(path, rows)
+            save(path, payload if tracker else rows)
             print(f'第 {number} 页，累计 {len(rows)}/{total}', flush=True)
 
 
@@ -112,5 +121,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path('/tmp/lcdh_cigars.json'))
     parser.add_argument('--total', type=int, default=684, help='本轮分类页标注的商品总数')
+    parser.add_argument('--tracker', action='store_true', help='保留首屏采集时间，供 Price Tracker 校验')
     args = parser.parse_args()
-    collect(args.output, args.total)
+    collect(args.output, args.total, tracker=args.tracker)

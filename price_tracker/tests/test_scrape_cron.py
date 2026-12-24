@@ -159,11 +159,11 @@ sys.exit(int(os.environ.get(sys.argv[0], '0')))
     for stage in ('scrape', 'push_prices', 'cleanup_after_scrape'):
         (tmp_path / 'tools' / (stage + '.py')).write_text(script)
 
-    def run(mode, collect=0, push=0, clean=0):
+    def run(mode, collect=0, push=0, clean=0, path=None):
         env = dict(os.environ, PYTHONPATH=str(root))
         env.update({'tools/scrape.py': str(collect), 'tools/push_prices.py': str(push),
                     'tools/cleanup_after_scrape.py': str(clean)})
-        return subprocess.run(['bash', root / 'tools/run_price_pipeline.sh', mode],
+        return subprocess.run(['bash', root / 'tools/run_price_pipeline.sh', mode, *([path] if path else [])],
                               cwd=tmp_path, env=env, capture_output=True, text=True, timeout=8)
 
     result = run('hourly')
@@ -171,6 +171,11 @@ sys.exit(int(os.environ.get(sys.argv[0], '0')))
     assert result.stdout.splitlines()[:2] == ['tools/scrape.py --exclude lcdh_nyon',
                                              'tools/push_prices.py -a --after-scrape']
     assert 'tools/push_prices.py -s lcdh_nyon' in run('nyon').stdout
+    assert run('nyon-catalog').returncode != 0
+    catalog = run('nyon-catalog', path='catalog.json')
+    assert catalog.returncode == 0
+    assert catalog.stdout.splitlines()[:2] == ['tools/scrape.py -s lcdh_nyon --nyon-catalog catalog.json',
+                                               'tools/push_prices.py -s lcdh_nyon']
     partial = run('hourly', collect=3)
     assert partial.returncode == 1 and 'push_prices.py' in partial.stdout
     failed = run('hourly', collect=1)

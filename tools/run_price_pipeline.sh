@@ -4,6 +4,7 @@ set -eu
 case "$1" in
     hourly) seconds=240; scrape=(--exclude lcdh_nyon); push=(-a --after-scrape) ;;
     nyon) seconds=900; scrape=(-s lcdh_nyon); push=(-s lcdh_nyon) ;;
+    nyon-catalog) seconds=900; scrape=(-s lcdh_nyon --nyon-catalog "${2:?missing Nyon catalog}"); push=(-s lcdh_nyon) ;;
     *) exit 2 ;;
 esac
 exec 9>>tools/.scrape_status.json.lock

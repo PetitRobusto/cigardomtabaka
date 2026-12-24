@@ -37,7 +37,7 @@ def require_api_key(view_func):
 @csrf_exempt
 @require_POST
 @require_api_key
-def push_bulk(request):
+def push_bulk(request, *, nyon_catalog=False):
     """批量接收爬虫价格数据
 
     POST /api/prices/push-bulk-v2/
@@ -79,6 +79,8 @@ def push_bulk(request):
 
     for row in items_data:
         raw = row.get('raw_data') or {}
+        if nyon_catalog and (source_slug != 'lcdh_nyon' or not isinstance(raw, dict) or 'nyon_target' not in raw):
+            return JsonResponse({'error': 'Verified Nyon catalog required'}, status=400)
         if (not isinstance(raw, dict) or (row['in_stock'] and raw.get('delisted'))
                 or not isinstance(row.get('url', ''), str)
                 or not isinstance(row.get('name'), str)

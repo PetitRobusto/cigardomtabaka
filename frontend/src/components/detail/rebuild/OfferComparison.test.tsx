@@ -12,6 +12,32 @@ const quote: Variant = {
 };
 
 describe('rebuilt detail presentation', () => {
+  it('shows an original CHF price only for an actual discount', () => {
+    const detail = (original_price: number) => renderToStaticMarkup(
+      <OfferComparison variants={[{ ...quote, currency: 'CHF', current_price: 64, original_price }]} />,
+    );
+    expect(detail(82.5)).toContain('CHF 64');
+    expect(detail(82.5)).toContain('<del>CHF 82.5</del>');
+    expect(detail(64)).not.toContain('<del>');
+    expect(detail(60)).not.toContain('<del>');
+  });
+
+  it('keeps multi-pack prices in the detail view and shows only one unit average per card', () => {
+    const source = { source_id: 1, source_slug: 'lcdh_nyon', source_name: 'Nyon', price: 64, original_price: 82.5,
+      currency: 'CHF', price_cny: 496, box_size: 15, in_stock: true, url: '' };
+    const html = renderToStaticMarkup(<PriceCard index={0} onClick={() => {}} cigar={{
+      cigar_id: 1, cigar_name: '中文', cigar_name_en: 'English', cigar_brand: '', cigar_brand_cn: '',
+      cigar_image_url: '', in_stock: true, avg_per_stick_cny: 33,
+      sources: [source, { ...source, box_size: 25, price: 100, price_cny: 775, original_price: null }],
+    }} />);
+    expect(html.match(/¥/g)).toHaveLength(1);
+    expect(html).toContain('¥32.04');
+    expect(html).not.toContain('CHF');
+    expect(html).not.toContain('>折<');
+    expect(html).not.toContain('15支');
+    expect(html).not.toContain('25支');
+  });
+
   it('shows distinct product, status, raw currency, record count and real exchange configuration', () => {
     const html = renderToStaticMarkup(<OfferComparison variants={[{ ...quote, record_count: 12, source_currency: 'USD', source_exchange_rate: 7.1 }]} />);
     expect(html).toContain('真实款式名称');

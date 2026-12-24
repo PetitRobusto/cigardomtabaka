@@ -93,16 +93,44 @@ def push_source(source_slug, run=None, *, status=None, post=None):
     if not API_KEY:
         return {'error': 'PRICE_PUSH_API_KEY missing'}
 
+    # Older v2 servers silently ignore the identity evidence. A separate
+    # path makes them reject this batch before writing any prices.
+    api_url = API_URL
+    batch_size = 500
+    nyon_batch = None
+    if source_slug == 'lcdh_nyon' and ((source.config or {}).get('_nyon_verified')
+                                      or any('nyon_target' in item['raw_data'] for item in items)):
+        from price_tracker.nyon_batch import MAX_OFFERS
+        nyon_batch = (source.config or {}).get('_nyon_batch')
+        if not isinstance(nyon_batch, dict) or nyon_batch.get('count') != len(items) or len(items) > MAX_OFFERS:
+            return {'error': 'Missing or incomplete verified Nyon set'}
+        batch_size = MAX_OFFERS
+        # Rebuild the wire amounts from the latest observed card. A local
+        # snapshot may retain yesterday's amount within the dedup tolerance.
+        from price_tracker.nyon_catalog import parse_export
+        from price_tracker.scrapers.lcdh_nyon import LCDHNyonScraper
+        cards = [dict(name=i['raw_data'].get('title_original'), price=i['raw_data'].get('price_original'),
+                      in_stock=i['raw_data'].get('stock_original'), url=i['url']) for i in items]
+        parsed, excluded = parse_export(LCDHNyonScraper(source), cards)
+        if excluded or len(parsed) != len(items):
+            return {'error': 'Incomplete Nyon card evidence'}
+        for wire, card in zip(items, parsed):
+            wire.update(price=card.price, original_price=card.original_price,
+                        raw_data=dict(card.raw_data, nyon_target=wire['raw_data'].get('nyon_target')))
+        api_url += 'nyon/'
+
     totals = dict(received=0, matched=0, created=0, skipped=0, errors=0)
-    for start in range(0, len(items), 500):
+    for start in range(0, len(items), batch_size):
         if not timedelta(0) <= timezone.now() - observed <= timedelta(minutes=45):
             return {'error': 'Scrape outside freshness window'}
         if not PriceSource.objects.filter(pk=source.pk, active=True, last_scraped=observed).exists():
             return {'error': 'Superseded scrape'}
-        batch = items[start:start + 500]
+        batch = items[start:start + batch_size]
         payload = {'source_slug': source_slug, 'items': batch, 'observed_at': observed.isoformat()}
-        digest = hashlib.sha256(json.dumps([API_URL, payload], sort_keys=True).encode()).hexdigest()
-        label = f'[{source_slug}] {start // 500 + 1}/{(len(items) + 499) // 500}'
+        if nyon_batch:
+            payload['nyon_batch'] = nyon_batch
+        digest = hashlib.sha256(json.dumps([api_url, payload], sort_keys=True).encode()).hexdigest()
+        label = f'[{source_slug}] {start // batch_size + 1}/{(len(items) + batch_size - 1) // batch_size}'
         if status is not None and run.get('acknowledged', {}).get(digest) == len(batch):
             for key in ('received', 'matched', 'skipped'):
                 totals[key] += len(batch)
@@ -111,7 +139,7 @@ def push_source(source_slug, run=None, *, status=None, post=None):
         started = monotonic()
         print(f'{label} sending {len(batch)}', flush=True)
         response = (post or requests.post)(
-            API_URL, json=payload,
+            api_url, json=payload,
             headers={'X-API-Key': API_KEY}, timeout=120, allow_redirects=False,
         )
         if response.status_code == 404:

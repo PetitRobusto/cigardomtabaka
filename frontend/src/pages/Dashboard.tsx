@@ -1,6 +1,7 @@
 import { needsStockCheck } from '../utils/offerPricing';
 import { useMemo, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSources } from '../hooks/useSources';
 import { useLatestPrices } from '../hooks/useLatestPrices';
 import { useRecentChanges } from '../hooks/useRecentChanges';
 import { useUIStore } from '../store/uiStore';
@@ -46,11 +47,21 @@ function extractBrands(cigars: CigarListItem[]): BrandInfo[] {
 export default function Dashboard() {
   const navigate = useNavigate();
   const { activeBrand, setActiveBrand } = useUIStore();
-  const { data: cigars = [], isLoading, error, refetch } = useLatestPrices();
-  const { data: changesData } = useRecentChanges();
+  const [params, setParams] = useSearchParams();
+  const source = params.get('source') || '';
+  const { data: sources = [] } = useSources();
+  const { data: cigars = [], isLoading, error, refetch } = useLatestPrices(source);
+  const { data: changesData } = useRecentChanges(!source);
   const { setMeta } = usePageMeta();
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState<'all' | 'in' | 'out' | 'unverified' | 'delisted' | 'invalid'>('all');
+  const status = params.get('status') || 'all';
+  function updateFilter(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    if (key === 'source') setActiveBrand('');
+    setParams(next);
+  }
 
   useEffect(() => {
     setMeta({
@@ -84,7 +95,6 @@ export default function Dashboard() {
   </div>;
   if (isLoading) return <>{manage}<LoadingState text="加载价格数据…" /></>;
   if (error) return <>{manage}<ErrorState message="数据加载失败，请刷新重试" onRetry={() => refetch()} /></>;
-  if (filtered.length === 0) return <>{manage}<EmptyState title="暂无价格数据" description="等待价格数据抓取完成后自动显示" /></>;
 
   return (
     <div data-guide="prices-dashboard">
@@ -95,7 +105,7 @@ export default function Dashboard() {
           brandCount={brands.length}
           sourceCount={[...new Set(cigars.flatMap(c => c.sources.map(s => s.source_slug)))].length}
         />
-        {changesData && (
+        {!source && changesData && (
           <RecentChangesCarousel
             priceChanges={changesData.price_changes}
             restocks={changesData.restocks}
@@ -103,31 +113,38 @@ export default function Dashboard() {
           />
         )}
         <div className="mb-5 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-white p-3 shadow-sm">
+          <select aria-label="价格来源" value={source} onChange={event => updateFilter('source', event.target.value)}
+            className="max-w-full rounded-lg border border-border bg-white px-3 py-2 text-sm font-semibold text-accent">
+            <option value="">全部来源</option>
+            {source && !sources.some(s => s.slug === source) && <option value={source}>{source}</option>}
+            {sources.map(s => <option key={s.slug} value={s.slug}>{s.short_name || s.name}</option>)}
+          </select>
           <input
             aria-label="搜索雪茄、品牌或品型"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索款式 / 品牌 / 品型"
-            className="min-w-[220px] flex-1 rounded-lg border border-border bg-cream px-3 py-2 text-sm outline-none focus:border-gold"
+            className="min-w-[140px] flex-1 md:min-w-[220px] rounded-lg border border-border bg-cream px-3 py-2 text-sm outline-none focus:border-gold"
           />
           {([['all', '全部'], ['in', '在售'], ['out', '缺货'], ['unverified', '待核实'], ['delisted', '含已下架'], ['invalid', '无有效价格']] as const).map(([value, label]) => (
             <button
               key={value}
               type="button"
-              onClick={() => setStatus(value)}
+              onClick={() => updateFilter('status', value === 'all' ? '' : value)}
               className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${status === value ? 'border-fg bg-fg text-white' : 'border-border bg-white text-muted hover:border-gold hover:text-fg'}`}
             >
               {label}
             </button>
           ))}
-          <span className="w-full text-xs text-muted md:ml-auto md:w-auto">{filtered.length} 款 · 均价口径统一</span>
+          <span className="w-full text-xs text-muted md:ml-auto md:w-auto">筛选结果 {filtered.length} 款</span>
         </div>
         <BrandTabs brands={brands} activeBrand={activeBrand} onSelect={setActiveBrand} />
+        {!filtered.length && <EmptyState title="暂无匹配的报价" description="请调整来源、品牌、状态或搜索词" />}
         <PriceCardGrid
           cigars={filtered}
           onCardClick={(cigar) => {
             const slug = generateCigarSlugFromParts(cigar.cigar_brand, cigar.cigar_name_en || cigar.cigar_name);
-            navigate(`/prices/cigar/${cigar.cigar_id}/${slug}`);
+            navigate({ pathname: `/prices/cigar/${cigar.cigar_id}/${slug}`, search: params.toString() });
           }}
         />
     </div>

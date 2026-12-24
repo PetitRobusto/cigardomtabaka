@@ -20,7 +20,7 @@ export function PriceCard({ cigar, index, onClick }: PriceCardProps) {
         ${!cigar.in_stock ? 'opacity-60' : ''}`}
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: index * 0.03, duration: 0.35, ease: [0.4, 0, 0.2, 1] }}
+      transition={{ delay: Math.min(index, 8) * 0.03, duration: 0.35, ease: [0.4, 0, 0.2, 1] }}
       onClick={onClick}
       layout
     >
@@ -110,22 +110,22 @@ export function PriceCard({ cigar, index, onClick }: PriceCardProps) {
               ¥{avg.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}
             </span>
           ) : (
-            <span className="text-sm font-medium text-muted">暂无报价</span>
+            <span className="text-sm font-medium text-muted">{cigar.in_stock ? '待核实' : '暂无报价'}</span>
           )}
         </div>
 
         {/* 来源计数 — 只计算在售的唯一网站 */}
         <div className="flex items-center gap-1.5 text-[0.7rem] text-muted">
-          <span className="font-semibold text-accent">{new Set(active.map(s => s.source_slug)).size}</span>
-          <span>个网站有有效在售价</span>
+          {cigar.in_stock && !active.length ? (
+            <span>{cigar.sources.some(s => s.in_stock && s.anomaly?.exclude_from_aggregate)
+              ? '价格异常，未计入均价' : '暂无法折算单支价'}</span>
+          ) : <>
+            <span className="font-semibold text-accent">{new Set(active.map(s => s.source_slug)).size}</span>
+            <span>个网站有有效在售价</span>
+          </>}
           {cigar.sources.some(s => s.delisted) && (
             <span className="ml-1 px-1.5 py-0.5 rounded bg-gray-100 text-gray-500 font-bold text-[0.6rem] border border-gray-300">
               含已下架
-            </span>
-          )}
-          {cigar.sources.some(s => s.original_price) && (
-            <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 font-bold text-[0.6rem] border border-amber-300">
-              折
             </span>
           )}
         </div>

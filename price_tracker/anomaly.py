@@ -15,23 +15,48 @@ def detect_and_mark_group(cigar_id: int, box_size: int) -> int:
 
 
 def detect_and_mark_groups(groups):
-    """Read only numeric fields, then apply the same IQR to each touched group."""
+    """Use one rate table for verified Nyon comparisons and preserve other sources."""
+    from django.db.models import BooleanField, Case, Value, When
     from price_tracker.models import PriceSnapshot
+    from price_tracker.pricing import convert_to_cny, current_rates
 
+    rates = current_rates()
     by_group = defaultdict(list)
     rows = PriceSnapshot.objects.filter(
         cigar_id__in={cid for cid, _ in groups},
-    ).order_by('price_cny').values_list('cigar_id', 'box_size', 'id', 'price_cny', 'is_anomalous')
-    for cid, size, pk, price, marked in rows.iterator():
+    ).annotate(verified=Case(
+        When(source__slug='lcdh_nyon', raw_data__has_key='nyon_target', then=Value(True)),
+        # Legacy Nyon matches cannot establish a baseline for verified prices.
+        When(source__slug='lcdh_nyon', then=Value(None)),
+        default=Value(False), output_field=BooleanField(),
+    )).order_by('price_cny').values_list(
+        'cigar_id', 'box_size', 'id', 'price_cny', 'is_anomalous', 'price', 'currency', 'verified')
+    for cid, size, pk, price, marked, amount, currency, verified in rows.iterator():
         if (cid, size) in groups:
-            by_group[cid, size].append((pk, price, marked))
+            by_group[cid, size].append((pk, price, marked, amount, currency, verified))
 
     changed = {False: [], True: []}
     for key, observations in by_group.items():
-        prices = [price for _, price, _ in observations if price is not None]
+        prices = [row[1] for row in observations if row[1] is not None]
         bounds = _bounds(prices) if len(prices) >= 4 else None
-        for pk, price, marked in observations:
-            if bounds is None:
+        # Compare verified Nyon offers at a single FX date even when another
+        # vendor triggers this recalculation. Never rewrite historical amounts.
+        normalized = {}
+        if any(row[-1] for row in observations):
+            normalized = {pk: convert_to_cny(amount, currency, rates=rates)
+                          for pk, _, _, amount, currency, verified in observations if verified is not None}
+        comparable = sorted(x for x in normalized.values() if x is not None)
+        # Repeated identical quotes (including stock changes) can collapse
+        # IQR to zero. Require a >10% deviation from the median as well
+        # as an IQR outlier for verified cross-store comparisons only.
+        common_bounds = _bounds(comparable, relative_floor=0.10) if len(comparable) >= 4 else None
+        for pk, price, marked, _, _, verified in observations:
+            if verified:
+                price = normalized[pk]
+                if price is None or common_bounds is None:
+                    continue
+                anomalous = price < common_bounds[0] or price > common_bounds[1]
+            elif bounds is None:
                 anomalous = False
             elif price is None:
                 continue
@@ -48,7 +73,7 @@ def detect_and_mark_groups(groups):
     return len(changed[True])
 
 
-def _bounds(prices):
+def _bounds(prices, *, relative_floor=0):
     def percentile(data, p):
         """线性插值分位数"""
         k = (len(data) - 1) * p
@@ -61,7 +86,12 @@ def _bounds(prices):
     q1 = percentile(prices, 0.25)
     q3 = percentile(prices, 0.75)
     iqr = q3 - q1
-    return q1 - 3 * iqr, q3 + 3 * iqr
+    low, high = q1 - 3 * iqr, q3 + 3 * iqr
+    if relative_floor:
+        median = percentile(prices, 0.5)
+        low = min(low, median * (1 - relative_floor))
+        high = max(high, median * (1 + relative_floor))
+    return low, high
 
 
 def recalc_all():

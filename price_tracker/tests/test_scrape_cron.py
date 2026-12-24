@@ -159,18 +159,32 @@ sys.exit(int(os.environ.get(sys.argv[0], '0')))
     for stage in ('scrape', 'push_prices', 'cleanup_after_scrape'):
         (tmp_path / 'tools' / (stage + '.py')).write_text(script)
 
-    def run(mode, collect=0, push=0, clean=0):
+    def run(mode, collect=0, push=0, clean=0, path=None):
         env = dict(os.environ, PYTHONPATH=str(root))
         env.update({'tools/scrape.py': str(collect), 'tools/push_prices.py': str(push),
                     'tools/cleanup_after_scrape.py': str(clean)})
-        return subprocess.run(['bash', root / 'tools/run_price_pipeline.sh', mode],
+        return subprocess.run(['bash', root / 'tools/run_price_pipeline.sh', mode, *([path] if path else [])],
                               cwd=tmp_path, env=env, capture_output=True, text=True, timeout=8)
 
     result = run('hourly')
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[:2] == ['tools/scrape.py --exclude lcdh_nyon',
                                              'tools/push_prices.py -a --after-scrape']
-    assert 'tools/push_prices.py -s lcdh_nyon' in run('nyon').stdout
+    (tmp_path / 'tools/collect_nyon.py').write_text(
+        "import sys; print(' '.join(sys.argv)); assert '--tracker' in sys.argv")
+    scheduled = run('nyon')
+    assert scheduled.returncode == 0, scheduled.stderr
+    assert 'tools/collect_nyon.py --tracker --output' in scheduled.stdout
+    assert 'tools/scrape.py -s lcdh_nyon --nyon-catalog' in scheduled.stdout
+    assert 'tools/push_prices.py -s lcdh_nyon' in scheduled.stdout
+    (tmp_path / 'tools/collect_nyon.py').write_text("import sys; sys.exit(1)")
+    blocked = run('nyon')
+    assert blocked.returncode != 0 and 'push_prices.py' not in blocked.stdout
+    assert run('nyon-catalog').returncode != 0
+    catalog = run('nyon-catalog', path='catalog.json')
+    assert catalog.returncode == 0
+    assert catalog.stdout.splitlines()[:2] == ['tools/scrape.py -s lcdh_nyon --nyon-catalog catalog.json',
+                                               'tools/push_prices.py -s lcdh_nyon']
     partial = run('hourly', collect=3)
     assert partial.returncode == 1 and 'push_prices.py' in partial.stdout
     failed = run('hourly', collect=1)

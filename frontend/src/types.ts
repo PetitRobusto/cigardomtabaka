@@ -68,6 +68,7 @@ export interface Variant {
   url?: string;
   points: HistoryPoint[];
   current_price?: number | null;
+  original_price?: number | null;
   current_price_cny?: number | null;
   price_per_stick?: number | null;
   min_price?: number | null;

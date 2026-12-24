@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { fetchCigarDetail } from '../api';
 import { usePriceHistory } from '../hooks/usePriceHistory';
@@ -20,7 +20,9 @@ import { average, eligibleVariant, unitPrice } from '../utils/offerPricing';
 export default function CigarDetail() {
   const { id } = useParams<{ id: string }>();
   const { daysFilter, setDaysFilter } = useUIStore();
-  const prices = usePriceHistory(id, daysFilter);
+  const [params] = useSearchParams();
+  const source = params.get('source') || '';
+  const prices = usePriceHistory(id, daysFilter, source);
   const catalog = useQuery({ queryKey: ['cigar', id], queryFn: () => fetchCigarDetail(id!), enabled: !!id });
   const { setMeta } = usePageMeta();
   useEffect(() => {
@@ -46,7 +48,11 @@ export default function CigarDetail() {
   return (
     <PageTransition>
       <div className="rd-workspace">
-        <nav className="rd-breadcrumb" aria-label="面包屑"><Link to="/prices">价格追踪</Link> / {prices.data.cigar_name}</nav>
+        <nav className="rd-breadcrumb flex flex-wrap items-center gap-2" aria-label="面包屑">
+          <Link to={{ pathname: '/prices', search: params.toString() }}>{source ? variants[0]?.source_short_name || source : '价格追踪'}</Link>
+          / {prices.data.cigar_name}
+          {source && <Link className="ml-auto underline" to={`/prices/cigar/${id}`}>查看全部来源</Link>}
+        </nav>
         {catalog.error && <div className="rd-note mb-4">商品资料加载失败。<button onClick={() => catalog.refetch()} className="underline">重试资料</button></div>}
         <div className="rd-hero">
           <ProductPlate catalog={catalog.data} images={images} box={boxes} />

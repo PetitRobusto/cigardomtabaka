@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from .match_cache import MatchCache
 from .matcher import _basic_normalize
-from .nyon_matching import NyonIndex, link_matches
+from .nyon_matching import NyonIndex, link_matches, portable_fields
 from .offers import prepare_offer
 from .scrapers.lcdh_nyon import BASE_URL, BRAND_CATEGORIES, LCDHNyonScraper
 
@@ -87,8 +87,10 @@ def parse_export(scraper, rows):
 
 
 def _signature(cigar):
-    # Local primary keys are not portable across the sender and receiver.
-    return [cigar.brand, cigar.english_name, cigar.status, cigar.release_type, cigar.release_name]
+    # Local primary keys are not portable across the sender and receiver;
+    # normalized brand and model also tolerate metadata drift between them.
+    brand, model, _, _ = portable_fields(cigar.brand, cigar.english_name)
+    return [brand, model]
 
 
 def preview_export(source, rows):
@@ -135,7 +137,10 @@ def verified_target(item, cache, matcher):
     if not hasattr(matcher, '_nyon_index'):
         matcher._nyon_index = NyonIndex(matcher._catalog)
     cigar, _ = matcher._nyon_index.resolve(expected)
-    if (cigar and _signature(cigar) == raw['nyon_target']
+    target = raw['nyon_target']
+    if isinstance(target, list) and len(target) == 5:
+        target = list(portable_fields(target[0], target[1])[:2])
+    if (cigar and _signature(cigar) == target
             and cache.accepts_replacement(expected, cigar, matcher._catalog)):
         # Never accept caller-supplied lifecycle flags or event dates.
         item.raw_data = dict(expected.raw_data, nyon_target=_signature(cigar))

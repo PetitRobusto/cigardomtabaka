@@ -310,6 +310,41 @@ def test_special_release_must_match_series(scraper):
     assert NyonIndex([regular, special]).resolve(item)[0] is None
 
 
+def test_signature_tolerates_localized_and_lifecycle_drift():
+    from price_tracker.nyon_catalog import _signature
+
+    local = Cigar(id=983, brand='Romeo y Julieta', english_name='Club 羅密歐．朱麗葉俱樂部',
+                  status='Discontinued', release_type='', release_name='')
+    prod = Cigar(id=983, brand='Romeo y Julieta', english_name='Club 罗密欧．朱丽叶俱乐部',
+                 status='Current', release_type='', release_name='Línea Maestra')
+    assert _signature(local) == _signature(prod) == ['romeoyjulieta', 'club']
+    old = Cigar(brand='Romeo y Julieta', english_name='№ 1', status='Current')
+    renamed = Cigar(brand='Romeo y Julieta', english_name='Romeo No.1', status='Current')
+    assert _signature(old) == _signature(renamed) == ['romeoyjulieta', 'romeono1']
+
+
+def test_nyon_archive_accepts_renamed_cigar_only_for_same_lifecycle():
+    from price_tracker.match_cache import MatchCache
+    from price_tracker.nyon_matching import portable_fields
+    from price_tracker.scraper import ScrapedItem
+
+    old = Cigar(id=1, brand='Romeo y Julieta', english_name='№ 1', status='Current')
+    current = Cigar(id=2, brand='Romeo y Julieta', english_name='Romeo No.1', status='Current')
+    special = Cigar(id=3, brand='Romeo y Julieta', english_name='Romeo No.1',
+                    status='Special Releases', release_type='Other Special Release',
+                    release_name='Los 3 Romeos')
+    url = BASE_URL + '/en/boutique/cigares-cubains/romeo-y-julieta/romeo-y-julieta-no-1-tubos-10/'
+    cache = MatchCache({})
+    cache._slug = 'lcdh_nyon'
+    cache._archived[(url, 'No. 1 Tubos')].add(
+        portable_fields(old.brand, old.english_name, old.status, old.release_type))
+    item = ScrapedItem(name='Romeo y Julieta No. 1 Tubos', url=url,
+                       raw_data={'product': 'No. 1 Tubos'})
+
+    assert cache.accepts_replacement(item, current, [current, special])
+    assert not cache.accepts_replacement(item, special, [current, special])
+
+
 def test_tracker_checkpoint_preserves_first_timestamp(tmp_path):
     browser, page = browser_page()
     path = tmp_path / 'catalog.json'
@@ -401,8 +436,11 @@ def test_ingest_verified_only_rechecks_on_push_and_preserves_unseen(tmp_path, mo
     pushed.price = 150
     assert ingest_items(source, [pushed], mode='push', observed_at=observed, nyon_batch=source.config['_nyon_batch']).matched == 0
     pushed.price = 132.51
+    pushed.raw_data['nyon_target'] = ['Cohiba', 'Club', 'Current', '', '']
+    legacy_observed = observed + timedelta(seconds=1)
+    assert ingest_items(source, [pushed], mode='push', observed_at=legacy_observed, nyon_batch=manifest([pushed])).matched == 1
     pushed.raw_data['nyon_target'][1] = 'Mini'
-    assert ingest_items(source, [pushed], mode='push', observed_at=observed, nyon_batch=source.config['_nyon_batch']).matched == 0
+    assert ingest_items(source, [pushed], mode='push', observed_at=legacy_observed, nyon_batch=manifest([pushed])).matched == 0
     assert PriceSnapshot.objects.count() == 2
 
 @pytest.mark.parametrize('name,slug,ok', [

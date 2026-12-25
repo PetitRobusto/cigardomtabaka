@@ -60,6 +60,15 @@ _ALIASES = {
     'sancristobal': {'delahabanaprado': 'prado'},
 }
 
+# Portable identity for cross-database verification: ignore localized CJK
+# suffixes and lifecycle metadata that can drift between dev and production.
+def portable_fields(brand, english_name, status='', release_type=''):
+    brand_key = key(brand or '')
+    english = re.split(r'\s+[\u4e00-\u9fff]', english_name or '')[0]
+    model = _ALIASES.get(brand_key, {}).get(key(english), key(english))
+    return brand_key, model, status or '', release_type or ''
+
+
 # A year alone does not identify a release. Match only reviewed labels,
 # requiring the corresponding release series and declared quantity too.
 _SPECIAL = {

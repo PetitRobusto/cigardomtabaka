@@ -15,7 +15,7 @@ from price_tracker.nyon_matching import NyonIndex, link_matches
 from price_tracker.nyon_pages import PER_PAGE, page_digest
 from price_tracker.nyon_batch import manifest
 from price_tracker.scrapers.lcdh_nyon import BASE_URL, LCDHNyonScraper
-from tools.collect_nyon import BASE, CatalogBlocked, collect
+from tools.collect_nyon import BASE, CatalogBlocked, collect, read_page
 
 
 def row(n=1, **changes):
@@ -89,6 +89,94 @@ def test_failure_leaves_last_good_page(tmp_path, failure):
         collect(path, 26, browser)
     assert path.read_text() == data
     assert page.goto.call_count == 1
+
+
+def test_read_page_settles_cloudflare_challenge_to_final_response():
+    browser, page = browser_page()
+    page.goto.return_value.status = 403
+    page.goto.return_value.headers = {'cf-mitigated': 'challenge'}
+    page.goto.return_value.url = BASE
+    page.url = BASE
+    final = Mock(status=200, headers={}, url=BASE)
+    final.request.is_navigation_request.return_value = True
+    final.frame = page.main_frame
+    callbacks = []
+    delivered = []
+    page.on.side_effect = lambda event, callback: callbacks.append(callback) if event == 'response' else None
+    page.title.side_effect = lambda: 'Cuban cigars' if delivered else 'Just a moment...'
+
+    def wait(ms):
+        if not delivered:
+            delivered.append(True)
+            for callback in callbacks:
+                callback(final)
+
+    page.wait_for_timeout.side_effect = wait
+    page.evaluate.return_value = [row(1)]
+
+    assert read_page(page, 1, 24) == ([row(1)], 24)
+    page.wait_for_timeout.assert_called_once_with(3000)
+    page.remove_listener.assert_called_once_with('response', callbacks[0])
+
+
+def test_read_page_stops_when_challenge_reloads_to_a_block_page():
+    browser, page = browser_page()
+    page.goto.return_value.status = 403
+    page.goto.return_value.headers = {'cf-mitigated': 'challenge'}
+    page.goto.return_value.url = BASE
+    page.url = BASE
+    final = Mock(status=403, headers={}, url=BASE)
+    final.request.is_navigation_request.return_value = True
+    final.frame = page.main_frame
+    callbacks = []
+    delivered = []
+    page.on.side_effect = lambda event, callback: callbacks.append(callback) if event == 'response' else None
+    page.title.side_effect = lambda: 'Attention Required! | Cloudflare' if delivered else 'Just a moment...'
+
+    def wait(ms):
+        if not delivered:
+            delivered.append(True)
+            for callback in callbacks:
+                callback(final)
+
+    page.wait_for_timeout.side_effect = wait
+
+    with pytest.raises(CatalogBlocked, match='拒绝访问'):
+        read_page(page, 1, 24)
+    assert page.wait_for_timeout.call_count == 1
+
+
+def test_read_page_stops_when_cloudflare_challenge_never_settles(monkeypatch):
+    import tools.collect_nyon as collect_nyon
+
+    monkeypatch.setattr(collect_nyon, 'CHALLENGE_MAX_POLLS', 2)
+    browser, page = browser_page()
+    page.goto.return_value.status = 403
+    page.goto.return_value.headers = {'cf-mitigated': 'challenge'}
+    page.title.return_value = 'Just a moment...'
+
+    with pytest.raises(CatalogBlocked, match='Cloudflare 验证页'):
+        read_page(page, 1, 24)
+    assert page.wait_for_timeout.call_count == 2
+
+
+def test_public_browser_uses_invisible_playwright_direct(monkeypatch):
+    import invisible_playwright
+    import tools.collect_nyon as collect_nyon
+
+    browser = MagicMock()
+    manager = MagicMock()
+    manager.__enter__.return_value = browser
+    factory = MagicMock(return_value=manager)
+    monkeypatch.setattr(invisible_playwright, 'InvisiblePlaywright', factory)
+
+    with collect_nyon.public_browser() as context:
+        assert context is browser.new_context.return_value
+
+    factory.assert_called_once_with(headless=True, locale='en-US')
+    browser.new_context.assert_called_once_with(locale='en-US')
+    context.close.assert_called_once_with()
+    manager.__exit__.assert_called_once()
 
 
 @pytest.fixture

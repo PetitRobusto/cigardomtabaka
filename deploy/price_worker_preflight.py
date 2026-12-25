@@ -26,6 +26,7 @@ def check():
     from price_tracker.models import PriceSource, PriceSnapshot, ExchangeRate
     from cigars.models import Cigar
     from playwright.sync_api import sync_playwright
+    from invisible_playwright import InvisiblePlaywright
     from curl_cffi import requests
 
     scrape._load_scraper_credentials()

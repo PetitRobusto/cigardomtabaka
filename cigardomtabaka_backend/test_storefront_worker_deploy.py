@@ -52,13 +52,22 @@ class StorefrontWorkerDeployTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             calls = Path(directory) / 'calls'
             mock = 'sudo() { printf "%s\\n" "$*" >> "$CALLS"; return "$AUDIT_STATUS"; }\n'
-            for enabled, status, expected in [('true', '0', 0), ('true', '7', 7), ('false', '7', 0)]:
-                with self.subTest(enabled=enabled, status=status):
+            mock += 'git() { test "$*" = "rev-parse HEAD" && echo "$ACTUAL_SHA"; }\n'
+            receipt = Path(directory) / '.git/price-worker-release'
+            receipt.parent.mkdir()
+            sha = 'a' * 40
+            for enabled, status, head, expected in [('true', '0', sha, 0), ('true', '7', sha, 7),
+                                                     ('false', '7', sha, 0), ('true', '0', 'b' * 40, 1)]:
+                with self.subTest(enabled=enabled, status=status, head=head):
                     calls.write_text('')
+                    receipt.write_text('previous\n')
                     result = subprocess.run(['bash', '-e', '-c', mock + verification], capture_output=True, text=True,
+                                            cwd=directory,
                                             env={**os.environ, 'CALLS': str(calls), 'STOREFRONT_DEPLOY': enabled,
-                                                 'AUDIT_STATUS': status})
-                    self.assertEqual(result.returncode, expected)
+                                                 'DEPLOY_SHA': sha, 'ACTUAL_SHA': head, 'DEPLOY_RUN_ID': '42',
+                                                 'DEPLOY_ATTEMPT': '2', 'AUDIT_STATUS': status})
+                    self.assertEqual(result.returncode, expected, result.stderr)
+                    self.assertEqual(receipt.read_text(), 'previous\n' if expected else f'{sha} 42 2\n')
                     commands = calls.read_text().splitlines()
                     self.assertEqual(len(commands), 1 if enabled == 'true' else 0)
                     if commands:

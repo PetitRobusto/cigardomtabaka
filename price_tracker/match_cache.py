@@ -7,6 +7,7 @@ from cigars.models import Cigar
 
 from .matcher import _basic_normalize
 from .models import PriceSnapshot, PriceSource
+from .nyon_matching import portable_fields
 
 if TYPE_CHECKING:
     from .scraper import ScrapedItem
@@ -24,6 +25,7 @@ class MatchCache:
         self._cigars = None
         self._hits = 0
         self._misses = 0
+        self._slug = None
 
     @classmethod
     def for_source(cls, source: PriceSource, *, urls=None) -> "MatchCache":
@@ -50,9 +52,14 @@ class MatchCache:
             raw_data = snap['raw_data'] or {}
             product = raw_data.get('product', '') if isinstance(raw_data, dict) else ''
             if snap['cigar__deleted_at']:
-                identity = (_basic_normalize(snap['cigar__brand']),
-                            _basic_normalize(snap['cigar__english_name']), snap['cigar__status'],
-                            snap['cigar__release_type'], snap['cigar__release_name'])
+                if source.slug == 'lcdh_nyon':
+                    identity = portable_fields(
+                        snap['cigar__brand'], snap['cigar__english_name'],
+                        snap['cigar__status'], snap['cigar__release_type'])
+                else:
+                    identity = (_basic_normalize(snap['cigar__brand']),
+                                _basic_normalize(snap['cigar__english_name']), snap['cigar__status'],
+                                snap['cigar__release_type'], snap['cigar__release_name'])
                 archived[(url, '')].add(identity)
                 if product:
                     archived[(url, product)].add(identity)
@@ -76,6 +83,7 @@ class MatchCache:
         )
         result = cls(cache)
         result._archived = archived
+        result._slug = source.slug
         if urls is not None:
             # Keep all IDs above for ambiguity checks, even after a deletion.
             result._cigars = Cigar.objects.filter(deleted_at__isnull=True).only('id').in_bulk(
@@ -115,9 +123,14 @@ class MatchCache:
         if not old:
             return True
 
-        def identity(cigar):
-            return (_basic_normalize(cigar.brand), _basic_normalize(cigar.english_name),
-                    cigar.status, cigar.release_type, cigar.release_name)
+        if self._slug == 'lcdh_nyon':
+            def identity(cigar):
+                return portable_fields(cigar.brand, cigar.english_name,
+                                       cigar.status, cigar.release_type)
+        else:
+            def identity(cigar):
+                return (_basic_normalize(cigar.brand), _basic_normalize(cigar.english_name),
+                        cigar.status, cigar.release_type, cigar.release_name)
 
         key = identity(candidate)
         if not key[0] or not key[1] or old != {key}:

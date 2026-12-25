@@ -11,17 +11,22 @@ Agent 执行前遵守[部署授权边界](../AGENTS.md#安全边界)。推送到
 
 ## 价格采集机需要单独验收
 
-GitHub Deploy 更新 VPS 上的接收端。两条 Hermes 采集任务在本地运行，发布后另核对入口、运行环境和源码。先查 CI、Deploy 的成功提交，再从 VPS 只读取得实际版本。以下检查不会修改任务、访问商家或推送数据。
+主分支发布分两段。GitHub Actions 更新 VPS 接收端。在采集机首次安装同步服务后，用户定时器 `cdt-price-sync.timer` 每五分钟检查一次 VPS 已完成的版本。整点六站和 Nyon 各自沿用原 Hermes 时间。运行中的任务继续使用启动时的目录，下一次从 `~/.local/share/cdt-price/current` 读取已切换版本。开发工作树和未合并分支不会直接进入采集。
+
+1. Deploy 最后在 VPS 的 `.git/price-worker-release` 写入提交、运行 ID 和尝试编号。跳过过期提交、健康检查失败或只有 HEAD 变化时无法触发切换。
+2. `deploy/sync_price_workers.py` 通过 SSH 核对 VPS 工作树、HEAD 和完成记录，检查同仓库同一 SHA 的主分支 CI 与对应 Deploy 尝试均成功，且该提交仍在主分支顶端并延续当前版本。Git 只获取对象，不切分支、不合并或重置本地修改。回滚需通过新的修复提交。
+3. 采集机从 Git 导出独立目录，复用本地虚拟环境、环境文件、开发库和同一把锁。私有采集配置从 `.runtime-tools/.price_tracker.env` 读取，文件仍须为属主私有的常规文件。每个版本保留自己的采集清单。预检核实依赖版本、配置、爬虫注册及数据库只读查询，复核 VPS 版本后原子切换。失败时保留原版本并在下轮重试，不自动安装依赖、运行迁移或补采。新增数据库字段、依赖或站点配置须另行准备。采集库、商家访问与实际报价仍须按当轮日志验收。
+
+在采集机只读核对，另检查两条 Hermes 任务的最新运行日志、版本、接收确认数及失败原因。检查脚本须在有该 Git 对象的项目仓库中运行。
 
 ```bash
 sha=$(ssh -o BatchMode=yes jason@103.110.65.50 'cd /opt/cigardomtabaka && git diff --quiet HEAD && git rev-parse HEAD')
-python3 deploy/check_price_workers.py "$sha"
 python3 deploy/check_price_workers.py "$sha" --require-pinned
+systemctl --user list-timers cdt-price-sync.timer
+journalctl --user -u cdt-price-sync.service -n 20 --no-pager
 ```
 
-第一项从两个实际启动脚本解析目录，对照本地 Git 中该提交的采集代码和 Django 模块，检查 Playwright、开发库和共享锁。严格检查额外要求两个任务共用以完整 SHA 命名的发布目录，里面的 `.price-release` 只有一行完整 SHA，且不依赖开发工作树。两个命令都需要本地已有该提交对象。检查通过只说明所检查的文件和路径一致，不保证商家可访问或全部依赖已正确配置。
-
-严格检查失败时先核对差异。获得切换授权后，在采集机准备相同 SHA 的独立发布目录，保留虚拟环境、开发库、接收端配置和原锁。整点任务还需能读取仅属主可读写的 `tools/.price_tracker.env` 常规文件，不能使用软链接。保留原有时间和上一版入口。定时脚本用 `cd -P` 进入发布目录，分别调用 `exec /bin/bash tools/run_price_pipeline.sh hourly` 和 `exec /bin/bash tools/run_price_pipeline.sh nyon`。切换后再核对运行日志里的版本、接收确认数和两项任务各自的结果。未切换前不能仅凭 VPS 部署成功判定采集端已更新。
+首次安装或恢复须先获得授权。将已审查版本的 `deploy/sync_price_workers.py` 安装到私有目录 `~/.local/share/cdt-price/`，用 `python3 -I ~/.local/share/cdt-price/sync_price_workers.py --expected "$sha"` 核对并准备首版。备份两个原始启动脚本后分别用 `cd -P` 进入上述 current 绝对路径，再调用 `exec /bin/bash tools/run_price_pipeline.sh hourly` 和 `exec /bin/bash tools/run_price_pipeline.sh nyon`。将本目录的 `cdt-price-sync.service` 和 `cdt-price-sync.timer` 安装到用户 systemd 目录，重载并启用定时器。同步程序和 service 本身固定安装，若要修改同步机制，另行审查并升级。只暂停版本跟随可用 `systemctl --user disable --now cdt-price-sync.timer`，另确认在途同步服务已经结束。该操作不改变 Hermes 时间。如果断电导致待切换 SHA 目录已存在，先暂停同步并确认它不在使用中，移到备份目录后重新开启同步。不得覆盖当前版本目录。
 
 ## 一、已完成的服务器配置
 

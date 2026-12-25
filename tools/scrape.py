@@ -33,6 +33,10 @@ load_dotenv(os.path.join(BASE_DIR, '.env'))
 
 def _load_scraper_credentials():
     path = Path(__file__).with_name('.price_tracker.env')
+    if (path.parents[1] / '.price-release').is_file():
+        path = path.parents[1] / '.runtime-tools' / path.name
+        if not path.is_file():
+            raise FileNotFoundError('Missing private worker config')
     if not path.exists():
         return
     if path.is_symlink() or path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid():

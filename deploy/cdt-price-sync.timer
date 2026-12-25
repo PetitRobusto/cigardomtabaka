@@ -1,0 +1,10 @@
+[Unit]
+Description=Follow successful CigarDomTabaka releases for price collection
+
+[Timer]
+OnStartupSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

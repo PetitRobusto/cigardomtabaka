@@ -28,7 +28,7 @@ def expected_files(sha):
         raise ValueError('需要 VPS 已部署的完整提交 SHA')
     content = subprocess.check_output(
         ['git', 'archive', sha, 'tools', 'price_tracker', 'cigardomtabaka_backend', 'requirements.txt',
-         'cigars', 'accounting', 'privnote', 'storefront', 'internal_notifications'],
+         'cigars', 'accounting', 'privnote', 'storefront', 'internal_notifications', 'deploy'],
         cwd=REPO)
     with tarfile.open(fileobj=io.BytesIO(content)) as archive:
         return {m.name: archive.extractfile(m).read() for m in archive if m.isfile()}

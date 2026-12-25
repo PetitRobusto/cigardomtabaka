@@ -242,4 +242,11 @@ jobs:
                 --representative-pages --timeout 10 --retries 2 --retry-delay 2
             fi
 
+            # A stale workflow also exits successfully. Publish only after all live checks.
+            DEPLOY_STAGE=publish-price-worker-receipt
+            test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+            receipt=$(mktemp .git/price-worker-release.XXXXXXXX)
+            printf '%s %s %s\n' "$DEPLOY_SHA" "$DEPLOY_RUN_ID" "$DEPLOY_ATTEMPT" > "$receipt"
+            chmod 644 "$receipt"
+            mv -f -- "$receipt" .git/price-worker-release
             echo "=== deploy done ==="

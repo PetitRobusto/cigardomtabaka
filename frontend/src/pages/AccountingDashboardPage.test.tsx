@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AccountingDashboardPage from './AccountingDashboardPage';
+import OperatingAssetsCard from '../components/accounting/OperatingAssetsCard';
 import { moscowBusinessMonth } from '../utils/businessDate';
 
 const api = vi.hoisted(() => ({
@@ -37,6 +38,22 @@ function GuideNavigation() {
 
 describe('财务默认动作及刷新', () => {
 
+  it('配件比例按员工记忆，月份无法估值时明确显示全额，恢复后沿用原选择', () => {
+    const stats = { operating_assets_cny: '70.00',
+      accessory_valuation: { cost_cny: '10.00', excluded_cny: '60.00', at_30_percent_cny: '63.00' } };
+    const view = render(<OperatingAssetsCard key="a" username="a" stats={stats} />);
+    fireEvent.click(screen.getByRole('button', { name: '经营资产显示设置' }));
+    fireEvent.click(screen.getByRole('button', { name: /按成本的 30% 计入/ }));
+    view.rerender(<OperatingAssetsCard key="b" username="b" stats={stats} />);
+    expect(screen.getByText('¥70.00')).toBeTruthy();
+    view.rerender(<OperatingAssetsCard key="a" username="a" stats={{ ...stats, accessory_valuation: null }} />);
+    expect(screen.getByText('配件估值不可用，显示全额')).toBeTruthy();
+    expect(screen.getByText('¥70.00')).toBeTruthy();
+    view.rerender(<OperatingAssetsCard key="a" username="a" stats={stats} />);
+    expect(screen.getByText('¥63.00')).toBeTruthy();
+    localStorage.removeItem('accounting.accessoryRate.a');
+  });
+
   it('默认费用；成功更新相关查询不重置月份和输入；同页换汇引导仍能打开', async () => {
     vi.clearAllMocks();
     const accounts = [{ id: 1, name: '公司人民币', currency: 'CNY', custodian_id: null, is_active: true }];
@@ -45,6 +62,7 @@ describe('财务默认动作及刷新', () => {
     api.fetchLoanRegister.mockResolvedValue({ loans: [], receipts: [], handlers: [], initialized: false });
     api.fetchAccountingActivity.mockResolvedValue({ transactions: [], next_page: null });
     const currentStats = { operating_assets_cny: '70.00', inventory_book_cost_cny: '20.00', cny_funds_total: '50.00',
+      accessory_valuation: { cost_cny: '10.00', excluded_cny: '60.00', at_30_percent_cny: '63.00' },
       pending_collection_cny: '45.00', pending_collection_order_count: 2, rub_exchange_rate: '13.0000', month_net_profit_cny: '-25.00' };
     const previousStats = { operating_assets_cny: '110.00', inventory_book_cost_cny: '11.00', cny_funds_total: '22.00',
       pending_collection_cny: '33.00', pending_collection_order_count: 1, rub_exchange_rate: '12.5000', month_net_profit_cny: '44.00' };
@@ -70,7 +88,19 @@ describe('财务默认动作及刷新', () => {
     expect(screen.getByText('待收金额').closest('a')?.getAttribute('href')).toBe('/sales?payment=pending_collection');
     const operatingAssetsCard = screen.getByText('经营资产').closest('.finance-stat') as HTMLElement;
     expect(await within(operatingAssetsCard).findByText('¥70.00')).toBeTruthy();
-    expect(within(operatingAssetsCard).getByText('资金账面成本 + 库存 + 在途采购 + 应收款 − 客户预收款；分红实际支付后扣减')).toBeTruthy();
+    const settings = within(operatingAssetsCard).getByRole('button', { name: '经营资产显示设置' });
+    fireEvent.click(settings);
+    expect(screen.getByRole('button', { name: /全额计入.*70.00/, pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /按成本的 30% 计入/ }));
+    expect(within(operatingAssetsCard).getByText('¥63.00')).toBeTruthy();
+    expect(within(operatingAssetsCard).getByText('配件按 30% 计入')).toBeTruthy();
+    expect(screen.getByText('¥20.00')).toBeTruthy();
+    fireEvent.click(settings);
+    fireEvent.click(screen.getByRole('button', { name: /不计入/ }));
+    expect(within(operatingAssetsCard).getByText('¥60.00')).toBeTruthy();
+    fireEvent.click(settings);
+    fireEvent.click(screen.getByRole('button', { name: /全额计入/ }));
+    expect(within(operatingAssetsCard).getByText('¥70.00')).toBeTruthy();
     expect(screen.queryByText('总资产')).toBeNull();
     expect(screen.getByText('¥45.00')).toBeTruthy();
     expect(screen.getByText('2 笔已确认未收清订单')).toBeTruthy();

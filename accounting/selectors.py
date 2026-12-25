@@ -2,13 +2,13 @@ from dataclasses import dataclass
 import calendar
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db.models import Sum
+from django.db.models import Prefetch, Sum
 from accounting.business_time import moscow_business_date
 from accounting.models import (
-    AccountReconciliation, Dividend, DividendRound, FundAccount, LedgerPosting, LedgerTransaction,
+    AccountReconciliation, Dividend, DividendRound, FundAccount, LedgerPosting, LedgerTransaction, PurchasePayment,
 )
-from cigars.models import PurchaseBatch, PurchaseOrder
-from cigars.sales_reports import pending_collection_at, pending_collection_summary
+from cigars.models import PurchaseBatch, PurchaseOrder, PurchaseOrderItem, StockAllocation, StockMovement
+from cigars.sales_reports import pending_collection_at, pending_collection_summary, posted_dispatch_events
 
 
 @dataclass(frozen=True)
@@ -265,6 +265,65 @@ def _rub_rate(totals):
     return None
 
 
+def _accessory_valuation(cutoff, operating_assets):
+    """只对配件在库和已付在途合计估值。到货及其撤销只在两者之间转移。"""
+    from .purchase_actions import PurchaseActionError, allocate_purchase_cost, canonical_purchase_rows
+
+    posted = LedgerTransaction.Status.POSTED
+    orders = PurchaseOrderItem.objects.filter(accessory_id__isnull=False).values('purchase_order_id')
+    payments = PurchasePayment.objects.filter(
+        purchase_order_id__in=orders, ledger_transaction__status=posted,
+        ledger_transaction__business_date__lte=cutoff,
+    ).select_related('purchase_order').prefetch_related(Prefetch(
+        'purchase_order__items', queryset=PurchaseOrderItem.objects.order_by('id'),
+    ))
+    cost = Decimal('0.00')
+    for payment in payments:
+        # 付款后采购行锁定。混合单必须让所有行参与分摊，才能和实际入库的尾差相同。
+        try:
+            rows = canonical_purchase_rows(payment.purchase_order.items.all())
+        except PurchaseActionError:
+            return None
+        if payment.rub_amount <= 0 or sum(row[2] for row in rows) != payment.rub_amount:
+            return None
+        amounts = allocate_purchase_cost(rows, payment.cny_cost, payment.rub_amount)
+        cost += sum(amount for item, _, amount in amounts if item.accessory_id)
+
+    # 整单退货冲正原凭证。不能按当前的分配状态回算历史月份。
+    shipments = LedgerTransaction.objects.filter(
+        status=posted, transaction_type=LedgerTransaction.TransactionType.SALES_SHIPMENT,
+        source_type='sales_order', business_date__lte=cutoff,
+    ).exclude(reversed_by__business_date__lte=cutoff)
+    # 补录可能使出库早于对应采购付款。不能拿其他批次的余额抵减这笔成本。
+    movements = StockMovement.objects.filter(
+        movement_type=StockMovement.MovementType.SHIP, accessory_id__isnull=False,
+        idempotency_key__in=shipments.values('idempotency_key'),
+    )
+    if movements.exclude(
+        purchase_batch__purchase_order_item__purchase_order_id__in=payments.values('purchase_order_id'),
+    ).exists():
+        return None
+    shipped = StockAllocation.objects.filter(
+        sales_order_item__accessory_id__isnull=False,
+        sales_order_item__sales_order__sales_shipment__ledger_transaction__in=shipments,
+    )
+    cost -= shipped.aggregate(total=Sum('fulfilled_cost_cny'))['total'] or Decimal('0.00')
+    batches = posted_dispatch_events(
+        'dispatch_sales_items', LedgerTransaction.TransactionType.SALES_SHIPMENT, end=cutoff,
+    ).filter(sales_order_id__in=movements.values('sales_order_id'), metadata__ledger_id__in=shipments.values('pk'))
+    for lines in batches.values_list('metadata__lines', flat=True):
+        cost -= sum(Decimal(line['cost']) for line in lines if line.get('accessory_id'))
+    cost = cost.quantize(Decimal('0.01'))
+    if cost < 0:
+        return None
+    excluded = operating_assets - cost
+    return {
+        'cost_cny': cost,
+        'excluded_cny': excluded,
+        'at_30_percent_cny': excluded + (cost * Decimal('0.30')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP),
+    }
+
+
 def dashboard_month_stats(*, month, today, opening_date):
     start, last = _month_bounds(month)
     if start > today:
@@ -287,8 +346,10 @@ def dashboard_month_stats(*, month, today, opening_date):
     book_cost = sum((row['cost'] for row in funds.values()), Decimal('0.00'))
     pending = pending_collection_at(cutoff)
     profit = _operating_profit_facts(start=start, end=cutoff)
+    operating_assets = (book_cost + sum(other_assets.values())).quantize(cents)
     return {'as_of': cutoff, 'stats': {
-        'operating_assets_cny': (book_cost + sum(other_assets.values())).quantize(cents),
+        'operating_assets_cny': operating_assets,
+        'accessory_valuation': _accessory_valuation(cutoff, operating_assets),
         'inventory_book_cost_cny': other_assets.get(category.INVENTORY, Decimal('0')).quantize(cents),
         'cny_funds_total': funds.get(FundAccount.Currency.CNY, {}).get('balance', Decimal('0')).quantize(cents),
         'rub_exchange_rate': _rub_rate(funds.get(FundAccount.Currency.RUB, {})),

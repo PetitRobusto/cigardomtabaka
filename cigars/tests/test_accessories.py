@@ -18,6 +18,7 @@ from accounting.purchase_actions import (
     receive_paid_purchase_order, reverse_received_purchase_order,
 )
 from accounting.services import record_opening_balance
+from accounting.selectors import dashboard_month_stats
 from cigars.accessories import product_rows
 from cigars.inventory_audit import audit_inventory
 from cigars.models import Accessory, Cigar, PurchaseBatch, StockMovement, Supplier, User
@@ -77,6 +78,60 @@ class AccessoryLifecycleTest(TestCase):
         audit = audit_inventory()
         self.assertTrue(audit.ok, audit.issues)
 
+    def stats(self, day=None):
+        return dashboard_month_stats(month=day or self.day, today=day or self.day, opening_date=self.day)['stats']
+
+    def test_asset_display_uses_paid_cost_then_restores_returns_on_business_date(self):
+        source = self.buy(self.stick, self.piece)
+        self.assertEqual(self.stats()['accessory_valuation']['cost_cny'], 0)
+        pay_purchase_order(purchase_order_id=source.pk, rub_account_id=self.rub.pk, business_date=self.day,
+                           operator=self.operator, idempotency_key=self.key())
+        expected = {'cost_cny': Decimal('30.00'), 'excluded_cny': Decimal('970.00'),
+                    'at_30_percent_cny': Decimal('979.00')}
+        self.assertEqual(self.stats()['accessory_valuation'], expected)
+        receive_paid_purchase_order(purchase_order_id=source.pk, business_date=self.day,
+                                    operator=self.operator, idempotency_key=self.key())
+        order = self.confirm(self.draft(self.sale, dict(cigar_id=self.cigar.pk, quantity=3, unit_price='25')))
+        self.assertEqual(self.stats()['accessory_valuation'], expected)
+        sold, returned = date(2026, 9, 1), date(2026, 10, 1)
+        ship_sales_order(order_id=order.pk, business_date=sold, operator=self.operator, idempotency_key=self.key())
+        return_sales_order(order_id=order.pk, business_date=returned, operator=self.operator,
+                           idempotency_key=self.key(), reason='整单退货')
+        self.assertEqual(self.stats()['accessory_valuation'], expected)
+        september = self.stats(sold)
+        self.assertEqual(september['operating_assets_cny'], Decimal('1085.00'))
+        self.assertEqual(september['inventory_book_cost_cny'], Decimal('20.00'))
+        self.assertEqual(september['accessory_valuation'], {
+            'cost_cny': Decimal('10.00'), 'excluded_cny': Decimal('1075.00'),
+            'at_30_percent_cny': Decimal('1078.00'),
+        })
+        self.assertEqual(self.stats(returned)['accessory_valuation'], expected)
+
+    def test_asset_display_does_not_offset_backdated_shipment_against_other_purchases(self):
+        other = Accessory.objects.create(sku='Y', name='其他配件', unit='把', category='cutter')
+        self.arrive(self.buy(dict(self.piece, accessory_id=other.pk)))
+        source = self.buy(self.piece)
+        payment_day = date(2026, 9, 1)
+        pay_purchase_order(purchase_order_id=source.pk, rub_account_id=self.rub.pk, business_date=payment_day,
+                           operator=self.operator, idempotency_key=self.key())
+        receive_paid_purchase_order(purchase_order_id=source.pk, business_date=payment_day,
+                                    operator=self.operator, idempotency_key=self.key())
+        order = self.confirm(self.draft(self.sale))
+        ship_sales_order(order_id=order.pk, business_date=self.day, operator=self.operator, idempotency_key=self.key())
+        self.assertIsNone(self.stats()['accessory_valuation'])
+        self.assertEqual(self.stats(payment_day)['accessory_valuation']['cost_cny'], 40)
+
+    def test_asset_display_rounds_the_included_share_once(self):
+        source = self.buy(dict(self.piece, quantity=1, unit_price_rub_per_piece='0.60'))
+        self.arrive(source)
+        self.client.force_login(self.operator)
+        response = self.client.get('/api/accounting/reports/dashboard-stats/', {'month': '2026-08'})
+        stats = response.json()['stats']
+        self.assertEqual(stats['operating_assets_cny'], '1000.00')
+        self.assertEqual(stats['accessory_valuation'], {
+            'cost_cny': '0.05', 'excluded_cny': '999.95', 'at_30_percent_cny': '999.97',
+        })
+
     def test_mixed_order_cost_profit_report_and_return(self):
         source = self.buy(self.piece, self.stick, key='mixed')
         self.assertEqual(self.buy(self.piece, self.stick, key='mixed').pk, source.pk)
@@ -132,6 +187,7 @@ class AccessoryLifecycleTest(TestCase):
         reverse_received_purchase_order(purchase_order_id=source.pk, business_date=self.day,
             operator=self.operator, idempotency_key=self.key(), reason='测试')
         self.assertBalance(0, 0, 0)
+        self.assertEqual(self.stats()['accessory_valuation']['cost_cny'], 30)
         self.assertFalse(PurchaseBatch.objects.filter(reversed_at__isnull=True).exists())
 
     def test_shape_and_availability(self):
@@ -180,6 +236,7 @@ class AccessoryLifecycleTest(TestCase):
         }, content_type='application/json', HTTP_IDEMPOTENCY_KEY=self.key())
         self.assertEqual(response.status_code, 200, response.content)
         self.assertBalance(2, 1, 20, 20)
+        self.assertEqual(self.stats()['accessory_valuation']['cost_cny'], 20)
         row = monthly_business_report(month=self.day)['rankings']['products'][0]
         self.assertEqual(row['piece_quantity'], 1)
         self.assertEqual(row['quantity'], 0)

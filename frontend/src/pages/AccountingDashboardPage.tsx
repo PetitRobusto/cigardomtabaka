@@ -10,6 +10,8 @@ import { usePageMeta } from '../hooks/usePageMeta';
 import AccountingPanel from '../components/sales/AccountingPanel';
 import AccountingActionCenter, { type AccountingActionKind } from '../components/accounting/AccountingActionCenter';
 import DividendSummaryCard from '../components/accounting/DividendSummaryCard';
+import OperatingAssetsCard from '../components/accounting/OperatingAssetsCard';
+import { useAuthStore } from '../store/authStore';
 import { formatCny, formatSignedCny } from '../components/sales/salesState';
 import { dashboardDay1Action, dashboardStatDisplay } from './businessRoutes';
 import { moscowBusinessDate, moscowBusinessMonth, recentMoscowBusinessMonths } from '../utils/businessDate';
@@ -19,6 +21,7 @@ import { DelayedAppSkeleton } from '../components/layout/AppSkeleton';
 export default function AccountingDashboardPage() {
   const { setMeta } = usePageMeta();
   const queryClient = useQueryClient();
+  const username = useAuthStore(state => state.user?.username);
   const location = useLocation();
   const [month, setMonth] = useState(moscowBusinessMonth());
   const [loansOpen, setLoansOpen] = useState(false);
@@ -111,7 +114,7 @@ export default function AccountingDashboardPage() {
           : stats ? `统计截至 ${snapshot.data.as_of}` : `${month} 尚无期初账务数据`}
       </p>}
       <section aria-label="月份统计" className="finance-stats expense-panel">
-        <Stat label="经营资产" value={moneyStat(stats?.operating_assets_cny)} note="资金账面成本 + 库存 + 在途采购 + 应收款 − 客户预收款；分红实际支付后扣减" />
+        <OperatingAssetsCard key={username} username={username} stats={stats} />
         <Stat label="人民币资金" value={moneyStat(stats?.cny_funds_total)} />
         <Stat label="月度经营净利润" to={report + profitMonth} value={profit == null ? '—' : formatSignedCny(profit)}
           tone={profit == null ? '' : Number(profit) < 0 ? 'text-accent' : 'text-success'} note={`${profitMonth} · 含其他收入、库存及对账调整`} />

@@ -857,8 +857,13 @@ def _canonical_order_rows(order):
         raise PurchaseActionError(
             'supplier_required', {'supplier_id': '付款前必须选择供应商'}
         )
+    return canonical_purchase_rows(order.items.select_related('cigar').order_by('id'))
+
+
+def canonical_purchase_rows(items):
+    """按采购行 ID 顺序读取盒、支和件的实际数量及卢布小计。"""
     rows = []
-    for item in order.items.select_related('cigar').order_by('id'):
+    for item in items:
         if item.packaging_status == PurchaseOrderItem.PackagingStatus.REVIEW_REQUIRED:
             raise PurchaseActionError('packaging_review_required', {'item_id': item.pk})
         if item.purchase_unit == PurchaseOrderItem.PurchaseUnit.PIECE:
@@ -894,6 +899,20 @@ def _canonical_order_rows(order):
 
 def _canonical_rub_total(rows):
     return sum((row[2] for row in rows), Decimal('0.00')).quantize(MONEY_PLACES)
+
+
+def allocate_purchase_cost(rows, paid, rub_total):
+    """在途估值、到货和幂等重放共用分摊规则，尾行承接分位差额。"""
+    allocations = []
+    allocated = Decimal('0.00')
+    for index, (item, quantity, rub_subtotal) in enumerate(rows):
+        if index == len(rows) - 1:
+            actual = paid - allocated
+        else:
+            actual = (paid * rub_subtotal / rub_total).quantize(MONEY_PLACES)
+            allocated += actual
+        allocations.append((item, quantity, actual.quantize(MONEY_PLACES)))
+    return allocations
 
 
 def _payment_conflict():
@@ -988,15 +1007,7 @@ def _receipt_replay_facts(*, order, transaction_obj, key, business_date, operato
     rub_total = _canonical_rub_total(rows)
     if paid <= 0 or rub_total <= 0:
         return False
-    allocations = []
-    allocated = Decimal('0.00')
-    for index, (item, quantity, rub_subtotal) in enumerate(rows):
-        if index == len(rows) - 1:
-            actual = paid - allocated
-        else:
-            actual = (paid * rub_subtotal / rub_total).quantize(MONEY_PLACES)
-            allocated += actual
-        allocations.append((item, quantity, actual.quantize(MONEY_PLACES)))
+    allocations = allocate_purchase_cost(rows, paid, rub_total)
 
     if not _postings_match(transaction_obj, [
         (None, LedgerPosting.Category.PURCHASE_IN_TRANSIT,
@@ -1277,15 +1288,7 @@ def receive_paid_purchase_order(*, purchase_order_id, business_date, operator,
         if rub_total <= 0:
             raise PurchaseActionError('invalid_amount')
 
-        allocations = []
-        allocated = Decimal('0.00')
-        for index, (item, quantity, rub_subtotal) in enumerate(rows):
-            if index == len(rows) - 1:
-                actual = paid - allocated
-            else:
-                actual = (paid * rub_subtotal / rub_total).quantize(MONEY_PLACES)
-                allocated += actual
-            allocations.append((item, quantity, actual.quantize(MONEY_PLACES)))
+        allocations = allocate_purchase_cost(rows, paid, rub_total)
 
         batches = []
         context = agent_context or AgentContext(command_name='receive_paid_purchase_order', idempotency_key=key)

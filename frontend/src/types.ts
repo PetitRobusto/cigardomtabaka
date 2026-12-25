@@ -1102,7 +1102,13 @@ export interface DashboardMonthSnapshot {
   as_of: string;
   stats: Pick<AccountingDashboardStats, 'operating_assets_cny' | 'inventory_book_cost_cny' |
     'cny_funds_total' | 'rub_exchange_rate' | 'pending_collection_cny' |
-    'pending_collection_order_count' | 'month_net_profit_cny'> | null;
+    'pending_collection_order_count' | 'month_net_profit_cny'> & {
+      accessory_valuation: {
+        cost_cny: string;
+        excluded_cny: string;
+        at_30_percent_cny: string;
+      } | null;
+    } | null;
 }
 
 export interface AccountingDashboard {

@@ -2,6 +2,18 @@
 # Run in the project root. All stages inherit the same locked file description.
 set -eu
 python=.venv/bin/python
+if [[ -f .price-release ]]; then
+    cd -P .
+    read -r PRICE_WORKER_SHA < .price-release
+    [[ "$PRICE_WORKER_SHA" =~ ^[0-9a-f]{40}$ && "${PWD##*/}" == "$PRICE_WORKER_SHA" ]] || exit 2
+else
+    PRICE_WORKER_SHA=$(git rev-parse HEAD 2>/dev/null || echo unversioned)
+    if [[ "$PRICE_WORKER_SHA" != unversioned ]] && ! git diff --quiet HEAD -- price_tracker tools; then
+        PRICE_WORKER_SHA+=-dirty
+    fi
+fi
+export PRICE_WORKER_SHA
+echo "[price-worker] mode=$1 sha=$PRICE_WORKER_SHA" >&2
 if [[ "$1" == nyon ]]; then
     # The scheduler allows 900 s. Only the short import and push share the hourly lock.
     umask 077

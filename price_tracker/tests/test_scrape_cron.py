@@ -168,6 +168,7 @@ sys.exit(int(os.environ.get(sys.argv[0], '0')))
 
     result = run('hourly')
     assert result.returncode == 0, result.stderr
+    assert '[price-worker] mode=hourly sha=' in result.stderr
     assert result.stdout.splitlines()[:2] == ['tools/scrape.py --exclude lcdh_nyon',
                                              'tools/push_prices.py -a --after-scrape']
     (tmp_path / 'tools/collect_nyon.py').write_text(
@@ -180,6 +181,7 @@ sys.exit(int(os.environ.get(sys.argv[0], '0')))
     (tmp_path / 'tools/collect_nyon.py').write_text("import sys; sys.exit(1)")
     blocked = run('nyon')
     assert blocked.returncode != 0 and 'push_prices.py' not in blocked.stdout
+    assert 'tools/scrape.py' not in blocked.stdout
     assert run('nyon-catalog').returncode != 0
     catalog = run('nyon-catalog', path='catalog.json')
     assert catalog.returncode == 0
@@ -195,6 +197,51 @@ sys.exit(int(os.environ.get(sys.argv[0], '0')))
         assert timed_out.returncode == 1 and 'push_prices.py' in timed_out.stdout
     assert run('hourly', push=1).returncode == 1
     assert run('hourly', clean=1).returncode == 1
+
+
+def test_pinned_worker_runs_through_symlink_and_rejects_wrong_marker(tmp_path):
+    import subprocess
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[2] / 'tools/run_price_pipeline.sh'
+    sha = 'a' * 40
+    release = tmp_path / sha
+    release.mkdir()
+    current = tmp_path / 'current'
+    current.symlink_to(release)
+    marker = release / '.price-release'
+    for expected in (sha, 'b' * 40):
+        marker.write_text(expected + '\n')
+        result = subprocess.run(['bash', '-c', 'cd "$1" && bash "$2" invalid', '_', current, script],
+                                text=True, capture_output=True, check=False)
+        assert result.returncode == 2
+        assert (f'sha={sha}' in result.stderr) == (expected == sha)
+
+
+def test_price_worker_check_compares_real_files(tmp_path, monkeypatch):
+    from deploy import check_price_workers as check
+
+    sha = 'a' * 40
+    release = tmp_path / sha
+    (release / 'tools').mkdir(parents=True)
+    (release / 'cigars_dev.db').touch()
+    (release / 'tools/.scrape_status.json.lock').touch()
+    (release / '.venv/bin').mkdir(parents=True)
+    (release / '.venv/bin/python').touch()
+    (release / '.price-release').write_text(sha + '\n')
+    (tmp_path / 'current').symlink_to(release)
+    for mode in check.MODES:
+        (tmp_path / f'price-pipeline-{mode}.sh').write_text(
+            f'#!/usr/bin/env bash\nset -eu\ncd -P {tmp_path}/current\nexec /bin/bash tools/run_price_pipeline.sh {mode}\n')
+    monkeypatch.setattr(check, 'expected_files', lambda sha: {'tools/collect_nyon.py': b'expected'})
+    monkeypatch.setattr(check, 'distributions', lambda path: [type('Package', (), dict(name='playwright', version='1'))])
+    (release / 'tools/collect_nyon.py').write_bytes(b'expected')
+    assert not check.check_workers(sha, tmp_path, require_pinned=True)
+    (release / 'tools/collect_nyon.py').write_bytes(b'old')
+    assert len(check.check_workers(sha, tmp_path, require_pinned=True)) == 2
+    (release / 'tools/collect_nyon.py').write_bytes(b'expected')
+    (release / '.price-release').unlink()
+    assert len(check.check_workers(sha, tmp_path, require_pinned=True)) == 2
 
 
 def test_completed_source_survives_peer_timeout_and_prior_run_is_rejected(tmp_path, monkeypatch):
@@ -217,6 +264,7 @@ def test_completed_source_survives_peer_timeout_and_prior_run_is_rejected(tmp_pa
     monkeypatch.setattr(scrape, '_check_disk', lambda: 8)
     monkeypatch.setattr(scrape, 'scrape_source', lambda slug: dict(snapshot_ids=[12], observed_at='now'))
     monkeypatch.setenv('PRICE_PIPELINE_RUN_ID', 'this-run')
+    monkeypatch.setenv('PRICE_WORKER_SHA', 'a' * 40)
 
     def terminate_after_one(futures):
         yield next(iter(futures))
@@ -228,6 +276,7 @@ def test_completed_source_survives_peer_timeout_and_prior_run_is_rejected(tmp_pa
     status = push_prices.load_status()
     assert status['first']['success'] and status['first']['snapshot_ids'] == [12]
     assert not status['second']['success']
+    assert status['first']['worker_sha'] == 'a' * 40
     monkeypatch.setenv('PRICE_PIPELINE_RUN_ID', 'next-run')
     with pytest.raises(ValueError, match='does not belong'):
         push_prices.load_status()

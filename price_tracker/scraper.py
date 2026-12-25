@@ -35,6 +35,7 @@ class BaseScraper:
         self._catalog = Cigar.objects.filter(deleted_at__isnull=True).only(
             'id', 'english_name', 'brand', 'status', 'name', 'release_type', 'release_name', 'packagings', 'deleted_at')
         self.catalog_complete = True
+        self.rejected_rows = 0
 
     async def scrape_catalog(self) -> list[ScrapedItem]:
         """子类实现：爬取所有雪茄价格，返回 ScrapedItem 列表"""
@@ -150,7 +151,13 @@ def run_scrape_sync(source_slug: str) -> dict:
         return {'error': str(e), 'source': source_slug}
 
     from django.utils import timezone
-    return store_scrape(source, items, observed_at=timezone.now(), run_delisting=scraper.catalog_complete)
+    rejected = getattr(scraper, 'rejected_rows', 0)
+    run = store_scrape(source, items, observed_at=timezone.now(),
+                       run_delisting=scraper.catalog_complete and not rejected)
+    if rejected:
+        run['errors'] = run.get('errors', 0) + rejected
+        run.setdefault('error_summary', {})['rejected_rows'] = rejected
+    return run
 
 
 def store_scrape(source, items, *, observed_at, run_delisting, require_all=False, nyon_batch=None):

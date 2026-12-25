@@ -110,6 +110,7 @@ def _write_scrape_status(results: dict) -> None:
         if isinstance(r, dict):
             status[slug] = {
                 'run_id': os.environ.get('PRICE_PIPELINE_RUN_ID'),
+                'worker_sha': os.environ.get('PRICE_WORKER_SHA'),
                 'success': 'error' not in r and bool(r.get('snapshot_ids') and r.get('observed_at')),
                 'catalog_complete': r.get('catalog_complete', False),
                 'error': r.get('error'),

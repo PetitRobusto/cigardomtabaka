@@ -9,6 +9,20 @@ Agent 执行前遵守[部署授权边界](../AGENTS.md#安全边界)。推送到
 | 服务器 | 103.110.65.50 (Ubuntu 24.04 LTS) |
 | 用户 | jason (sudo) / root |
 
+## 价格采集机需要单独验收
+
+GitHub Deploy 更新 VPS 上的接收端。两条 Hermes 采集任务在本地运行，发布后另核对入口、运行环境和源码。先查 CI、Deploy 的成功提交，再从 VPS 只读取得实际版本。以下检查不会修改任务、访问商家或推送数据。
+
+```bash
+sha=$(ssh -o BatchMode=yes jason@103.110.65.50 'cd /opt/cigardomtabaka && git diff --quiet HEAD && git rev-parse HEAD')
+python3 deploy/check_price_workers.py "$sha"
+python3 deploy/check_price_workers.py "$sha" --require-pinned
+```
+
+第一项从两个实际启动脚本解析目录，对照本地 Git 中该提交的采集代码和 Django 模块，检查 Playwright、开发库和共享锁。严格检查额外要求两个任务共用以完整 SHA 命名的发布目录，里面的 `.price-release` 只有一行完整 SHA，且不依赖开发工作树。两个命令都需要本地已有该提交对象。检查通过只说明所检查的文件和路径一致，不保证商家可访问或全部依赖已正确配置。
+
+严格检查失败时先核对差异。获得切换授权后，在采集机准备相同 SHA 的独立发布目录，保留虚拟环境、开发库、接收端配置和原锁。整点任务还需能读取仅属主可读写的 `tools/.price_tracker.env` 常规文件，不能使用软链接。保留原有时间和上一版入口。定时脚本用 `cd -P` 进入发布目录，分别调用 `exec /bin/bash tools/run_price_pipeline.sh hourly` 和 `exec /bin/bash tools/run_price_pipeline.sh nyon`。切换后再核对运行日志里的版本、接收确认数和两项任务各自的结果。未切换前不能仅凭 VPS 部署成功判定采集端已更新。
+
 ## 一、已完成的服务器配置
 
 - ✅ UFW 防火墙：22/80/443 开放

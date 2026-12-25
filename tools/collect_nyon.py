@@ -24,15 +24,25 @@ CARDS = r"""() => Array.from(document.querySelectorAll('.product'), card => {
 })"""
 
 
+class CatalogBlocked(RuntimeError):
+    pass
+
+
 def read_page(page, number, total, *, tracker=False):
     url = BASE if number == 1 else f'{BASE}page/{number}/'
     response = page.goto(url, timeout=45000, wait_until='domcontentloaded')
+    if response:
+        reason = {403: '拒绝访问', 429: '限流'}.get(response.status)
+        if response.headers.get('cf-mitigated') == 'challenge':
+            reason = 'Cloudflare 验证页'
+        if reason:
+            raise CatalogBlocked(f'第 {number} 页 HTTP {response.status}，{reason}')
     if not response or response.status != 200:
         raise RuntimeError(f'第 {number} 页 HTTP {response.status if response else "无响应"}，停止本轮')
     if page.url.rstrip('/') != url.rstrip('/'):
         raise RuntimeError(f'第 {number} 页发生跳转')
     if re.search(r'access denied|just a moment|rate limited|error 1015', page.title(), re.I):
-        raise RuntimeError(f'第 {number} 页访问受限，停止本轮')
+        raise CatalogBlocked(f'第 {number} 页访问受限')
     page.locator('.product').first.wait_for(state='attached', timeout=15000)
     current = page.locator('.woocommerce-pagination .current').first
     count = page.locator('.woocommerce-result-count').first
@@ -64,7 +74,9 @@ def read_page(page, number, total, *, tracker=False):
 @contextmanager
 def public_browser():
     """Use a fresh context. Do not share cookies or close the resident browser."""
+    from importlib.metadata import version
     from playwright.sync_api import sync_playwright
+    print(f'[lcdh_nyon] category / playwright {version("playwright")} / Chromium CDP', flush=True)
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp('http://127.0.0.1:9222', timeout=10000)
         context = browser.new_context(locale='en-US')
@@ -150,4 +162,7 @@ if __name__ == '__main__':
     parser.add_argument('--total', type=int, help='本轮分类页标注的商品总数')
     parser.add_argument('--tracker', action='store_true', help='保留首屏采集时间，供 Price Tracker 校验')
     args = parser.parse_args()
-    collect(args.output, args.total, tracker=args.tracker)
+    try:
+        collect(args.output, args.total, tracker=args.tracker)
+    except CatalogBlocked as exc:
+        sys.exit(f'[lcdh_nyon] Nyon blocked: {exc}，本轮停止，未导入或推送')

@@ -187,6 +187,13 @@ def ingest_items(
                 raw = dict(existing.raw_data or {})
                 # A previously unchanged legacy price still needs the new
                 # evidence when the sender serializes this snapshot for push.
+                if source.slug == 'hyhpuro' and item.raw_data.get('variant_id'):
+                    # Quantity can change without changing the in-stock flag or price.
+                    for field in ('title', 'product_id', 'variant_id', 'variant_title', 'product_stock', 'stock'):
+                        if field in item.raw_data:
+                            raw[field] = item.raw_data[field]
+                        else:
+                            raw.pop(field, None)
                 if verified_nyon:
                     anomaly_groups.add((cigar.id, box_size))
                     for field in ('nyon_target', 'brand', 'product', 'title_original', 'price_original', 'stock_original',

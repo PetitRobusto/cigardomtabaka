@@ -96,7 +96,31 @@ def _collection(html):
     return BASE_URL + path, total
 
 
+def _single_box(title, variant):
+    # Product stock includes other box counts even when the API returns only one variant.
+    counts = re.findall(r'\b(\d+)s\b|(\d+)\s*支|(?:Box|Cabinet|Pack)\s+(?:of\s+)?(\d+)', title, re.I)
+    sizes = {int(n) for group in counts for n in group if n}
+    return (variant.get('title') == variant.get('option1') == '1盒'
+            and variant.get('options') == [{'name': '盒数', 'value': '1盒'}]
+            and not variant.get('option2') and not variant.get('option3')
+            and re.search(r'\d+\s*支[/／]盒$', title)
+            and not re.search(r'[×*]|\d\s*x|x\s*\d|\d[.,]\d|\d+\s*(?:盒|套|包|box(?:es)?|packs?|cabinets?)',
+                              title, re.I)
+            and len(sizes) == 1 and 0 not in sizes)
+
+
+def _amount(value):
+    if isinstance(value, bool):
+        raise ValueError('invalid HYHPURO amount')
+    amount = float(value)
+    if not math.isfinite(amount) or amount < 0:
+        raise ValueError('invalid HYHPURO amount')
+    return amount
+
+
 def _product(product):
+    if not isinstance(product['title'], str):
+        raise ValueError('invalid HYHPURO title')
     title, path = product['title'].strip(), product['url']
     if not title or not re.fullmatch(r'/products/[^/?#\s]+', path):
         raise ValueError('invalid HYHPURO product')
@@ -107,30 +131,47 @@ def _product(product):
             ('品鉴', '组合', '破损', '样盒', '预售', '瑕疵'))):
         return None
     # Never assign a minimum across packages/vintages to an individual box.
-    if product['variants_count'] != 1 or len(product['variants']) != 1 or product['price_varies'] is not False:
+    if not isinstance(product.get('variants'), list):
+        raise ValueError('invalid HYHPURO variants')
+    if (type(product['variants_count']) is not int or product['variants_count'] != 1
+            or len(product['variants']) != 1 or product['price_varies'] is not False):
         return None
     variant = product['variants'][0]
-    if not variant['id'] or variant.get('title'):
+    if not isinstance(variant, dict) or not isinstance(variant.get('id'), str) or not variant['id'].strip():
+        raise ValueError('missing HYHPURO variant')
+    named = variant.get('title') not in (None, '')
+    if ((named and not _single_box(title, variant))
+            or (not named and (product.get('options') or product.get('has_only_default_variant') is False
+                               or any(variant.get(k) for k in ('options', 'option1', 'option2', 'option3'))))):
         raise ValueError('ambiguous HYHPURO variant')
-    available, quantity = product['available'], product['inventory_quantity']
+    available, total = product['available'], product['inventory_quantity']
+    quantity = variant['inventory_quantity']
     if (product['published'] is not True or product['inventory_tracking'] is not True
             or product['inventory_policy'] != 'deny' or type(quantity) is not int
-            or available is not (quantity > 0) or variant['available'] is not available
-            or variant['inventory_quantity'] != quantity):
+            or type(total) is not int or not 0 <= quantity <= total or (not named and total != quantity)
+            or available is not (total > 0) or variant['available'] is not available
+            or available is not (quantity > 0)):
         raise ValueError('inconsistent HYHPURO stock')
-    price = float(product['price'])
-    if (isinstance(product['price'], bool) or not math.isfinite(price) or price <= 0
-            or float(variant['price']) != price):
+    price = _amount(product['price'])
+    if not price or _amount(variant['price']) != price:
         raise ValueError('inconsistent HYHPURO price')
-    original = float(product.get('compare_at_price') or 0)
+    original = _amount(product.get('compare_at_price') or 0)
+    if named:
+        minimum = product['min_price_variant']
+        if (minimum['id'] != variant['id'] or minimum['title'] != variant['title']
+                or minimum['available'] is not available or minimum['inventory_quantity'] != quantity
+                or _amount(minimum['price']) != price or _amount(variant['compare_at_price']) != original
+                or _amount(product['price_min']) != price or _amount(product['price_max']) != price):
+            raise ValueError('inconsistent HYHPURO box offer')
     name, size = _clean_name(title), _extract_box_size(title)
     if not name or not size:
         return None
     return ScrapedItem(
         name=name, price=price, box_size=size, url=BASE_URL + path, currency='USD',
-        original_price=original if math.isfinite(original) and original > price else None,
+        original_price=original if original > price else None,
         in_stock=available, raw_data={
             'title': title, 'product_id': product['id'], 'variant_id': variant['id'], 'stock': quantity,
+            **({'variant_title': variant['title'], 'product_stock': total} if named else {}),
             'brand': extract_brand_hint(name) or name.split()[0],
         },
     )
@@ -156,6 +197,7 @@ class HYHPUROScraper(BaseScraper):
 
         # The migrated collection excludes other categories and ambiguous offers.
         self.catalog_complete = False
+        self.rejected_rows = 0
         items, ids, paths, variants = [], set(), set(), set()
         async with requests.AsyncSession(timeout=15, allow_redirects=False) as session:
             response = await session.get(COLLECTION_URL + '?page=1')
@@ -166,17 +208,28 @@ class HYHPUROScraper(BaseScraper):
                     await asyncio.sleep(PAGE_DELAY_SEC)
                 response = await session.get(endpoint, params={'page': index, 'limit': PAGE_SIZE})
                 response.raise_for_status()
-                for row in _page(response.json()['data'], index, total):
-                    if not row['id'] or row['id'] in ids or row['url'] in paths:
+                for pos, row in enumerate(_page(response.json()['data'], index, total), 1):
+                    if (not isinstance(row.get('id'), str) or not row['id'].strip()
+                            or not isinstance(row.get('url'), str) or not row['url'].strip()
+                            or row['id'] in ids or row['url'] in paths):
                         raise ValueError('duplicate or missing HYHPURO product identity')
                     ids.add(row['id'])
                     paths.add(row['url'])
-                    item = _product(row)
+                    # Check identities even on offers we will quarantine.
+                    for option in row['variants'] if isinstance(row.get('variants'), list) else ():
+                        key = option.get('id') if isinstance(option, dict) else None
+                        if isinstance(key, str) and key:
+                            if key in variants:
+                                raise ValueError('duplicate HYHPURO variant')
+                            variants.add(key)
+                    try:
+                        item = _product(row)
+                    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+                        self.rejected_rows += 1
+                        if self.rejected_rows <= 5:
+                            logger.warning('HYHPURO rejected page=%d row=%d (%s)', index + 1, pos, type(exc).__name__)
+                        continue
                     if item:
-                        variant = item.raw_data['variant_id']
-                        if variant in variants:
-                            raise ValueError('duplicate HYHPURO variant')
-                        variants.add(variant)
                         items.append(item)
         logger.info('HYHPURO: %s comparable packages from %s products', len(items), total)
         return items

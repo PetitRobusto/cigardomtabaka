@@ -15,7 +15,7 @@ from price_tracker.nyon_matching import NyonIndex, link_matches
 from price_tracker.nyon_pages import PER_PAGE, page_digest
 from price_tracker.nyon_batch import manifest
 from price_tracker.scrapers.lcdh_nyon import BASE_URL, LCDHNyonScraper
-from tools.collect_nyon import BASE, collect
+from tools.collect_nyon import BASE, CatalogBlocked, collect
 
 
 def row(n=1, **changes):
@@ -364,6 +364,26 @@ def test_collector_discovers_total_and_rejects_modified_checkpoint(tmp_path):
     with pytest.raises(ValueError, match='缺页'):
         collect(path, browser_factory=browser, tracker=True)
     browser.assert_called_once()
+
+
+@pytest.mark.parametrize('status,headers,reason', [
+    (403, {'cf-mitigated': 'challenge'}, 'Cloudflare 验证页'),
+    (200, {'cf-mitigated': 'challenge'}, 'Cloudflare 验证页'),
+    (403, {'server': 'cloudflare'}, '拒绝访问'),
+    (429, {}, '限流'),
+])
+def test_nyon_access_error_keeps_last_valid_page(tmp_path, status, headers, reason):
+    path = tmp_path / 'catalog.json'
+    saved = checkpoint(timezone.now().isoformat(), [row(i) for i in range(24)], 25)
+    path.write_text(saved)
+    browser, page = browser_page()
+    page.goto.return_value.status = status
+    page.goto.return_value.headers = headers
+    with pytest.raises(CatalogBlocked, match=f'第 2 页 HTTP {status}，{reason}'):
+        collect(path, browser_factory=browser, tracker=True)
+    page.goto.assert_called_once()
+    page.evaluate.assert_not_called()
+    assert path.read_text() == saved
 
 
 @pytest.mark.parametrize('status', [403, 429, 503, 200])

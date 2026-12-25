@@ -38,10 +38,11 @@
 
 ## 价格采集
 
-- [0001 Nyon 独立浏览器](0001-nyon-独立-chromium-绕过-cloudflare.md)　Nyon 是共用浏览器方案的例外
+- [0001 Nyon 独立浏览器](0001-nyon-独立-chromium-绕过-cloudflare.md)　已被 0026 取代
 - [0002 共用 CDP 浏览器](0002-cdp-浏览器共用.md)
 - [0003 价格去重容差](0003-去重容差统一.md)
 - [0004 名称匹配](0004-rapidfuzz-雪茄名匹配.md)
 - [0008 抓取并行与串行推送](0008-并行策略-2worker.md)
 - [0009 统一价格写入](0009-price-snapshot-ingestion.md)
+- [0026 Nyon 改用 invisible-playwright 直连](0026-nyon-改用-invisible-playwright.md)　补丁 Firefox 绕过 Cloudflare 验证
 - [原币存储规范](../adr-price-storage-currency.md)　早期未编号的价格决策。

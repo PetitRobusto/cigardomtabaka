@@ -28,12 +28,73 @@ class CatalogBlocked(RuntimeError):
     pass
 
 
+CHALLENGE_POLL_MS = 3000
+CHALLENGE_MAX_POLLS = 20
+BLOCKED_TITLE_RE = re.compile(
+    r'access denied|just a moment|rate limited|error 1015|too many requests|attention required|403 forbidden',
+    re.I,
+)
+
+
+def _last_navigation_response(responses, url, fallback):
+    for response in reversed(responses):
+        try:
+            if str(response.url or '').rstrip('/') == url.rstrip('/'):
+                return response
+        except Exception:
+            continue
+    return responses[-1] if responses else fallback
+
+
+def _is_challenge(response, title):
+    lowered = (title or '').lower()
+    if 'just a moment' in lowered or 'checking your browser' in lowered:
+        return True
+    if response is not None:
+        try:
+            mitigated = str((response.headers or {}).get('cf-mitigated') or '').lower()
+        except Exception:
+            mitigated = ''
+        return mitigated == 'challenge'
+    return False
+
+
+def _settle_challenge(page, url, response, responses):
+    """Wait for a managed Cloudflare challenge to reload the real page."""
+    if not _is_challenge(response, page.title()):
+        return response
+    for _ in range(CHALLENGE_MAX_POLLS):
+        latest = _last_navigation_response(responses, url, response)
+        title = page.title()
+        if not _is_challenge(latest, title):
+            if getattr(latest, 'status', None) == 200:
+                return latest
+            if getattr(latest, 'status', None) in (403, 429, 503) or BLOCKED_TITLE_RE.search(title or ''):
+                return latest
+        page.wait_for_timeout(CHALLENGE_POLL_MS)
+    return _last_navigation_response(responses, url, response)
+
+
 def read_page(page, number, total, *, tracker=False):
     url = BASE if number == 1 else f'{BASE}page/{number}/'
-    response = page.goto(url, timeout=45000, wait_until='domcontentloaded')
+    responses = []
+
+    def observe(response):
+        try:
+            if response.request.is_navigation_request() and response.frame == page.main_frame:
+                responses.append(response)
+        except Exception:
+            pass
+
+    page.on('response', observe)
+    try:
+        response = page.goto(url, timeout=45000, wait_until='domcontentloaded')
+        response = _settle_challenge(page, url, response, responses)
+    finally:
+        page.remove_listener('response', observe)
     if response:
         reason = {403: '拒绝访问', 429: '限流'}.get(response.status)
-        if response.headers.get('cf-mitigated') == 'challenge':
+        if str((response.headers or {}).get('cf-mitigated') or '').lower() == 'challenge':
             reason = 'Cloudflare 验证页'
         if reason:
             raise CatalogBlocked(f'第 {number} 页 HTTP {response.status}，{reason}')
@@ -41,7 +102,7 @@ def read_page(page, number, total, *, tracker=False):
         raise RuntimeError(f'第 {number} 页 HTTP {response.status if response else "无响应"}，停止本轮')
     if page.url.rstrip('/') != url.rstrip('/'):
         raise RuntimeError(f'第 {number} 页发生跳转')
-    if re.search(r'access denied|just a moment|rate limited|error 1015', page.title(), re.I):
+    if BLOCKED_TITLE_RE.search(page.title() or ''):
         raise CatalogBlocked(f'第 {number} 页访问受限')
     page.locator('.product').first.wait_for(state='attached', timeout=15000)
     current = page.locator('.woocommerce-pagination .current').first
@@ -73,12 +134,11 @@ def read_page(page, number, total, *, tracker=False):
 
 @contextmanager
 def public_browser():
-    """Use a fresh context. Do not share cookies or close the resident browser."""
+    """Use a fresh direct patched-Firefox session; Nyon rejects shared CDP Chrome."""
     from importlib.metadata import version
-    from playwright.sync_api import sync_playwright
-    print(f'[lcdh_nyon] category / playwright {version("playwright")} / Chromium CDP', flush=True)
-    with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp('http://127.0.0.1:9222', timeout=10000)
+    from invisible_playwright import InvisiblePlaywright
+    print(f'[lcdh_nyon] category / invisible-playwright {version("invisible-playwright")} / Firefox direct', flush=True)
+    with InvisiblePlaywright(headless=True, locale='en-US') as browser:
         context = browser.new_context(locale='en-US')
         try:
             yield context

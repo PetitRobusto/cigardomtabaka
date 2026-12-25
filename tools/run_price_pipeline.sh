@@ -19,12 +19,12 @@ if [[ "$1" == nyon ]]; then
     umask 077
     work=$(mktemp -d)
     trap 'rm -f -- "$work/catalog.json"; rmdir -- "$work"' EXIT
-    timeout -k 3 680 "$python" -u tools/collect_nyon.py --tracker --output "$work/catalog.json"
+    timeout -k 3 770 "$python" -u tools/collect_nyon.py --tracker --output "$work/catalog.json"
     set -- nyon-catalog "$work/catalog.json"
 fi
 case "$1" in
     hourly) seconds=240; scrape=(--exclude lcdh_nyon); push=(-a --after-scrape) ;;
-    nyon-catalog) seconds=50; scrape=(-s lcdh_nyon --nyon-catalog "${2:?missing Nyon catalog}"); push=(-s lcdh_nyon) ;;
+    nyon-catalog) seconds=35; scrape=(-s lcdh_nyon --nyon-catalog "${2:?missing Nyon catalog}"); push=(-s lcdh_nyon) ;;
     *) exit 2 ;;
 esac
 exec 9>>tools/.scrape_status.json.lock
@@ -39,10 +39,10 @@ timeout -k 3 "$seconds" "$python" -u tools/scrape.py "${scrape[@]}" || collected
 # A timeout may leave a partial manifest. The sender demands this exact run ID
 # and only uploads sources already confirmed before collection stopped.
 if (( collected == 0 || collected == 3 || collected == 124 || collected == 137 )); then
-    timeout -k 3 120 "$python" -u tools/push_prices.py "${push[@]}" || sent=$?
+    timeout -k 3 60 "$python" -u tools/push_prices.py "${push[@]}" || sent=$?
 fi
 if [[ -f tools/cleanup_after_scrape.py ]]; then
-    timeout -k 3 30 "$python" tools/cleanup_after_scrape.py --dry-run || cleaned=$?
+    timeout -k 3 20 "$python" tools/cleanup_after_scrape.py --dry-run || cleaned=$?
 fi
 if (( collected || sent || cleaned )); then
     echo "Price pipeline $1 failed (scrape=$collected push=$sent cleanup=$cleaned)" >&2
